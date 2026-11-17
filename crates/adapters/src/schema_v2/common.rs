@@ -174,22 +174,42 @@ impl EventStringSelector {
     }
 }
 
-/// INCIDENT-ONLY sel17 (never ships): the largest formatted `record_key`, in bytes, a record
-/// write may carry. Project keeps `record_key` in btree indexes whose tightest bound is about
-/// 2,500 bytes of key (project_text_hydration_work_order_idx), so a longer incompressible key
-/// failed the block on every retry. The largest key indexed on mainnet is 2,126 bytes.
+/// INCIDENT-ONLY sel17 (never ships): the largest formatted `record_key`, in bytes of JSON text,
+/// a record write may carry. Project keeps `record_key` in btree indexes, and its undo journal
+/// keys each changed row by the row's primary key as compact JSON text (`key_text` in
+/// `crates/project/src/families/store.rs`). A PostgreSQL btree index row holds at most 2,704
+/// bytes, and the widest of those rows, the journal row of a guarded-arm record on
+/// `ethereum-mainnet`, carries 246 bytes besides the key, so a longer key that does not compress
+/// cannot be stored. The largest key indexed on mainnet is 2,126 bytes, and 2,126 as JSON text.
 pub(super) const INCIDENT_SEL17_MAX_RECORD_KEY_BYTES: usize = 2_400;
 
-/// INCIDENT-ONLY sel17 (never ships): whether a formatted record key is over the cap. An
-/// over-cap key is logged here; the caller skips the log as it skips a key-hash mismatch,
-/// returning `Interpreted::new()`, so no record event or row is written.
+/// The bytes `text` takes as a JSON string without its quotes, as serde_json writes it: two for
+/// `"`, `\` and the controls with a short escape (`\b`, `\t`, `\n`, `\f`, `\r`), six for every
+/// other control (`\u00xx`), and its UTF-8 bytes for everything else.
+pub(super) fn json_escaped_len(text: &str) -> usize {
+    text.len()
+        + text
+            .bytes()
+            .map(|byte| match byte {
+                b'"' | b'\\' | 0x08 | 0x09 | 0x0a | 0x0c | 0x0d => 1,
+                0x00..=0x1f => 5,
+                _ => 0,
+            })
+            .sum::<usize>()
+}
+
+/// INCIDENT-ONLY sel17 (never ships): whether a formatted record key is over the cap as JSON
+/// text ([`json_escaped_len`]), which is never shorter than its UTF-8. An over-cap key is logged
+/// here; the caller skips the log as it skips a key-hash mismatch, returning
+/// `Interpreted::new()`, so no record event or row is written.
 pub(super) fn incident_sel17_record_key_over_cap(
     selected: &super::catalog::Selected,
     raw: &RawLogInput,
     record_family: &str,
     record_key: &str,
 ) -> bool {
-    if record_key.len() <= INCIDENT_SEL17_MAX_RECORD_KEY_BYTES {
+    let escaped_bytes = json_escaped_len(record_key);
+    if escaped_bytes <= INCIDENT_SEL17_MAX_RECORD_KEY_BYTES {
         return false;
     }
     tracing::warn!(
@@ -203,6 +223,7 @@ pub(super) fn incident_sel17_record_key_over_cap(
         event = %selected.event.name,
         record_family = %record_family,
         record_key_bytes = record_key.len(),
+        record_key_escaped_bytes = escaped_bytes,
         "INCIDENT-ONLY sel17: record key over 2400 bytes; log skipped, no record written"
     );
     true
