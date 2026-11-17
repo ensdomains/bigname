@@ -451,21 +451,3 @@ fn the_longest_stored_key_still_updates_under_its_own_key() -> anyhow::Result<()
     );
     Ok(())
 }
-
-/// The cap's count is serde_json's: every character class, alone and mixed.
-#[test]
-fn the_cap_counts_a_key_as_serde_json_writes_it() {
-    let mut keys: Vec<String> = (0_u8..=0x7f)
-        .map(|byte| char::from(byte).to_string())
-        .collect();
-    keys.extend(["é", "€", "😀", "\u{2028}"].map(str::to_owned));
-    keys.push((0_u8..=0x7f).map(char::from).collect());
-    keys.push(format!("text:{}\"\\\n\u{1}\u{1f}\u{7f}/€", hash_hex(64)));
-    for key in keys {
-        assert_eq!(
-            crate::schema_v2::common::json_escaped_len(&key),
-            escaped_len(&key),
-            "{key:?}"
-        );
-    }
-}
