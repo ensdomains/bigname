@@ -10,6 +10,8 @@ use bigname_project::{
 use sqlx::PgPool;
 
 mod family_batch;
+#[cfg(test)]
+mod tests;
 
 use crate::{
     error::{ErrorKind, RunnerError},
