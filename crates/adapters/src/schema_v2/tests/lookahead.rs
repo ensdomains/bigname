@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 
 #[path = "lookahead_name_cap.rs"]
 mod name_cap;
+#[path = "tyr556_wrapper_names.rs"]
+mod tyr556_wrapper_names;
 #[path = "v2_mount_path.rs"]
 mod v2_mount_path;
 

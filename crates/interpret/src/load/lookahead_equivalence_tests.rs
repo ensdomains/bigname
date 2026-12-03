@@ -1031,6 +1031,116 @@ async fn name_over_the_label_cap_loads_in_one_attempt_on_every_pass() -> TestRes
     Ok(())
 }
 
+mod tyr556_wrapper {
+    alloy_sol_types::sol! {
+        event TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 value);
+        event NameWrapped(bytes32 indexed node, bytes name, address owner, uint32 fuses, uint64 expiry);
+    }
+}
+
+const TYR556_NAME_WRAPPER: &str = "0xd4416b13d2b3a9abae7acd5d6c2bbdbe25686401";
+
+/// Logs a mint and a `NameWrapped` of `node` with the name bytes `name`, as `_wrap` emits them.
+async fn tyr556_wrap(seed: &mut Seeder<'_>, node: B256, name: &[u8]) -> TestResult {
+    let owner: Address = OWNER.parse()?;
+    let minted = tyr556_wrapper::TransferSingle {
+        operator: owner,
+        from: Address::ZERO,
+        to: owner,
+        id: U256::from_be_bytes(node.0),
+        value: U256::from(1),
+    };
+    seed.log(TYR556_NAME_WRAPPER, minted.encode_log_data())
+        .await?;
+    let wrapped = tyr556_wrapper::NameWrapped {
+        node,
+        name: name.to_vec().into(),
+        owner,
+        fuses: 0,
+        expiry: u64::try_from(START + 10_000_000)?,
+    };
+    seed.log(TYR556_NAME_WRAPPER, wrapped.encode_log_data())
+        .await
+}
+
+fn tyr556_words(path: &[B256]) -> Vec<String> {
+    path.iter().map(|word| format!("{word:#x}")).collect()
+}
+
+/// The NameWrapper hashes a label of length zero as `bytes32(0)`. A batch wraps
+/// `00 05alice 03eth 00`, then a subname under it, whose DNS-encoded name carries the empty
+/// label in the middle. Every pass over its block loads in one attempt, and both nodes are
+/// stored as surfaces named by their label-hash paths.
+#[tokio::test]
+async fn tyr556_wrapped_names_with_an_empty_label_load_in_one_attempt_on_every_pass() -> TestResult
+{
+    let database = database("interpret_lookahead_tyr556").await?;
+    let pool = database.pool();
+    seed_lineage(pool, CHAIN, &[0]).await?;
+    let mut seed = Seeder {
+        pool,
+        chain: CHAIN,
+        block: 0,
+        hash: String::new(),
+        transaction: String::new(),
+        log_index: 0,
+    };
+    seed.block(FIRST_BLOCK).await?;
+    let owner: Address = OWNER.parse()?;
+    let alice = child(eth_node(), "alice");
+    let empty = keccak256([alice.as_slice(), B256::ZERO.as_slice()].concat());
+    let below = child(empty, "child");
+    for (node, label) in [(eth_node(), keccak256(b"alice")), (alice, B256::ZERO)] {
+        let new_owner = registry::NewOwner { node, label, owner };
+        seed.log(ENS_REGISTRY, new_owner.encode_log_data()).await?;
+    }
+    tyr556_wrap(&mut seed, empty, b"\x00\x05alice\x03eth\x00").await?;
+    let subnode = registry::NewOwner {
+        node: empty,
+        label: keccak256(b"child"),
+        owner: TYR556_NAME_WRAPPER.parse()?,
+    };
+    seed.log(ENS_REGISTRY, subnode.encode_log_data()).await?;
+    tyr556_wrap(&mut seed, below, b"\x05child\x00\x05alice\x03eth\x00").await?;
+    super::RETRIES.set(0);
+    for pass in ["first pass", "restart"] {
+        let attempts = first_block_attempts(pool).await?;
+        assert_eq!(attempts.len(), 1, "{pass}: {attempts:?}");
+        for node in [alice, empty, below] {
+            assert!(
+                attempts[0].contains(&format!("ens:{node:#x}")),
+                "{pass}: {node:#x} not requested"
+            );
+        }
+    }
+    let engine = Engine::new(pool.clone())
+        .with_blocks_per_batch(NonZeroU32::new(1).expect("positive batch"));
+    let current = run_batch(&engine, None, FIRST_BLOCK).await?;
+    assert_eq!(current.number, FIRST_BLOCK);
+    assert_eq!(first_block_attempts(pool).await?.len(), 1, "redo");
+    assert_eq!(super::RETRIES.get(), 0, "no lookahead attempt was retried");
+    let empty_path = tyr556_words(&[B256::ZERO, keccak256(b"alice"), keccak256(b"eth")]);
+    let below_path = tyr556_words(&[
+        keccak256(b"child"),
+        B256::ZERO,
+        keccak256(b"alice"),
+        keccak256(b"eth"),
+    ]);
+    for (node, path) in [(empty, empty_path), (below, below_path)] {
+        let stored: Vec<Vec<String>> = sqlx::query_scalar(
+            "SELECT labelhashes FROM name_surfaces
+             WHERE chain_id = $1 AND logical_name_id = $2 AND raw_name IS NULL",
+        )
+        .bind(CHAIN)
+        .bind(format!("ens:{node:#x}"))
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(stored, vec![path], "{node:#x}");
+    }
+    database.cleanup().await?;
+    Ok(())
+}
+
 #[path = "redo_session_tests.rs"]
 mod redo_session;
 
