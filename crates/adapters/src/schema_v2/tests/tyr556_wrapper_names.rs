@@ -28,7 +28,7 @@
 //! | R | `Z`, a restart, then the registry write and `ZC` | restore | the restored session gives the live output | `tyr556_restart_after_an_empty_label_wrap_restores_its_path` |
 //! | R-transfer | `Z`, a transfer, a restart, then a transfer back and `ZC` | restore | as R | `tyr556_restart_after_a_wrap_and_a_transfer_matches_live` |
 //! | R-rewrap | `Z`, unwrap, `Z` again, a restart, then fuses and `ZC` | restore | as R | `tyr556_restart_after_an_unwrap_and_rewrap_matches_live` |
-//! | R-expiry | `ZC` until its expiry, `ZC` again, a restart, then an extension and a subname | restore | as R | `tyr556_restart_after_an_expired_subname_is_recreated_matches_live` |
+//! | R-expiry | `ZC` until its expiry, a transfer of `N0`, `ZC` again, a restart, then an extension and subnames under `N1` and `N0` | restore | as R | `tyr556_restart_after_an_expired_subname_is_recreated_matches_live` |
 //! | TE | `01x 00 00`, `x` under the root owner's `00 00` | both | the root, `keccak(0 ‖ 0)` and the node, path `[keccak(x), 0x0]` | `tyr556_trailing_empty_label_is_read_as_the_wrapper_reads_it` |
 //! | F | empty bytes | both | refused, as before | `tyr556_empty_name_bytes_stay_refused` |
 //! | G | `00` | both | refused as root-only, as before | `tyr556_root_only_name_stays_refused` |
@@ -769,19 +769,26 @@ fn tyr556_restart_after_an_unwrap_and_rewrap_matches_live() -> anyhow::Result<()
 #[test]
 fn tyr556_restart_after_an_expired_subname_is_recreated_matches_live() -> anyhow::Result<()> {
     let sub = under(n1(), keccak256(b"sub"));
+    let other = under(n0(), keccak256(b"other"));
+    // The registry names N1 itself, so the write under N0 is the one that reads N0's path, which
+    // only the wrap's token event carries. The transfer would replace that event in compaction
+    // if it shared the transfer's state key.
     let continued = restarted(
         vec![
             wrapped(n0(), ZERO_FIRST, 1, 0),
             new_owner(n0(), keccak256(b"child"), WRAPPER, 1, 1),
             wrap_until(n1(), ZERO_MIDDLE, 100, 1, 2),
+            transferred(n0(), OWNER, OTHER, 2, 0),
             new_owner(n0(), keccak256(b"child"), WRAPPER, 200, 0),
             wrap_until(n1(), ZERO_MIDDLE, 5_000_000, 200, 1),
         ],
         vec![
             expiry_extended(n1(), 6_000_000, 201, 0),
             new_owner(n1(), keccak256(b"sub"), WRAPPER, 201, 1),
+            new_owner(n0(), keccak256(b"other"), WRAPPER, 201, 2),
         ],
     )?;
+    assert_registry_names_by_path(&continued, other);
     let expiry = continued
         .normalized_events
         .iter()

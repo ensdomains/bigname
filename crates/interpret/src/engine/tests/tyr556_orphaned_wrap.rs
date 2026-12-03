@@ -171,6 +171,24 @@ async fn tyr556_orphaned_wrap_of_an_empty_label_keeps_only_surviving_anchors() -
         tyr556_surface(pool, unregistered).await?,
         ("orphaned".into(), SETUP_BLOCK + 1, None, unregistered_path)
     );
+    // Label preimages are label-hash facts without canonicality: the orphaned wraps' rows stay.
+    for label in [b"alice".as_slice(), b"bob".as_slice(), b"eth".as_slice()] {
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM label_preimages WHERE labelhash = $1 AND raw_label = $2",
+        )
+        .bind(format!("{:#x}", keccak256(label)))
+        .bind(label)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(stored, 1, "{}", String::from_utf8_lossy(label));
+    }
+    let empty_label: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM label_preimages WHERE labelhash = $1 OR raw_label = ''::bytea",
+    )
+    .bind(format!("{:#x}", B256::ZERO))
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(empty_label, 0, "the empty label has no preimage");
     db.cleanup().await?;
     Ok(())
 }
