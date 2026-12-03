@@ -20,7 +20,7 @@ use crate::schema_v2::{
 /// identified by its label-hash path. Any other keeps its raw labels as a shadow name.
 pub(super) fn observe_unnamed(
     output: &mut Interpreted,
-    raw: &RawLogInput,
+    _raw: &RawLogInput,
     raw_labels: Vec<Vec<u8>>,
     namehash: String,
 ) {
@@ -39,9 +39,11 @@ pub(super) fn observe_unnamed(
             .collect(),
         namehash,
     };
-    // The wrap's token event, when this log emitted one, carries the path under a state scope
-    // only this node's path observations write, so a restore and a redo find it, as the
-    // registry's `NewOwner` does.
+    // The wrap's token event, when this log emitted one, carries the path in its after-state
+    // under the identity flag, as the registry's `NewOwner` does. A restore reads the path from
+    // there, and a redo reanchors the surface on that event. It keeps the scope the adapter
+    // fills for wrapper events. No later token event of the same resource has that scope, so
+    // compaction keeps it.
     if let Some(event) = output
         .events
         .iter_mut()
@@ -49,11 +51,6 @@ pub(super) fn observe_unnamed(
     {
         event.after_state[NAME_IDENTITY_OBSERVED_KEY] = json!(true);
         event.after_state["labelhashes"] = json!(path.labelhashes);
-        event.state_scope = format!(
-            "{}:name-identity:{}",
-            raw.emitting_address.to_ascii_lowercase(),
-            path.namehash
-        );
     }
     let mut seen = BTreeSet::new();
     for label in &raw_labels {

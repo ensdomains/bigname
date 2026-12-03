@@ -392,8 +392,8 @@ fn path_events<'a>(output: &'a BatchOutput, node: B256) -> Vec<&'a NormalizedEve
         .collect()
 }
 
-/// The wrap's token event carries `path` under a state scope only the node's path observations
-/// write, so a restore and a redo find it.
+/// The wrap's token event carries `path` under the identity flag, so a restore and a redo find
+/// it, and keeps the adapter's wrapper scope.
 fn assert_wrap_carries_path(output: &BatchOutput, node: B256, path: &[B256]) {
     let events = path_events(output, node);
     assert!(!events.is_empty(), "no wrap of {node:#x} carries its path");
@@ -401,11 +401,18 @@ fn assert_wrap_carries_path(output: &BatchOutput, node: B256, path: &[B256]) {
         assert_eq!(event.after_state["labelhashes"], json!(words(path)));
         assert_eq!(event.after_state["surface_known"], false);
         assert_eq!(event.after_state["authority_kind"], "wrapper");
-        assert_eq!(
-            event.raw_fact_ref["state_scope"],
-            json!(format!("{WRAPPER}:name-identity:{node:#x}"))
-        );
+        assert_wrapper_scope(event, node);
     }
+}
+
+/// A wrap's token event keeps the scope the adapter fills for every wrapper-state event it
+/// leaves unscoped: emitter, node, token, subject, then the `wrapper` selector.
+fn assert_wrapper_scope(event: &NormalizedEvent, node: B256) {
+    let scope = event.raw_fact_ref["state_scope"]
+        .as_str()
+        .expect("the token event's state scope");
+    assert_eq!(scope, format!("{WRAPPER}:{node:#x}:-:-:wrapper"));
+    assert!(!scope.contains(":name-identity:"), "{scope}");
 }
 
 /// No preimage is recorded for the empty label, and no text name for `node`.
@@ -957,13 +964,7 @@ fn tyr556_names_without_an_empty_label_keep_their_text_route() -> anyhow::Result
             })
             .expect("the wrap's token event");
         assert!(token.after_state.get(NAME_IDENTITY_OBSERVED_KEY).is_none());
-        // The scope the adapter gives every wrapper-state event it leaves unscoped:
-        // emitter, node, token, subject, then the `wrapper` selector.
-        let scope = token.raw_fact_ref["state_scope"]
-            .as_str()
-            .expect("the token event's state scope");
-        assert_eq!(scope, format!("{WRAPPER}:{node:#x}:-:-:wrapper"));
-        assert!(!scope.contains(":name-identity:"), "{scope}");
+        assert_wrapper_scope(token, node);
     }
     Ok(())
 }
