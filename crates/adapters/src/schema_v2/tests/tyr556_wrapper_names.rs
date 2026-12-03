@@ -26,6 +26,10 @@
 //! | E2 | `ZC` wrapped again after its expiry | live | the same path both times | `tyr556_rewrap_of_an_expired_subname_keeps_its_path` |
 //! | U | unwrap, then `Z` again | live | the same path both times, the wrapper holds it again | `tyr556_unwrap_and_rewrap_of_an_empty_label_keep_its_path` |
 //! | R | `Z`, a restart, then the registry write and `ZC` | restore | the restored session gives the live output | `tyr556_restart_after_an_empty_label_wrap_restores_its_path` |
+//! | R-transfer | `Z`, a transfer, a restart, then a transfer back and `ZC` | restore | as R | `tyr556_restart_after_a_wrap_and_a_transfer_matches_live` |
+//! | R-rewrap | `Z`, unwrap, `Z` again, a restart, then fuses and `ZC` | restore | as R | `tyr556_restart_after_an_unwrap_and_rewrap_matches_live` |
+//! | R-expiry | `ZC` until its expiry, `ZC` again, a restart, then an extension and a subname | restore | as R | `tyr556_restart_after_an_expired_subname_is_recreated_matches_live` |
+//! | TE | `01x 00 00`, `x` under the root owner's `00 00` | both | the root, `keccak(0 ‖ 0)` and the node, path `[keccak(x), 0x0]` | `tyr556_trailing_empty_label_is_read_as_the_wrapper_reads_it` |
 //! | F | empty bytes | both | refused, as before | `tyr556_empty_name_bytes_stay_refused` |
 //! | G | `00` | both | refused as root-only, as before | `tyr556_root_only_name_stays_refused` |
 //! | H | truncated label | lookahead | refused, as before | `wrapped_name_with_a_truncated_label_fails_collection_as_before` (`lookahead_name_cap.rs`) |
@@ -37,7 +41,7 @@
 //! | M | `05alice 03eth 00`, `05Alice 03eth 00` | live | a text name and a shadow name, as before | `tyr556_names_without_an_empty_label_keep_their_text_route` |
 //! | T3 | `a..eth` as text | live | shadow name hashed with `keccak256("")`, as before | `dotted_name_at_or_below_the_label_cap_is_a_shadow_name_with_every_parent_requested` (`lookahead_name_cap.rs`) |
 //! | T4 | `Z` in ENSv2 resolver `Linked` and `NamedResource` | both | no name observed, as before | `tyr556_resolver_names_with_an_empty_label_stay_unobserved` |
-//! | T1 | every byte string up to 6 bytes over `00 01 02 61`, and the shapes above | unit | without a zero byte before the last byte, both decoders give the same labels or both refuse | `tyr556_wrapper_decoder_agrees_with_the_dns_decoder_without_an_empty_label` |
+//! | T1 | every byte string up to 6 bytes over `00 01 02 61`, and the shapes above | unit | without a zero length byte before the last byte, both decoders give the same labels or both refuse | `tyr556_wrapper_decoder_agrees_with_the_dns_decoder_without_an_empty_label` |
 //! | T2 | the root, `eth`, `foo.eth`, `Z`, `ZC`, `00 00` | unit | the EIP-137 values, and `keccak(parent ‖ 0)` for the empty label; text names keep `keccak256("")` | `tyr556_wrapper_namehash_matches_the_contract` |
 use std::time::{Duration, Instant};
 
@@ -61,6 +65,7 @@ const V2_RESOLVER_MANIFEST: i64 = 5_563;
 const REGISTRY: &str = "0x0000000000000000000000000000000000005561";
 const WRAPPER: &str = "0x0000000000000000000000000000000000005562";
 const OWNER: &str = "0x0000000000000000000000000000000000005563";
+const OTHER: &str = "0x0000000000000000000000000000000000005564";
 const UNDECLARED: &str = "0x0000000000000000000000000000000000000099";
 
 const ZERO_FIRST: &[u8] = b"\x00\x05alice\x03eth\x00";
@@ -250,6 +255,41 @@ fn unwrapped(node: B256, block: i64, index: i64) -> RawLogInput {
             owner: address(OWNER),
         }
         .encode_log_data(),
+        block,
+        index,
+        WRAPPER,
+    )
+}
+
+/// A plain ERC-1155 transfer of the wrapped `node`.
+fn transferred(node: B256, from: &str, to: &str, block: i64, index: i64) -> RawLogInput {
+    raw_at(
+        events::TransferSingle {
+            operator: address(from),
+            from: address(from),
+            to: address(to),
+            id: U256::from_be_bytes(node.0),
+            value: U256::from(1),
+        }
+        .encode_log_data(),
+        block,
+        index,
+        WRAPPER,
+    )
+}
+
+fn fuses_set(node: B256, fuses: u32, block: i64, index: i64) -> RawLogInput {
+    raw_at(
+        FusesSet { node, fuses }.encode_log_data(),
+        block,
+        index,
+        WRAPPER,
+    )
+}
+
+fn expiry_extended(node: B256, expiry: u64, block: i64, index: i64) -> RawLogInput {
+    raw_at(
+        ExpiryExtended { node, expiry }.encode_log_data(),
         block,
         index,
         WRAPPER,
@@ -654,6 +694,127 @@ fn tyr556_restart_after_an_empty_label_wrap_restores_its_path() -> anyhow::Resul
     Ok(())
 }
 
+/// Interprets `first`, restarts from its compacted events, and interprets `next` both in the
+/// live session and in the restored one. The two outputs must be equal. Returns the live one.
+fn restarted(first: Vec<RawLogInput>, next: Vec<RawLogInput>) -> anyhow::Result<BatchOutput> {
+    let first = batch(first);
+    let (output, live) = interpret_test_batch_incremental(first.clone(), None)?;
+    let next = batch(next);
+    let (continued, _) = interpret_test_batch_incremental(next.clone(), Some(live))?;
+    let mut cold = next;
+    cold.prior_events = fold_prior_events(Vec::new(), &output.normalized_events, &first.blocks)?;
+    assert_eq!(continued, interpret_test_batch(cold)?);
+    Ok(continued)
+}
+
+/// The registry names `node` by its path, which it can only do once the parent's path is known.
+fn assert_registry_names_by_path(output: &BatchOutput, node: B256) {
+    assert!(
+        output.normalized_events.iter().any(|event| {
+            event.event_kind == "SubregistryChanged"
+                && event.logical_name_id.as_deref() == Some(id(node).as_str())
+                && event.after_state[NAME_IDENTITY_OBSERVED_KEY] == true
+        }),
+        "the registry write names {node:#x} by path"
+    );
+}
+
+#[test]
+fn tyr556_restart_after_a_wrap_and_a_transfer_matches_live() -> anyhow::Result<()> {
+    let continued = restarted(
+        vec![
+            wrapped(n0(), ZERO_FIRST, 1, 0),
+            transferred(n0(), OWNER, OTHER, 2, 0),
+        ],
+        vec![
+            transferred(n0(), OTHER, OWNER, 3, 0),
+            new_owner(n0(), keccak256(b"child"), WRAPPER, 3, 1),
+            wrapped(n1(), ZERO_MIDDLE, 3, 2),
+        ],
+    )?;
+    assert_registry_names_by_path(&continued, n1());
+    assert_path_only(&continued, n1(), &n1_path());
+    Ok(())
+}
+
+#[test]
+fn tyr556_restart_after_an_unwrap_and_rewrap_matches_live() -> anyhow::Result<()> {
+    let continued = restarted(
+        vec![
+            wrapped(n0(), ZERO_FIRST, 1, 0),
+            registry_transfer(n0(), OWNER, 2, 0),
+            unwrapped(n0(), 2, 1),
+            registry_transfer(n0(), WRAPPER, 3, 0),
+            wrapped(n0(), ZERO_FIRST, 3, 1),
+        ],
+        vec![
+            fuses_set(n0(), 4, 4, 0),
+            new_owner(n0(), keccak256(b"child"), WRAPPER, 4, 1),
+            wrapped(n1(), ZERO_MIDDLE, 4, 2),
+        ],
+    )?;
+    let fuses = continued
+        .normalized_events
+        .iter()
+        .find(|event| {
+            event.event_kind == "PermissionScopeChanged"
+                && event.after_state["source_event"] == "FusesSet"
+        })
+        .expect("the fuses change");
+    assert_eq!(fuses.logical_name_id.as_deref(), Some(id(n0()).as_str()));
+    assert_registry_names_by_path(&continued, n1());
+    Ok(())
+}
+
+#[test]
+fn tyr556_restart_after_an_expired_subname_is_recreated_matches_live() -> anyhow::Result<()> {
+    let sub = under(n1(), keccak256(b"sub"));
+    let continued = restarted(
+        vec![
+            wrapped(n0(), ZERO_FIRST, 1, 0),
+            new_owner(n0(), keccak256(b"child"), WRAPPER, 1, 1),
+            wrap_until(n1(), ZERO_MIDDLE, 100, 1, 2),
+            new_owner(n0(), keccak256(b"child"), WRAPPER, 200, 0),
+            wrap_until(n1(), ZERO_MIDDLE, 5_000_000, 200, 1),
+        ],
+        vec![
+            expiry_extended(n1(), 6_000_000, 201, 0),
+            new_owner(n1(), keccak256(b"sub"), WRAPPER, 201, 1),
+        ],
+    )?;
+    let expiry = continued
+        .normalized_events
+        .iter()
+        .find(|event| {
+            event.event_kind == "ExpiryChanged"
+                && event.after_state["source_event"] == "ExpiryExtended"
+        })
+        .expect("the extension");
+    assert_eq!(expiry.logical_name_id.as_deref(), Some(id(n1()).as_str()));
+    assert_registry_names_by_path(&continued, sub);
+    let mut path = n1_path();
+    path.insert(0, keccak256(b"sub"));
+    assert_path_only(&continued, sub, &path);
+    Ok(())
+}
+
+#[test]
+fn tyr556_trailing_empty_label_is_read_as_the_wrapper_reads_it() -> anyhow::Result<()> {
+    // The root owner wraps `00 00`, then `setSubnodeOwner` prepends `x` to that stored name.
+    let parent = under(B256::ZERO, B256::ZERO);
+    let node = under(parent, keccak256(b"x"));
+    let batch = batch(vec![wrapped(node, b"\x01x\x00\x00", 1, 0)]);
+    assert_eq!(collect(&batch)?.nodes, requests([B256::ZERO, parent, node]));
+    let output = interpret_test_batch(batch)?;
+    assert_eq!(last_scoped_attempts(), 1);
+    let path = [keccak256(b"x"), B256::ZERO];
+    assert_wrap_carries_path(&output, node, &path);
+    assert_path_only(&output, node, &path);
+    assert_no_empty_label_preimage(&output, node);
+    assert_preimage(&output, b"x");
+    Ok(())
+}
+
 /// Collection and interpretation both refuse `name`, which the NameWrapper cannot emit. Returns
 /// the collection error.
 fn refused(name: &[u8], node: B256) -> String {
@@ -856,6 +1017,23 @@ fn tyr556_resolver_names_with_an_empty_label_stay_unobserved() -> anyhow::Result
     Ok(())
 }
 
+/// Whether a label of `bytes`, read from the first byte, starts with a zero length byte before the
+/// last byte. That is the one place the two decoders read differently. A name whose last byte is
+/// not zero is refused by both.
+fn zero_length_before_last(bytes: &[u8]) -> bool {
+    let Some((&0, body)) = bytes.split_last() else {
+        return false;
+    };
+    let mut cursor = 0;
+    while let Some(&length) = body.get(cursor) {
+        if length == 0 {
+            return true;
+        }
+        cursor += 1 + usize::from(length);
+    }
+    false
+}
+
 #[test]
 fn tyr556_wrapper_decoder_agrees_with_the_dns_decoder_without_an_empty_label() -> anyhow::Result<()>
 {
@@ -884,14 +1062,16 @@ fn tyr556_wrapper_decoder_agrees_with_the_dns_decoder_without_an_empty_label() -
         b"\x05ali".as_slice(),
         b"\x05alice\x03eth".as_slice(),
         b"".as_slice(),
+        b"\x01x\x00\x00".as_slice(),
     ] {
         corpus.push(shape.to_vec());
     }
+    // A label whose one byte is a zero is not an empty label: both decoders read it.
+    assert!(!zero_length_before_last(b"\x01\x00\x00"));
+    assert_eq!(decode_wrapper_name(b"\x01\x00\x00")?, vec![vec![0u8]]);
+    assert_eq!(decode_dns_labels(b"\x01\x00\x00")?, vec![vec![0u8]]);
     for bytes in &corpus {
-        let empty_label_possible = bytes
-            .split_last()
-            .is_some_and(|(_, body)| body.contains(&0));
-        if !empty_label_possible {
+        if !zero_length_before_last(bytes) {
             assert_eq!(
                 decode_wrapper_name(bytes).ok(),
                 decode_dns_labels(bytes).ok(),
