@@ -771,8 +771,7 @@ fn tyr556_restart_after_an_expired_subname_is_recreated_matches_live() -> anyhow
     let sub = under(n1(), keccak256(b"sub"));
     let other = under(n0(), keccak256(b"other"));
     // The registry names N1 itself, so the write under N0 is the one that reads N0's path, which
-    // only the wrap's token event carries. The transfer would replace that event in compaction
-    // if it shared the transfer's state key.
+    // only the wrap's token event carries. A later transfer of N0 must not drop it.
     let continued = restarted(
         vec![
             wrapped(n0(), ZERO_FIRST, 1, 0),
@@ -958,7 +957,13 @@ fn tyr556_names_without_an_empty_label_keep_their_text_route() -> anyhow::Result
             })
             .expect("the wrap's token event");
         assert!(token.after_state.get(NAME_IDENTITY_OBSERVED_KEY).is_none());
-        assert_eq!(token.raw_fact_ref["state_scope"], "");
+        // The scope the adapter gives every wrapper-state event it leaves unscoped:
+        // emitter, node, token, subject, then the `wrapper` selector.
+        let scope = token.raw_fact_ref["state_scope"]
+            .as_str()
+            .expect("the token event's state scope");
+        assert_eq!(scope, format!("{WRAPPER}:{node:#x}:-:-:wrapper"));
+        assert!(!scope.contains(":name-identity:"), "{scope}");
     }
     Ok(())
 }
