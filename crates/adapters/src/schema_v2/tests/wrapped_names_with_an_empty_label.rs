@@ -41,9 +41,15 @@
 //! | M | `05alice 03eth 00`, `05Alice 03eth 00` | live | a text name and a shadow name, as before | `names_without_an_empty_label_keep_their_text_route` |
 //! | T3 | `a..eth` as text | live | shadow name hashed with `keccak256("")`, as before | `dotted_name_at_or_below_the_label_cap_is_a_shadow_name_with_every_parent_requested` (`lookahead_name_cap.rs`) |
 //! | T4 | `Z` in ENSv2 resolver `Linked` and `NamedResource` | both | no name observed, as before | `resolver_names_with_an_empty_label_stay_unobserved` |
+//! | T1 | every byte string up to 6 bytes over `00 01 02 61`, and the shapes above | unit | without a zero length byte before the last byte, both decoders give the same labels or both refuse | `wrapper_decoder_agrees_with_the_dns_decoder_without_an_empty_label` |
+//! | T2 | the root, `eth`, `foo.eth`, `Z`, `ZC`, `00 00` | unit | the EIP-137 values, and `keccak(parent ‖ 0)` for the empty label. Text names keep `keccak256("")` | `wrapper_namehash_matches_the_contract` |
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::schema_v2::common::{
+    decode_dns_labels, decode_wrapper_name, namehash_raw, namehash_wire, wire_child_namehash,
+    wire_labelhash,
+};
 use crate::schema_v2::seam::{NAME_IDENTITY_OBSERVED_KEY, fold_prior_events};
 
 mod events {
@@ -1022,4 +1028,119 @@ fn resolver_names_with_an_empty_label_stay_unobserved() -> anyhow::Result<()> {
         output.label_preimages
     );
     Ok(())
+}
+
+/// Whether a label of `bytes`, read from the first byte, starts with a zero length byte before the
+/// last byte. That is the one place the two decoders read differently. A name whose last byte is
+/// not zero is refused by both.
+fn zero_length_before_last(bytes: &[u8]) -> bool {
+    let Some((&0, body)) = bytes.split_last() else {
+        return false;
+    };
+    let mut cursor = 0;
+    while let Some(&length) = body.get(cursor) {
+        if length == 0 {
+            return true;
+        }
+        cursor += 1 + usize::from(length);
+    }
+    false
+}
+
+#[test]
+fn wrapper_decoder_agrees_with_the_dns_decoder_without_an_empty_label() -> anyhow::Result<()> {
+    let mut corpus = vec![Vec::new()];
+    let mut frontier = vec![Vec::new()];
+    for _ in 0..6 {
+        frontier = frontier
+            .iter()
+            .flat_map(|prefix: &Vec<u8>| {
+                [0x00, 0x01, 0x02, b'a'].map(|byte| [prefix.as_slice(), [byte].as_slice()].concat())
+            })
+            .collect();
+        corpus.extend(frontier.iter().cloned());
+    }
+    assert_eq!(corpus.len(), 5_461);
+    for shape in [
+        b"\x05alice\x03eth\x00".as_slice(),
+        ZERO_FIRST,
+        ZERO_MIDDLE,
+        b"\x00\x00".as_slice(),
+        b"\x00".as_slice(),
+        b"\x00\x03eth\x00".as_slice(),
+        b"\x00\x00\x05alice\x03eth\x00".as_slice(),
+        b"\x05alice\x00\x03eth\x00".as_slice(),
+        b"\x05alice\x03eth\x00\xff".as_slice(),
+        b"\x05ali".as_slice(),
+        b"\x05alice\x03eth".as_slice(),
+        b"".as_slice(),
+        b"\x01x\x00\x00".as_slice(),
+    ] {
+        corpus.push(shape.to_vec());
+    }
+    // A label whose one byte is a zero is not an empty label: both decoders read it.
+    assert!(!zero_length_before_last(b"\x01\x00\x00"));
+    assert_eq!(decode_wrapper_name(b"\x01\x00\x00")?, vec![vec![0u8]]);
+    assert_eq!(decode_dns_labels(b"\x01\x00\x00")?, vec![vec![0u8]]);
+    for bytes in &corpus {
+        if !zero_length_before_last(bytes) {
+            assert_eq!(
+                decode_wrapper_name(bytes).ok(),
+                decode_dns_labels(bytes).ok(),
+                "{bytes:02x?}"
+            );
+        }
+    }
+    for (bytes, labels) in [
+        (
+            ZERO_FIRST,
+            vec![b"".to_vec(), b"alice".to_vec(), b"eth".to_vec()],
+        ),
+        (
+            ZERO_MIDDLE,
+            vec![
+                b"child".to_vec(),
+                Vec::new(),
+                b"alice".to_vec(),
+                b"eth".to_vec(),
+            ],
+        ),
+        (b"\x00\x00".as_slice(), vec![Vec::new()]),
+    ] {
+        assert_eq!(decode_wrapper_name(bytes)?, labels, "{bytes:02x?}");
+        assert!(decode_dns_labels(bytes).is_err(), "{bytes:02x?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn wrapper_namehash_matches_the_contract() {
+    const ROOT: &str = "0x0000000000000000000000000000000000000000000000000000000000000000";
+    const ETH: &str = "0x93cdeb708b7545dc668eb9280176169d1c33cfd8ed6f04690a0bcc88a93fc4ae";
+    const FOO_ETH: &str = "0xde9b09fd7c5f901e23a3f19fecc54828e9c848539801e86591bd9801b019f84f";
+    assert_eq!(namehash_wire(std::iter::empty()), ROOT);
+    assert_eq!(namehash_wire([b"eth".as_slice()].into_iter()), ETH);
+    assert_eq!(
+        namehash_wire([b"foo".as_slice(), b"eth".as_slice()].into_iter()),
+        FOO_ETH
+    );
+    assert_eq!(wire_labelhash(b""), B256::ZERO);
+    assert_eq!(wire_labelhash(b"eth"), keccak256(b"eth"));
+    assert_eq!(wire_child_namehash(alice(), b""), n0());
+    for (name, node) in [
+        (ZERO_FIRST, n0()),
+        (ZERO_MIDDLE, n1()),
+        (b"\x00\x00".as_slice(), under(B256::ZERO, B256::ZERO)),
+    ] {
+        let labels = decode_wrapper_name(name).expect("a name the NameWrapper emits");
+        assert_eq!(
+            namehash_wire(labels.iter().map(Vec::as_slice)),
+            format!("{node:#x}")
+        );
+    }
+    // A dot-separated text name keeps EIP-137's text rule: an empty segment is keccak256("").
+    assert_eq!(
+        namehash_raw([b"".as_slice(), b"eth".as_slice()].into_iter()),
+        format!("{:#x}", under(eth(), keccak256(b"")))
+    );
 }

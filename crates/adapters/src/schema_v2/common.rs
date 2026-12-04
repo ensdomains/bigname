@@ -130,6 +130,57 @@ pub(super) fn decode_dns_labels(bytes: &[u8]) -> anyhow::Result<Vec<Vec<u8>>> {
     Ok(labels)
 }
 
+/// Reads a name from a NameWrapper log as the NameWrapper's byte library reads it. The last
+/// byte is the root terminator, and a zero length byte before it is a label of length zero.
+/// `wrap()` accepts one as the first label, and `setSubnodeOwner` keeps it when it prepends a
+/// label to the parent's stored name. Every other DNS-encoded name keeps [`decode_dns_labels`].
+/// (upstream: .refs/ens_v1/contracts/utils/BytesUtils_LEGACY.sol:L35-L47 @ ens_v1@91c966f)
+/// (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L347-L377 @ ens_v1@91c966f)
+/// (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L865-L876 @ ens_v1@91c966f)
+pub(super) fn decode_wrapper_name(bytes: &[u8]) -> anyhow::Result<Vec<Vec<u8>>> {
+    let Some((&0, body)) = bytes.split_last() else {
+        bail!("DNS name is missing its root terminator");
+    };
+    let mut labels = Vec::new();
+    let mut cursor = 0;
+    while let Some(&length) = body.get(cursor) {
+        let start = cursor + 1;
+        let end = start + usize::from(length);
+        let raw = body.get(start..end).context("DNS label is truncated")?;
+        labels.push(raw.to_vec());
+        cursor = end;
+    }
+    if labels.is_empty() {
+        bail!("root-only DNS names do not identify a name surface");
+    }
+    Ok(labels)
+}
+
+/// The label hash the NameWrapper gives a label it reads from a name: `bytes32(0)` for a label
+/// of length zero, the keccak256 of its bytes otherwise.
+/// (upstream: .refs/ens_v1/contracts/utils/BytesUtils_LEGACY.sol:L41-L44 @ ens_v1@91c966f)
+pub(super) fn wire_labelhash(label: &[u8]) -> B256 {
+    if label.is_empty() {
+        B256::ZERO
+    } else {
+        keccak256(label)
+    }
+}
+
+/// [`child_namehash`] with the NameWrapper's label hash.
+pub(super) fn wire_child_namehash(parent: B256, label: &[u8]) -> B256 {
+    let mut input = [0u8; 64];
+    input[..32].copy_from_slice(parent.as_slice());
+    input[32..].copy_from_slice(wire_labelhash(label).as_slice());
+    keccak256(input)
+}
+
+/// [`namehash_raw`] with the NameWrapper's label hash.
+pub(super) fn namehash_wire<'a>(labels: impl DoubleEndedIterator<Item = &'a [u8]>) -> String {
+    let node = labels.rev().fold(B256::ZERO, wire_child_namehash);
+    format!("{node:#x}")
+}
+
 pub(super) fn surface_labels(raw_labels: &[Vec<u8>]) -> Option<Vec<String>> {
     raw_labels.iter().map(|raw| admitted_label(raw)).collect()
 }

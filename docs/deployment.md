@@ -7436,3 +7436,48 @@ binaries. Do not mark old rows ready under the new hash.
 
 The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no Ingest
 redo. It adds no schema-migration, table or setting.
+
+## Wrapped names with an empty label
+
+The build that reads NameWrapper names as the NameWrapper reads them changes
+`crates/adapters/src/schema_v2/common.rs`, `lookahead_decode.rs`, `session_wrapper.rs`,
+`protocol/v1/wrapper.rs` and the new `protocol/v1/wrapper/path_identity.rs`. It rotates the
+[interpreter content hash](glossary.md#interpreter-content-hash) for every chain. The
+[projection content hash](glossary.md#projection-content-hash) includes it, so that rotates too.
+The integration branch already rotates both, so this change adds no redo beyond the full
+re-derivation that branch needs.
+
+What changes for names:
+
+- The NameWrapper's `wrap()` accepts a name whose first label has length zero, and hashes that
+  label as `bytes32(0)`
+  (upstream: .refs/ens_v1/contracts/utils/BytesUtils_LEGACY.sol:L35-L47 @ ens_v1@91c966f)
+  (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L347-L377 @ ens_v1@91c966f).
+  A subname created under such a name carries the zero-length label in the middle of its
+  DNS-encoded name, because `setSubnodeOwner` prepends each new label to the stored name
+  (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L865-L876 @ ens_v1@91c966f).
+- Bigname read any zero length byte as the end of a DNS-encoded name and treated the rest of a
+  `NameWrapped` name as an error. `NameWrapped` names are now read by the NameWrapper's rule:
+  only the last byte ends the name, and a zero length byte before it is an empty label hashed as
+  `bytes32(0)`. The lookahead collection, live interpretation and the mint pairing all use it.
+- No label text hashes to `bytes32(0)`, so such a node has no text name. It gets a
+  [name surface](glossary.md#surface-name-surface) by its label-hash path and no raw name, as a
+  registry `NewOwner` with a zero label already gives one, and it is served under its
+  [rendered name](glossary.md#rendered-name). The empty label gets no
+  [label preimage](glossary.md#preimage-observation--label-preimage). The name's other labels do.
+- The wrap's `TokenControlTransferred` carries the label-hash path under
+  `name_identity_observed`, as the registry's `SubregistryChanged` does for its zero-label
+  nodes. That carries the node's path past the wrap's own batch, so a later registry write
+  under the node names its child by path.
+- Every other DNS-encoded name is read exactly as before: ENSv2 resolver names, DNS record names
+  and every `NameWrapped` name without a zero length byte before its last byte. Names that the
+  NameWrapper cannot emit, such as empty bytes, a lone root byte, a truncated label or a missing
+  terminator, are refused as before.
+
+An existing deployment finishes the full-range Interpret redo and then the stamped Project redo
+it installs before the matching API serves, at a planned
+[re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+binaries. Do not mark old rows ready under the new hash.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no Ingest
+redo. It adds no schema-migration, table or setting.

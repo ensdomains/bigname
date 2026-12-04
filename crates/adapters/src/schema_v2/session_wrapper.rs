@@ -9,7 +9,7 @@ use crate::evm_abi::{decode_event_log, hex_string, u256_word_hex};
 use crate::schema_v2::{
     RawLogInput,
     catalog::{Catalog, Selected},
-    common::{decode_dns_labels, namehash_raw},
+    common::{decode_wrapper_name, namehash_wire},
     protocol::v1::wrapper::{NameWrapped, TransferSingle},
 };
 use alloy_primitives::{Address, U256};
@@ -74,8 +74,8 @@ impl WrapperCompletions {
                         &raw.topics,
                         &raw.data,
                         "wrapper completion",
-                    ) && let Ok(labels) = decode_dns_labels(&event.name)
-                        && namehash_raw(labels.iter().map(Vec::as_slice)) == hex_string(event.node)
+                    ) && let Ok(labels) = decode_wrapper_name(&event.name)
+                        && namehash_wire(labels.iter().map(Vec::as_slice)) == hex_string(event.node)
                         && let Some((mint, receiver)) = frames
                             .get_mut(&key(&selected, raw, hex_string(event.node)))
                             .and_then(Vec::pop)
