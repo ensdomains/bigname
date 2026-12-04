@@ -7464,7 +7464,12 @@ What changes for names:
   [name surface](glossary.md#surface-name-surface) by its label-hash path and no raw name, as a
   registry `NewOwner` with a zero label already gives one, and it is served under its
   [rendered name](glossary.md#rendered-name). The empty label gets no
-  [label preimage](glossary.md#preimage-observation--label-preimage). The name's other labels do.
+  [label preimage](glossary.md#preimage-observation--label-preimage). The name's other labels do,
+  including labels that are not valid text.
+- The wrap binds such a node to the wrap's resource, as a wrap binds any named node. Where the
+  registry named the node first, the wrap closes the registry binding and opens its own, with
+  `SurfaceUnbound` and `SurfaceBound`. Project serves the name from the wrap's resource and
+  token. An unwrap returns the name to the registry, and a later wrap binds it again.
 - The wrap's `TokenControlTransferred` carries the label-hash path under
   `name_identity_observed`, as the registry's `SubregistryChanged` does for its zero-label
   nodes. That carries the node's path past the wrap's own batch, so a later registry write

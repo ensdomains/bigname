@@ -16,15 +16,22 @@ use crate::schema_v2::{
     seam::NAME_IDENTITY_OBSERVED_KEY,
 };
 
-/// Records a wrapped name that has no admitted text name. A name with an empty label is
-/// identified by its label-hash path. Any other keeps its raw labels as a shadow name.
+/// Whether a wrapped name is identified by its label-hash path: it has an empty label, so it has
+/// no text name and its path is its identity. Such a name is a known surface, and the wrap binds
+/// it to the wrap's resource as any other wrap binds its name.
+pub(super) fn identified_by_path(raw_labels: &[Vec<u8>]) -> bool {
+    raw_labels.iter().any(Vec::is_empty)
+}
+
+/// Records a wrapped name that has no admitted text name. A name identified by its label-hash
+/// path gets a path identity. Any other keeps its raw labels as a shadow name.
 pub(super) fn observe_unnamed(
     output: &mut Interpreted,
     _raw: &RawLogInput,
     raw_labels: Vec<Vec<u8>>,
     namehash: String,
 ) {
-    if !raw_labels.iter().any(Vec::is_empty) {
+    if !identified_by_path(&raw_labels) {
         output.shadow_names.push(ShadowNameDraft {
             raw_labels,
             namehash,

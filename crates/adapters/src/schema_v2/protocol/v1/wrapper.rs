@@ -173,7 +173,7 @@ fn name_wrapped(
         }
         return Ok(output);
     }
-    let surface_known = labels.is_some();
+    let surface_known = labels.is_some() || path_identity::identified_by_path(&raw_labels);
     let authority_key = format!(
         "wrapper:{}:{}:{}:{}:{}",
         raw.chain_id,
