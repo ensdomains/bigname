@@ -29,6 +29,9 @@
 //! | R-transfer | `Z`, a transfer, a restart, then a transfer back and `ZC` | restore | as R | `restart_after_a_wrap_and_a_transfer_matches_live` |
 //! | R-rewrap | `Z`, unwrap, `Z` again, a restart, then fuses and `ZC` | restore | as R | `restart_after_an_unwrap_and_rewrap_matches_live` |
 //! | R-expiry | `ZC` until its expiry, a transfer of `N0`, `ZC` again, a restart, then an extension and subnames under `N1` and `N0` | restore | as R | `restart_after_an_expired_subname_is_recreated_matches_live` |
+//! | RU | `Z`, a restart, then the registry write and the unwrap | restore | as R, and the name returns to the registry | `restart_then_unwrap_returns_the_name_to_the_registry` |
+//! | SW | `05Alice 03eth 00` after the registry named the node | live | a shadow name with no binding and no closure, as before | `shadow_wrap_after_a_registry_write_stays_unbound` |
+//! | PR | `01ff 00 05alice 03eth 00` | live | named by path and bound, the `ff` label a refused preimage | `refused_label_beside_an_empty_label_is_still_named_by_path` |
 //! | TE | `01x 00 00`, `x` under the root owner's `00 00` | both | the root, `keccak(0 ‖ 0)` and the node, path `[keccak(x), 0x0]` | `trailing_empty_label_is_read_as_the_wrapper_reads_it` |
 //! | F | empty bytes | both | refused, as before | `empty_name_bytes_stay_refused` |
 //! | G | `00` | both | refused as root-only, as before | `root_only_name_stays_refused` |
@@ -50,7 +53,10 @@ use crate::schema_v2::common::{
     decode_dns_labels, decode_wrapper_name, namehash_raw, namehash_wire, wire_child_namehash,
     wire_labelhash,
 };
-use crate::schema_v2::seam::{NAME_IDENTITY_OBSERVED_KEY, fold_prior_events};
+use crate::schema_v2::seam::{
+    NAME_IDENTITY_OBSERVED_KEY, SURFACE_BOUND_EVENT_KIND, SURFACE_UNBOUND_EVENT_KIND,
+    fold_prior_events,
+};
 
 mod events {
     alloy_sol_types::sol! {
@@ -399,9 +405,53 @@ fn assert_wrap_carries_path(output: &BatchOutput, node: B256, path: &[B256]) {
     assert!(!events.is_empty(), "no wrap of {node:#x} carries its path");
     for event in events {
         assert_eq!(event.after_state["labelhashes"], json!(words(path)));
-        assert_eq!(event.after_state["surface_known"], false);
+        assert_eq!(event.after_state["surface_known"], true);
         assert_eq!(event.after_state["authority_kind"], "wrapper");
         assert_wrapper_scope(event, node);
+    }
+}
+
+/// The `kind` events (`SurfaceBound` or `SurfaceUnbound`) of `node` whose authority kind is
+/// `authority`.
+fn surface_events<'a>(
+    output: &'a BatchOutput,
+    node: B256,
+    kind: &str,
+    authority: &str,
+) -> Vec<&'a NormalizedEvent> {
+    output
+        .normalized_events
+        .iter()
+        .filter(|event| {
+            event.event_kind == kind
+                && event.logical_name_id.as_deref() == Some(id(node).as_str())
+                && event.after_state["authority_kind"] == authority
+        })
+        .collect()
+}
+
+/// Every wrap of `node` that carries its path binds the node to the wrap's resource: a
+/// `surface_bindings` row and a wrapper `SurfaceBound` on that resource.
+fn assert_wraps_bound(output: &BatchOutput, node: B256) {
+    let wraps = path_events(output, node);
+    assert!(!wraps.is_empty(), "no wrap of {node:#x} carries its path");
+    let bound = surface_events(output, node, SURFACE_BOUND_EVENT_KIND, "wrapper");
+    for wrap in wraps {
+        let resource = wrap.resource_id.expect("the wrap's resource");
+        assert!(
+            output
+                .surface_bindings
+                .iter()
+                .any(|binding| binding.logical_name_id == id(node)
+                    && binding.resource_id == resource),
+            "no binding of {node:#x} to the wrap's resource"
+        );
+        assert!(
+            bound
+                .iter()
+                .any(|event| event.resource_id == Some(resource)),
+            "no SurfaceBound of {node:#x} on the wrap's resource"
+        );
     }
 }
 
@@ -483,6 +533,18 @@ fn empty_first_label_wrap_is_named_by_its_label_hash_path() -> anyhow::Result<()
     assert_no_empty_label_preimage(&output, n0());
     assert_preimage(&output, b"alice");
     assert_preimage(&output, b"eth");
+    // The wrap moves the registry's binding to the wrap's resource.
+    assert_wraps_bound(&output, n0());
+    let wrap = path_events(&output, n0())[0].resource_id;
+    let unbound = surface_events(&output, n0(), SURFACE_UNBOUND_EVENT_KIND, "registry_only");
+    assert_eq!(unbound.len(), 1, "{unbound:#?}");
+    assert_ne!(unbound[0].resource_id, wrap);
+    assert!(
+        output.binding_closures.iter().any(|closure| {
+            closure.logical_name_id == id(n0()) && closure.except_surface_binding_id.is_some()
+        }),
+        "the registry binding closes for the wrap's binding"
+    );
     Ok(())
 }
 
@@ -493,6 +555,14 @@ fn empty_first_label_wrap_without_registry_history_carries_its_path() -> anyhow:
     assert_wrap_carries_path(&output, n0(), &n0_path());
     assert_path_only(&output, n0(), &n0_path());
     assert_no_empty_label_preimage(&output, n0());
+    assert_wraps_bound(&output, n0());
+    assert!(
+        !output
+            .normalized_events
+            .iter()
+            .any(|event| event.event_kind == SURFACE_UNBOUND_EVENT_KIND),
+        "nothing was bound before the wrap"
+    );
     Ok(())
 }
 
@@ -517,6 +587,10 @@ fn empty_first_label_wrap_pairs_with_its_mint() -> anyhow::Result<()> {
     assert_wrap_carries_path(&output, n0(), &n0_path());
     assert_path_only(&output, n0(), &n0_path());
     assert_no_empty_label_preimage(&output, n0());
+    assert_wraps_bound(&output, n0());
+    let bound = surface_events(&output, n0(), SURFACE_BOUND_EVENT_KIND, "wrapper");
+    assert_eq!(bound.len(), 1, "{bound:#?}");
+    assert_eq!(bound[0].log_index, Some(0), "the mint binds the name");
     Ok(())
 }
 
@@ -668,6 +742,21 @@ fn unwrap_and_rewrap_of_an_empty_label_keep_its_path() -> anyhow::Result<()> {
     assert_eq!(path_events(&output, n0()).len(), 2);
     assert_wrap_carries_path(&output, n0(), &n0_path());
     assert_path_only(&output, n0(), &n0_path());
+    assert_wraps_bound(&output, n0());
+    let at = |kind: &str, authority: &str, block: i64| {
+        surface_events(&output, n0(), kind, authority)
+            .into_iter()
+            .filter(|event| event.block_number == Some(block))
+            .collect::<Vec<_>>()
+    };
+    // The unwrap returns the name to the registry, and the rewrap binds a new wrapper resource.
+    assert!(!at(SURFACE_UNBOUND_EVENT_KIND, "wrapper", 2).is_empty());
+    assert!(!at(SURFACE_BOUND_EVENT_KIND, "registry_only", 2).is_empty());
+    assert!(!at(SURFACE_UNBOUND_EVENT_KIND, "registry_only", 3).is_empty());
+    let first = at(SURFACE_BOUND_EVENT_KIND, "wrapper", 1);
+    let again = at(SURFACE_BOUND_EVENT_KIND, "wrapper", 3);
+    assert_eq!((first.len(), again.len()), (1, 1));
+    assert_ne!(first[0].resource_id, again[0].resource_id);
     let (_, live) = interpret_test_batch_incremental(batch(logs), None)?;
     assert_eq!(
         live.v1_name("ens", &format!("{:#x}", n0()))
@@ -724,6 +813,100 @@ fn assert_registry_names_by_path(output: &BatchOutput, node: B256) {
         }),
         "the registry write names {node:#x} by path"
     );
+}
+
+#[test]
+fn restart_then_unwrap_returns_the_name_to_the_registry() -> anyhow::Result<()> {
+    let continued = restarted(
+        vec![wrapped(n0(), ZERO_FIRST, 1, 0)],
+        vec![registry_transfer(n0(), OWNER, 2, 0), unwrapped(n0(), 2, 1)],
+    )?;
+    assert!(!surface_events(&continued, n0(), SURFACE_UNBOUND_EVENT_KIND, "wrapper").is_empty());
+    assert!(
+        !surface_events(&continued, n0(), SURFACE_BOUND_EVENT_KIND, "registry_only").is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn shadow_wrap_after_a_registry_write_stays_unbound() -> anyhow::Result<()> {
+    // `Alice` is not normalized, so the wrap is a shadow name. The registry has already named
+    // the node by path. The wrap opens no binding and closes none, as before.
+    let shadow = under(eth(), keccak256(b"Alice"));
+    let output = interpret_test_batch(batch(vec![
+        new_owner(B256::ZERO, keccak256(b"eth"), OWNER, 1, 0),
+        new_owner(eth(), keccak256(b"Alice"), OWNER, 1, 1),
+        wrapped(shadow, b"\x05Alice\x03eth\x00", 1, 2),
+    ]))?;
+    let token = output
+        .normalized_events
+        .iter()
+        .find(|event| {
+            event.event_kind == "TokenControlTransferred"
+                && event.after_state["node"] == format!("{shadow:#x}")
+        })
+        .expect("the wrap's token event");
+    assert_eq!(token.after_state["surface_known"], false);
+    let resource = token.resource_id.expect("the wrap's resource");
+    assert!(
+        !output
+            .surface_bindings
+            .iter()
+            .any(|binding| binding.resource_id == resource)
+    );
+    assert!(
+        !output
+            .binding_closures
+            .iter()
+            .any(|closure| closure.log_index == 2)
+    );
+    assert!(
+        !output
+            .normalized_events
+            .iter()
+            .any(|event| event.event_kind == SURFACE_BOUND_EVENT_KIND && event.log_index == Some(2))
+    );
+    assert!(
+        output
+            .name_surfaces
+            .iter()
+            .any(|row| row.logical_name_id == id(shadow) && row.visibility_state == "shadow")
+    );
+    Ok(())
+}
+
+#[test]
+fn refused_label_beside_an_empty_label_is_still_named_by_path() -> anyhow::Result<()> {
+    // `ff` is not UTF-8, so the label is refused as text. The empty label still names the node
+    // by path, and it is bound like any other such wrap.
+    let node = under(n0(), keccak256([0xff_u8]));
+    let output = interpret_test_batch(batch(vec![wrapped(
+        node,
+        b"\x01\xff\x00\x05alice\x03eth\x00",
+        1,
+        0,
+    )]))?;
+    assert_eq!(last_scoped_attempts(), 1);
+    let mut path = n0_path();
+    path.insert(0, keccak256([0xff_u8]));
+    assert_wrap_carries_path(&output, node, &path);
+    assert_path_only(&output, node, &path);
+    assert_wraps_bound(&output, node);
+    assert!(
+        output
+            .label_preimages
+            .iter()
+            .any(|preimage| preimage.raw_label == [0xff_u8] && preimage.decoded_label.is_none()),
+        "{:?}",
+        output.label_preimages
+    );
+    assert!(
+        !output
+            .name_surfaces
+            .iter()
+            .any(|row| row.logical_name_id == id(node) && row.visibility_state == "shadow")
+    );
+    Ok(())
 }
 
 #[test]

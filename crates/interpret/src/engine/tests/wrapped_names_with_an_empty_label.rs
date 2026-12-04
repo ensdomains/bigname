@@ -310,3 +310,60 @@ async fn wrap_in_a_later_batch_keeps_the_registry_anchor_and_names_its_subname()
     db.cleanup().await?;
     Ok(())
 }
+
+/// A wrap of a node the registry named by path, through Interpret and then Project. The wrap
+/// binds the node to the wrap's resource, so Project serves the name from that resource and its
+/// token.
+#[tokio::test]
+async fn wrap_of_an_empty_label_is_projected_on_the_wrap_resource() -> TestResult {
+    let db = database("interpret_wrapped_empty_label_projected").await?;
+    let pool = db.pool();
+    sync_schema_v2_repository(
+        pool,
+        &load_repository(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests/sepolia"),
+        )?,
+    )
+    .await?;
+    seed_lineage(pool).await?;
+    for offset in [0, 1] {
+        insert_transaction(pool, SETUP_BLOCK + offset, NAME_WRAPPER).await?;
+    }
+    let eth = new_owner(pool, 0, B256::ZERO, keccak256(b"eth")).await?;
+    let bob = new_owner(pool, 1, eth, keccak256(b"bob")).await?;
+    let node = new_owner(pool, 2, bob, B256::ZERO).await?;
+    wrap(pool, 0, node, b"\x00\x03bob\x03eth\x00").await?;
+    Engine::new(pool.clone())
+        .run_batch(request(None, RunMode::Normal))
+        .await?;
+    stamp_interpreter_hash(pool, bigname_content_hash::INTERPRETER_CONTENT_HASH).await?;
+    super::registration_lifecycle::publish(
+        pool,
+        SETUP_BLOCK + 2,
+        bigname_project::families::FamilyMode::Rebuild,
+    )
+    .await?;
+    let name = format!("ens:{node:#x}");
+    let wrap_resource: Option<Uuid> = sqlx::query_scalar(
+        "SELECT resource_id FROM normalized_events
+         WHERE source_family = 'ens_v1_wrapper_l1' AND event_kind = $1 AND logical_name_id = $2",
+    )
+    .bind(bigname_adapters::schema_v2::seam::TOKEN_CONTROL_TRANSFERRED_EVENT_KIND)
+    .bind(&name)
+    .fetch_one(pool)
+    .await?;
+    let row = bigname_storage::families::name::load_family_name(pool, &name)
+        .await?
+        .ok_or("the wrapped node")?;
+    assert_eq!(row.coverage["status"], "projected", "{}", row.coverage);
+    assert!(
+        row.coverage.get("unsupported_reason").is_none(),
+        "{}",
+        row.coverage
+    );
+    assert!(wrap_resource.is_some());
+    assert_eq!(row.resource_id, wrap_resource);
+    assert!(row.token_lineage_id.is_some());
+    db.cleanup().await?;
+    Ok(())
+}
