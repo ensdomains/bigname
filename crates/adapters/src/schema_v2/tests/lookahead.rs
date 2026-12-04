@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 mod name_cap;
 #[path = "v2_mount_path.rs"]
 mod v2_mount_path;
+#[path = "wrapped_names_with_an_empty_label.rs"]
+mod wrapped_names_with_an_empty_label;
 
 fn block(number: i64) -> RawBlockInput {
     RawBlockInput {
