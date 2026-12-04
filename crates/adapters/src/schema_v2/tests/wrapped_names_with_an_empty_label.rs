@@ -380,7 +380,7 @@ fn assert_path_only(output: &BatchOutput, node: B256, path: &[B256]) {
 }
 
 /// The wrap's token events of `node` that carry its label-hash path.
-fn path_events<'a>(output: &'a BatchOutput, node: B256) -> Vec<&'a NormalizedEvent> {
+fn path_events(output: &BatchOutput, node: B256) -> Vec<&NormalizedEvent> {
     output
         .normalized_events
         .iter()

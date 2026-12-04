@@ -268,15 +268,21 @@ async fn wrap_in_a_later_batch_keeps_the_registry_anchor_and_names_its_subname()
     assert_eq!(surface_rows(pool, node).await?, 1);
     let wraps: Vec<serde_json::Value> = sqlx::query_scalar(
         "SELECT after_state FROM normalized_events
-         WHERE source_family = 'ens_v1_wrapper_l1' AND event_kind = 'TokenControlTransferred'
-           AND block_number = $1 AND logical_name_id = $2",
+         WHERE source_family = 'ens_v1_wrapper_l1' AND event_kind = $1
+           AND block_number = $2 AND logical_name_id = $3",
     )
+    .bind(bigname_adapters::schema_v2::seam::TOKEN_CONTROL_TRANSFERRED_EVENT_KIND)
     .bind(SETUP_BLOCK + 1)
     .bind(format!("ens:{node:#x}"))
     .fetch_all(pool)
     .await?;
     assert_eq!(wraps.len(), 1, "{wraps:?}");
-    assert_eq!(wraps[0]["name_identity_observed"], true, "{}", wraps[0]);
+    assert_eq!(
+        wraps[0][bigname_adapters::schema_v2::seam::NAME_IDENTITY_OBSERVED_KEY],
+        true,
+        "{}",
+        wraps[0]
+    );
     assert_eq!(
         wraps[0]["labelhashes"],
         serde_json::json!(path),
