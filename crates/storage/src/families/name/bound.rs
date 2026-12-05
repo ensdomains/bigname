@@ -37,6 +37,7 @@ use super::{
         BOUND_CAPABILITY_EXEMPT_SQL, BOUND_LISTING_SQL, BOUND_RESOLVER_ADDRESS_SQL,
         BOUND_RESOLVER_CHAIN_SQL, COMPOSED_NC_COLUMNS,
     },
+    publication,
 };
 use crate::{
     NameCurrentListCursor, NameCurrentListCursorValue, NameCurrentRow,
@@ -215,7 +216,7 @@ pub async fn load_family_bound_names(
     let mut snapshot = db.into().snapshot().await?;
     // The summary is family state, which a rebuild empties: read the marker first, so a rebuild
     // refuses rather than answers a resolver with no names.
-    batch::ensure_published(&mut snapshot, &[chain_id.to_owned()]).await?;
+    publication::ensure_published(&mut snapshot, &[chain_id.to_owned()]).await?;
     let supported = binding_supported(&mut snapshot, (chain_id, resolver_address)).await?;
     let total_count = if total_count {
         Some(

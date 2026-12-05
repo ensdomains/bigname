@@ -7,9 +7,9 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use super::{
-    batch,
     bound::{BoundName, load_family_bound_names},
     bound_rules::ORDER_NAME_BYTES,
+    publication,
     rendered::placeholder_name,
 };
 use crate::{NameCurrentListCursor, NameCurrentListCursorValue};
@@ -223,7 +223,7 @@ async fn released_window(
 /// or left over.
 pub async fn assert_stored_bound_fields_are_fresh(pool: &PgPool, chain_id: &str) -> Result<()> {
     let mut conn = pool.acquire().await?;
-    let publication = batch::publication(&mut conn, chain_id)
+    let publication = publication::publication(&mut conn, chain_id)
         .await?
         .with_context(|| format!("{chain_id} has no servable family publication"))?;
     let stored: std::collections::BTreeMap<String, Value> = sqlx::query_as::<_, (String, Value)>(
