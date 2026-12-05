@@ -107,6 +107,9 @@ mod registry_relink;
 #[path = "tests/search_redo.rs"]
 mod search_redo;
 
+#[path = "tests/wrapped_names_with_an_empty_label.rs"]
+mod wrapped_names_with_an_empty_label;
+
 /// Exercises the checked-in Sepolia manifests through the production adapter and transition
 /// writer. Its BaseRegistrar address is pinned upstream here:
 /// (upstream: .refs/ens_v1/deployments/sepolia/BaseRegistrarImplementation.json:L2 @ ens_v1@91c966f)

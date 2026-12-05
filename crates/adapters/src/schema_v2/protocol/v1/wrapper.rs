@@ -2,14 +2,14 @@ use alloy_sol_types::sol;
 use anyhow::bail;
 use serde_json::json;
 
-use super::super::{Interpreted, NameDraft, ResourceDraft, ShadowNameDraft, ensure_declared};
+use super::super::{Interpreted, NameDraft, ResourceDraft, ensure_declared};
 use super::registrar::registry_only_fallback;
 use super::registry::{append_authority_transition, authority_kind, wrapper_custody};
 use super::support::{events_linked, single_event};
 use crate::evm_abi::{address_hex, decode_event_log, hex_string};
 use crate::schema_v2::{
     catalog::Selected,
-    common::{decode_dns_labels, namehash_raw, stable_uuid, surface_labels},
+    common::{decode_wrapper_name, namehash_wire, stable_uuid, surface_labels},
     model::RawLogInput,
     state::State,
 };
@@ -23,6 +23,7 @@ sol! {
     event TransferBatch(address indexed operator, address indexed from, address indexed to, uint256[] ids, uint256[] values);
 }
 
+mod path_identity;
 mod permissions;
 mod transfer;
 use permissions::append_holder_permissions;
@@ -142,8 +143,8 @@ fn name_wrapped(
         &completion.data,
         "NameWrapped log is malformed",
     )?;
-    let raw_labels = decode_dns_labels(&event.name)?;
-    let raw_namehash = namehash_raw(raw_labels.iter().map(Vec::as_slice));
+    let raw_labels = decode_wrapper_name(&event.name)?;
+    let raw_namehash = namehash_wire(raw_labels.iter().map(Vec::as_slice));
     if raw_namehash != hex_string(event.node) {
         bail!("NameWrapped DNS name does not match its node");
     }
@@ -168,15 +169,11 @@ fn name_wrapped(
                 ),
             });
         } else {
-            output.shadow_names.push(ShadowNameDraft {
-                raw_labels,
-                namehash: raw_namehash,
-                source_kind: "NameWrapped_name".into(),
-            });
+            path_identity::observe_unnamed(&mut output, raw, raw_labels, raw_namehash);
         }
         return Ok(output);
     }
-    let surface_known = labels.is_some();
+    let surface_known = labels.is_some() || path_identity::identified_by_path(&raw_labels);
     let authority_key = format!(
         "wrapper:{}:{}:{}:{}:{}",
         raw.chain_id,
@@ -321,11 +318,7 @@ fn name_wrapped(
                 .map(|completion| json!({"matched_wrapper_completion": completion})),
         });
     } else {
-        output.shadow_names.push(ShadowNameDraft {
-            raw_labels,
-            namehash: raw_namehash,
-            source_kind: "NameWrapped_name".to_owned(),
-        });
+        path_identity::observe_unnamed(&mut output, raw, raw_labels, raw_namehash);
         output.resources.push(ResourceDraft {
             resource_id,
             token_lineage_id: Some(token_lineage_id),
