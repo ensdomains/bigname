@@ -130,6 +130,57 @@ pub(super) fn decode_dns_labels(bytes: &[u8]) -> anyhow::Result<Vec<Vec<u8>>> {
     Ok(labels)
 }
 
+/// Reads a name from a NameWrapper log as the NameWrapper's byte library reads it. The last
+/// byte is the root terminator, and a zero length byte before it is a label of length zero.
+/// `wrap()` accepts one as the first label, and `setSubnodeOwner` keeps it when it prepends a
+/// label to the parent's stored name. Every other DNS-encoded name keeps [`decode_dns_labels`].
+/// (upstream: .refs/ens_v1/contracts/utils/BytesUtils_LEGACY.sol:L35-L47 @ ens_v1@91c966f)
+/// (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L347-L377 @ ens_v1@91c966f)
+/// (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L865-L876 @ ens_v1@91c966f)
+pub(super) fn decode_wrapper_name(bytes: &[u8]) -> anyhow::Result<Vec<Vec<u8>>> {
+    let Some((&0, body)) = bytes.split_last() else {
+        bail!("DNS name is missing its root terminator");
+    };
+    let mut labels = Vec::new();
+    let mut cursor = 0;
+    while let Some(&length) = body.get(cursor) {
+        let start = cursor + 1;
+        let end = start + usize::from(length);
+        let raw = body.get(start..end).context("DNS label is truncated")?;
+        labels.push(raw.to_vec());
+        cursor = end;
+    }
+    if labels.is_empty() {
+        bail!("root-only DNS names do not identify a name surface");
+    }
+    Ok(labels)
+}
+
+/// The label hash the NameWrapper gives a label it reads from a name: `bytes32(0)` for a label
+/// of length zero, the keccak256 of its bytes otherwise.
+/// (upstream: .refs/ens_v1/contracts/utils/BytesUtils_LEGACY.sol:L41-L44 @ ens_v1@91c966f)
+pub(super) fn wire_labelhash(label: &[u8]) -> B256 {
+    if label.is_empty() {
+        B256::ZERO
+    } else {
+        keccak256(label)
+    }
+}
+
+/// [`child_namehash`] with the NameWrapper's label hash.
+pub(super) fn wire_child_namehash(parent: B256, label: &[u8]) -> B256 {
+    let mut input = [0u8; 64];
+    input[..32].copy_from_slice(parent.as_slice());
+    input[32..].copy_from_slice(wire_labelhash(label).as_slice());
+    keccak256(input)
+}
+
+/// [`namehash_raw`] with the NameWrapper's label hash.
+pub(super) fn namehash_wire<'a>(labels: impl DoubleEndedIterator<Item = &'a [u8]>) -> String {
+    let node = labels.rev().fold(B256::ZERO, wire_child_namehash);
+    format!("{node:#x}")
+}
+
 pub(super) fn surface_labels(raw_labels: &[Vec<u8>]) -> Option<Vec<String>> {
     raw_labels.iter().map(|raw| admitted_label(raw)).collect()
 }
@@ -174,28 +225,48 @@ impl EventStringSelector {
     }
 }
 
-/// The longest record key, in bytes, that a resolver record event may carry. Project stores the
-/// key in the primary keys of its record tables and in the text hydration order index. A
-/// PostgreSQL btree index row holds at most 2,704 bytes, and the widest of those rows carries
-/// about 200 bytes besides the key, so a longer key that does not compress cannot be stored.
+/// The longest record key, in bytes of JSON text, that a resolver record event may carry. Project
+/// stores the key in the primary keys of its record tables and in the text hydration order index,
+/// and its undo journal keys each changed row by the row's primary key as compact JSON text
+/// (`key_text` in `crates/project/src/families/store.rs`). A PostgreSQL btree index row holds at
+/// most 2,704 bytes, and the widest of those rows, the journal row of a guarded-arm record on
+/// `ethereum-mainnet`, carries 246 bytes besides the key, so a longer key that does not compress
+/// cannot be stored.
 ///
 /// The bound applies to the formatted key as it is stored (`text:{key}`, `text_opaque:0x{hex}`,
 /// `data:{key}`, `dns:{resource}:0x{hex}`), not to the raw key in the log: an opaque key is
-/// stored as hex and doubles in length. `str::len` counts UTF-8 bytes, as PostgreSQL's
-/// `octet_length` does. The longest record key set on mainnet is 2,126 bytes, so every key in
-/// use keeps updating under its own key.
+/// stored as hex and doubles in length. It counts the key's JSON text without its quotes
+/// ([`json_escaped_len`]), which is never shorter than its UTF-8. The longest record key set on
+/// mainnet is 2,126 bytes, and 2,126 as JSON text, so every key in use keeps updating under its
+/// own key.
 pub(super) const MAX_RECORD_KEY_BYTES: usize = 2_400;
 
-/// Whether `record_key` is longer than [`MAX_RECORD_KEY_BYTES`], logging one warning when it is.
-/// The caller then skips the log as it skips one whose indexed key is not the hash of its key:
-/// no record event, no substitute key and no row.
+/// The bytes `text` takes as a JSON string without its quotes, as serde_json writes it: two for
+/// `"`, `\` and the controls with a short escape (`\b`, `\t`, `\n`, `\f`, `\r`), six for every
+/// other control (`\u00xx`), and its UTF-8 bytes for everything else.
+pub(super) fn json_escaped_len(text: &str) -> usize {
+    text.len()
+        + text
+            .bytes()
+            .map(|byte| match byte {
+                b'"' | b'\\' | 0x08 | 0x09 | 0x0a | 0x0c | 0x0d => 1,
+                0x00..=0x1f => 5,
+                _ => 0,
+            })
+            .sum::<usize>()
+}
+
+/// Whether `record_key` is longer than [`MAX_RECORD_KEY_BYTES`] as JSON text, logging one warning
+/// when it is. The caller then skips the log as it skips one whose indexed key is not the hash of
+/// its key: no record event, no substitute key and no row.
 pub(super) fn record_key_over_cap(
     selected: &Selected,
     raw: &RawLogInput,
     record_family: &str,
     record_key: &str,
 ) -> bool {
-    if record_key.len() <= MAX_RECORD_KEY_BYTES {
+    let escaped_bytes = json_escaped_len(record_key);
+    if escaped_bytes <= MAX_RECORD_KEY_BYTES {
         return false;
     }
     tracing::warn!(
@@ -209,7 +280,8 @@ pub(super) fn record_key_over_cap(
         event = %selected.event.name,
         record_family = %record_family,
         record_key_bytes = record_key.len(),
-        "resolver record key is longer than 2400 bytes; log skipped, no record written"
+        record_key_escaped_bytes = escaped_bytes,
+        "resolver record key is longer than 2400 bytes as JSON text; log skipped, no record written"
     );
     true
 }

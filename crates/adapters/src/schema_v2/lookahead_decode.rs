@@ -8,8 +8,8 @@ use crate::{
     schema_v2::{
         catalog::Selected,
         common::{
-            MAX_NAME_SEGMENTS, child_namehash, decode_dns_labels, exceeds_name_segment_cap,
-            namehash_raw,
+            MAX_NAME_SEGMENTS, child_namehash, decode_dns_labels, decode_wrapper_name,
+            exceeds_name_segment_cap, namehash_raw, wire_child_namehash,
         },
         model::RawLogInput,
         protocol::v1::{
@@ -45,10 +45,20 @@ fn labels<'a>(
     namespace: &str,
     labels: impl DoubleEndedIterator<Item = &'a [u8]>,
 ) -> anyhow::Result<()> {
+    fold_nodes(dependencies, namespace, labels, child_namehash)
+}
+
+/// [`labels`], with `child` hashing each label under its parent's node.
+fn fold_nodes<'a>(
+    dependencies: &mut V1BatchDependencies,
+    namespace: &str,
+    labels: impl DoubleEndedIterator<Item = &'a [u8]>,
+    child: fn(B256, &[u8]) -> B256,
+) -> anyhow::Result<()> {
     let mut node = B256::ZERO;
     dependencies.node(namespace, &format!("{node:#x}"))?;
     for label in labels.rev() {
-        node = child_namehash(node, label);
+        node = child(node, label);
         dependencies.node(namespace, &format!("{node:#x}"))?;
     }
     Ok(())
@@ -146,9 +156,15 @@ pub(super) fn collect(
                     "NameWrapped log is malformed",
                 )?;
                 // Not capped: only the declared wrapper is selected for this event, and the
-                // fold keeps its cost linear.
-                let raw_labels = decode_dns_labels(&event.name)?;
-                labels(out, namespace, raw_labels.iter().map(Vec::as_slice))?;
+                // fold keeps its cost linear. The nodes are the ones interpretation reads, so
+                // they are hashed as the NameWrapper hashes the name.
+                let raw_labels = decode_wrapper_name(&event.name)?;
+                fold_nodes(
+                    out,
+                    namespace,
+                    raw_labels.iter().map(Vec::as_slice),
+                    wire_child_namehash,
+                )?;
                 out.node(namespace, &hex_string(event.node))?;
             }
             "NameUnwrapped" | "ExpiryExtended" | "FusesSet" => {
