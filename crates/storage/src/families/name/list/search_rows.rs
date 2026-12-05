@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use sqlx::PgConnection;
 
-use super::super::{CoverageShape, batch, compose::Surface, loaders, rendered, seams, topology};
+use super::super::{
+    CoverageShape, batch, compose::Surface, loaders, publication, rendered, seams, topology,
+};
 use crate::NameCurrentRow;
 
 pub(super) async fn load(
@@ -24,7 +26,7 @@ pub(super) async fn load(
             .push(surface);
     }
     for (chain, surfaces) in by_chain {
-        let publication = batch::servable_publication(conn, &chain).await?;
+        let publication = publication::servable_publication(conn, &chain).await?;
         seams::after_publication().await;
         let surfaces: Vec<Surface> = surfaces
             .into_iter()

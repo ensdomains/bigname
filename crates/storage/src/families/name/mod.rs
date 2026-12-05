@@ -40,6 +40,7 @@ mod list_keys;
 mod loaders;
 mod lookup;
 pub use lookup::compose_lookup_names_at;
+mod publication;
 mod registry_pointer;
 pub mod rendered;
 pub use registry_pointer::load_ens_v1_resolvers;
@@ -54,10 +55,7 @@ mod wrapper_fields;
 
 use sqlx::types::time::OffsetDateTime;
 
-pub(crate) use batch::{
-    all_servable_publications, load as load_composed, load_base as load_composed_base,
-    servable_publication,
-};
+pub(crate) use batch::{load as load_composed, load_base as load_composed_base};
 pub use bound::{BoundName, BoundNamesPage, load_family_bound_names};
 #[cfg(test)]
 pub(crate) use bound::{
@@ -81,15 +79,19 @@ pub use summary::{
     compose_name_summaries, compose_name_summary_publication,
 };
 
-pub use batch::{
-    ensure_family_publications, load_family_name, load_family_name_on,
-    load_family_names_by_logical_name_ids, load_family_names_by_resource_ids,
-    load_family_publication,
-};
-pub(crate) use batch::{ensure_published, read_snapshot};
 /// The composed loads and the marker read on a caller's connection, for readers of other
 /// families that join composed name rows inside their own snapshot.
-pub(crate) use batch::{load as load_names_on, publication as publication_on};
+pub(crate) use batch::load as load_names_on;
+pub(crate) use batch::read_snapshot;
+pub use batch::{
+    load_family_name, load_family_name_on, load_family_names_by_logical_name_ids,
+    load_family_names_by_resource_ids,
+};
+pub(crate) use publication::{
+    all_servable_publications, ensure_published, publication as publication_on,
+    servable_publication,
+};
+pub use publication::{ensure_family_publications, load_family_publication};
 
 /// A composed read reached a chain whose family marker is not servable: missing, not `live` (a
 /// rebuild is still populating the families) or written by another interpreter build. The rule

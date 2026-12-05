@@ -81,6 +81,7 @@ pub(crate) const COMPOSITION_FILES: &[Classified] = &[
     project("crates/storage/src/families/name/summary.rs", SUMMARY),
     project("crates/storage/src/families/name/bound_rules.rs", SUMMARY),
     project("crates/storage/src/families/name/batch.rs", SUMMARY),
+    project("crates/storage/src/families/name/publication.rs", SUMMARY),
     project("crates/storage/src/families/name/compose.rs", SUMMARY),
     project("crates/storage/src/families/name/heads.rs", SUMMARY),
     project(
