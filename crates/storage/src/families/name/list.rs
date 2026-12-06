@@ -27,7 +27,7 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 
-use super::{CoverageShape, batch, rendered::composed_surface_sql};
+use super::{CoverageShape, batch, publication, rendered::composed_surface_sql};
 pub use expiring::load_family_expiring_page;
 
 use crate::families::topology::{
@@ -282,7 +282,7 @@ pub async fn load_family_expiring_page_unbounded(
         "the unbounded expiring oracle covers only the ens namespace"
     );
     let mut snapshot = db.into().snapshot().await?;
-    batch::ensure_published(&mut snapshot, chains).await?;
+    publication::ensure_published(&mut snapshot, chains).await?;
     let names: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT logical_name_id FROM bigname_phase.name_surfaces WHERE namespace = $1",
     )

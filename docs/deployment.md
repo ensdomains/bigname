@@ -7534,3 +7534,19 @@ the 2017 record names a resolver, the name still resolves through it, so it can 
 
 The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no
 Interpret or Ingest redo.
+
+## The family marker reads move out of the name batch loader
+
+The reads that decide whether a chain's family marker can be served move from the name batch
+loader, `crates/storage/src/families/name/batch.rs`, into their own file,
+`crates/storage/src/families/name/publication.rs`. The code moves unchanged.
+
+- No response, stored row or schema changes.
+- It rotates the [projection content hash](glossary.md#projection-content-hash) from
+  `4cbdf8a5` to `a64ab28a`. Both files are hashed inputs, and the move changes their text. The
+  [interpreter content hash](glossary.md#interpreter-content-hash) stays `7e3261ba`.
+- Every chain needs one full-range Project redo and no Interpret redo, at a planned
+  [re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+  binaries. The redo rewrites every projected row to the same values.
+- It adds no schema-migration, index, table, manifest or setting. The manifest-authority
+  fingerprint and the compiled watch plan are unchanged, so stamp no Interpret or Ingest redo.

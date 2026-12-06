@@ -26,7 +26,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, QueryBuilder};
 
-use super::{batch, source_row};
+use super::{batch, publication, source_row};
 use crate::{
     NameCurrentExpiringFilter, NameCurrentExpiryWindow, NameCurrentListCursor,
     NameCurrentListCursorValue, NameCurrentListOrder, NameCurrentListPage, UnixSeconds,
@@ -93,7 +93,7 @@ pub async fn load_family_expiring_page(
         .checked_add(1)
         .context("the composed expiring page_size is too large")?;
     let mut snapshot = db.into().snapshot().await?;
-    batch::ensure_published(&mut snapshot, chains).await?;
+    publication::ensure_published(&mut snapshot, chains).await?;
     let names = if let [window] = filter.windows.as_slice() {
         let selection = ExpiringSelection::of(filter, *window, order, cursor);
         select_expiring_names(&mut snapshot, &selection, limit).await?
