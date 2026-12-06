@@ -1,5 +1,6 @@
 use crate::AppState;
-use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::time::OffsetDateTime};
+use bigname_storage::ReadSnapshot;
+use sqlx::{PgConnection, PgPool, types::time::OffsetDateTime};
 
 use super::support::{
     PublicNamespaceSet, derive_public_namespace_set, ensure_public_namespace, request_scope_meta,
@@ -16,7 +17,7 @@ pub(crate) struct CollectionSnapshot {
     evaluated_at: OffsetDateTime,
     namespace: Option<String>,
     pool: PgPool,
-    reads: Option<Transaction<'static, Postgres>>,
+    reads: Option<ReadSnapshot>,
     served: bool,
     captured_at: std::time::Instant,
 }
@@ -150,7 +151,7 @@ impl CollectionSnapshot {
         namespace: Option<&str>,
         namespaces: PublicNamespaceSet,
         captured_at: std::time::Instant,
-        reads: Option<Transaction<'static, Postgres>>,
+        reads: Option<ReadSnapshot>,
     ) -> V2Result<Self> {
         if namespaces.is_empty()
             || namespaces

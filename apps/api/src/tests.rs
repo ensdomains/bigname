@@ -688,3 +688,6 @@ mod v2_ens_v1_registry_read_mainnet;
 mod v2_ens_v1_registry_serving;
 #[path = "tests/v2_implied_lease_routes.rs"]
 mod v2_implied_lease_routes;
+
+#[path = "tests/dropped_request_cancel.rs"]
+mod dropped_request_cancel;
