@@ -1,0 +1,647 @@
+#!/usr/bin/env bash
+# Runtime-check helper for the verify-bigname skill. SKILL.md "Helpers" lists every subcommand.
+set -euo pipefail
+
+ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+STATE="$ROOT/.agents/state/verify-bigname"
+CLAIMS="${XDG_STATE_HOME:-$HOME/.local/state}/verify-bigname/ports"
+IMAGE="postgres:16-alpine"
+PORT_FIRST=56100
+PORT_LAST=56999
+RUN_KEYS="RUN_ID RUN_DIR PG_CONTAINER PG_PORT API_PORT METRICS_PORT GIT_HEAD"
+SOURCE_DIRS="apps crates migrations manifests tests/e2e/src"
+
+# Starts the API in its own session with a minimal environment and pumps its output into the log,
+# replacing the provider addresses and every non-loopback URL. Prints nothing; writes the API pid.
+LAUNCHER='
+import os, re, signal, sys
+log, pidfile, binary = sys.argv[1:4]
+os.closerange(3, 65536)
+os.setsid()
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+env = {k: os.environ[k] for k in ("PATH", "HOME", "RUST_LOG", "BIGNAME_API_RPC_CHAIN_CHECK") if k in os.environ}
+provider = os.environ.get("VERIFY_BIGNAME_RPC_FROM") == "provider"
+urls = os.environ.get("VERIFY_BIGNAME_CHAIN_RPC_URLS" if provider else "VERIFY_BIGNAME_ANVIL_RPC_URLS", "")
+if urls:
+    env["BIGNAME_API_CHAIN_RPC_URLS"] = urls
+secrets = sorted({pair.split("=", 1)[1].encode() for pair in urls.split(",") if provider and "=" in pair}, key=len, reverse=True)
+url = re.compile(rb"[A-Za-z][A-Za-z0-9+.-]*://(?!(?:127\.0\.0\.1|localhost)[:/])[^\s\"]+")
+read_end, write_end = os.pipe()
+pid = os.fork()
+if pid == 0:
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.dup2(write_end, 1)
+    os.dup2(write_end, 2)
+    os.closerange(3, 65536)
+    os.execve(binary, [binary] + sys.argv[4:], env)
+os.close(write_end)
+with open(pidfile + ".tmp", "w") as out:
+    out.write(f"{pid}\n")
+os.rename(pidfile + ".tmp", pidfile)
+with open(log, "ab", buffering=0) as out, os.fdopen(read_end, "rb") as source:
+    for line in source:
+        for secret in secrets:
+            line = line.replace(secret, b"<redacted-url>")
+        out.write(url.sub(b"<redacted-url>", line))
+'
+
+die() {
+  printf 'verify-bigname: %s\n' "$*" >&2
+  exit 1
+}
+
+need() {
+  command -v "$1" >/dev/null 2>&1 || die "missing command: $1"
+}
+
+load() {
+  [ "$#" -ge 1 ] || die "missing run directory (the RUN value init printed)"
+  [ -f "$1/run.env" ] || die "no run.env in $1"
+  local key value
+  while IFS='=' read -r key value; do
+    case " $RUN_KEYS " in
+      *" $key "*) printf -v "$key" '%s' "$value" ;;
+    esac
+  done <"$1/run.env"
+  [ -n "${RUN_DIR:-}" ] && [ -n "${RUN_ID:-}" ] || die "run.env in $1 is incomplete"
+}
+
+check_label() {
+  [[ "$1" =~ ^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)?$ ]] || die "label must be <name> or <feature>/<step> from letters, digits, - and _"
+}
+
+check_seed_label() {
+  [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]] || die "seed label must be letters, digits, - and _"
+}
+
+target_dir() {
+  local target="${CARGO_TARGET_DIR:-$ROOT/target}"
+  case "$target" in
+    /*) ;;
+    *) target="$ROOT/$target" ;;
+  esac
+  printf '%s\n' "$target"
+}
+
+alive() {
+  local state
+  state="$(ps -o stat= -p "$1" 2>/dev/null || true)"
+  state="${state// /}"
+  [ -n "$state" ] && [ "${state#Z}" = "$state" ]
+}
+
+started() {
+  { ps -o lstart= -p "$1" 2>/dev/null || true; } | awk '{$1 = $1; print}'
+}
+
+# A recorded process counts only while its pid is alive, started at the recorded time, and runs the expected command.
+recorded() {
+  local pid="$1" start="$2" want="$3" command
+  alive "$pid" || return 1
+  [ "$(started "$pid")" = "$start" ] || return 1
+  command="$(ps -o command= -p "$pid" 2>/dev/null || true)"
+  [[ "$command" == *"$want"* ]]
+}
+
+newer_source() {
+  local mark="$1" file
+  while IFS= read -r -d '' file; do
+    if [ "$ROOT/$file" -nt "$mark" ]; then
+      printf '%s\n' "$file"
+      return 0
+    fi
+  done < <(git -C "$ROOT" ls-files -z --cached --others --exclude-standard -- $SOURCE_DIRS Cargo.lock)
+}
+
+record_tree() {
+  local when="$1"
+  git -C "$ROOT" --no-optional-locks status --porcelain >"$RUN_DIR/evidence/dirty-$when.txt"
+  if [ -x "$ROOT/scripts/check-verify-map" ]; then
+    (cd "$ROOT" && scripts/check-verify-map --digests) >"$RUN_DIR/evidence/digests-$when.txt" 2>&1 || true
+  fi
+}
+
+owned_container() {
+  [ "$(docker inspect --format '{{index .Config.Labels "verify-bigname.run"}}' "$PG_CONTAINER" 2>/dev/null || true)" = "$RUN_ID" ]
+}
+
+cmd_init() {
+  need docker
+  need curl
+  need jq
+  need lsof
+  need python3
+  local id run p ports=()
+  id="vb-$(date +%Y%m%d%H%M%S)-$$"
+  run="$STATE/runs/$id"
+  mkdir -p "$run/tmp" "$run/marks" "$run/evidence/http" "$CLAIMS"
+  for p in $(seq "$PORT_FIRST" "$PORT_LAST"); do
+    if lsof -nP -iTCP:"$p" -sTCP:LISTEN -t >/dev/null 2>&1; then
+      continue
+    fi
+    if (set -o noclobber; printf '%s %s\n' "$id" "$run" >"$CLAIMS/$p") 2>/dev/null; then
+      ports+=("$p")
+      [ "${#ports[@]}" -eq 3 ] && break
+    fi
+  done
+  [ "${#ports[@]}" -eq 3 ] || die "no three free ports in $PORT_FIRST-$PORT_LAST"
+  {
+    printf 'RUN_ID=%s\n' "$id"
+    printf 'RUN_DIR=%s\n' "$run"
+    printf 'PG_CONTAINER=%s-pg\n' "$id"
+    printf 'PG_PORT=%s\n' "${ports[0]}"
+    printf 'API_PORT=%s\n' "${ports[1]}"
+    printf 'METRICS_PORT=%s\n' "${ports[2]}"
+    printf 'GIT_HEAD=%s\n' "$(git -C "$ROOT" rev-parse HEAD)"
+  } >"$run/run.env"
+  RUN_DIR="$run"
+  record_tree start
+  {
+    printf 'git_head %s\n' "$(git -C "$ROOT" rev-parse HEAD)"
+    printf 'git_tree %s\n' "$(git -C "$ROOT" rev-parse 'HEAD^{tree}')"
+    printf 'dirty_paths %s\n' "$(grep -c . "$run/evidence/dirty-start.txt" || true)"
+    printf 'rustc %s\n' "$(cd "$ROOT" && rustc --version 2>/dev/null || echo missing)"
+    printf 'anvil %s\n' "$( (anvil --version 2>/dev/null || echo missing) | sed -n 1p)"
+    printf 'postgres_image %s\n' "$(docker image inspect --format '{{.Id}}' "$IMAGE" 2>/dev/null || echo missing)"
+  } >"$run/evidence/tools.txt"
+  cat "$run/evidence/tools.txt"
+  printf 'RUN=%s\n' "$run"
+}
+
+cmd_db_up() {
+  load "$@"
+  docker image inspect "$IMAGE" >/dev/null 2>&1 || die "$IMAGE is not present locally"
+  if docker inspect "$PG_CONTAINER" >/dev/null 2>&1; then
+    die "container $PG_CONTAINER already exists"
+  fi
+  docker run --detach \
+    --name "$PG_CONTAINER" \
+    --label "verify-bigname.run=$RUN_ID" \
+    --memory 3g \
+    --shm-size 256m \
+    --tmpfs /var/lib/postgresql/data:rw,size=2g \
+    --env POSTGRES_DB=bigname \
+    --env POSTGRES_USER=bigname \
+    --env POSTGRES_PASSWORD=bigname \
+    --publish "127.0.0.1:$PG_PORT:5432" \
+    "$IMAGE" -c max_connections=300 -c jit=off >/dev/null
+  local attempt
+  for attempt in $(seq 1 90); do
+    if docker exec "$PG_CONTAINER" psql -h 127.0.0.1 -U bigname -d bigname -Atc 'SELECT 1' >/dev/null 2>&1; then
+      printf 'postgres ready: %s on 127.0.0.1:%s\n' "$PG_CONTAINER" "$PG_PORT"
+      return 0
+    fi
+    sleep 1
+  done
+  docker logs "$PG_CONTAINER" >"$RUN_DIR/evidence/postgres.log" 2>&1 || true
+  die "postgres did not accept TCP connections; log in $RUN_DIR/evidence/postgres.log"
+}
+
+cmd_db_stop() {
+  load "$@"
+  owned_container || die "$PG_CONTAINER is not this run's container"
+  docker stop "$PG_CONTAINER" >/dev/null
+  printf 'stopped %s\n' "$PG_CONTAINER"
+}
+
+cmd_exec() {
+  load "$@"
+  shift
+  local keep_chain=0 real label= name
+  if [ "${1:-}" = "--keep-chain" ]; then
+    keep_chain=1
+    label="${2:-}"
+    check_seed_label "$label"
+    shift 2
+  fi
+  [ "${1:-}" = "--" ] && shift
+  [ "$#" -gt 0 ] || die "exec needs a command after --"
+  cd "$ROOT"
+  for name in $(compgen -e); do
+    case "$name" in
+      PATH | HOME | USER | LOGNAME | SHELL | LANG | LC_* | TERM | TZ | DOCKER_HOST | DOCKER_CONTEXT) ;;
+      CARGO_HOME | CARGO_TARGET_DIR | CARGO_BUILD_JOBS | RUSTUP_HOME | RUSTUP_TOOLCHAIN | RUST_BACKTRACE) ;;
+      *) unset "$name" 2>/dev/null || true ;;
+    esac
+  done
+  if [ "$keep_chain" -eq 1 ]; then
+    real="$(command -v anvil)" || die "anvil is not on PATH"
+    mkdir -p "$RUN_DIR/shim" "$RUN_DIR/marks"
+    ln -sf "$ROOT/.agents/skills/verify-bigname/bin/anvil-keep" "$RUN_DIR/shim/anvil"
+    touch "$RUN_DIR/marks/seed-$label"
+    printf 'seed %s started %s at %s\n' "$label" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(git rev-parse HEAD)" >>"$RUN_DIR/evidence/stack.txt"
+    export VERIFY_BIGNAME_REAL_ANVIL="$real"
+    export VERIFY_BIGNAME_RUN_DIR="$RUN_DIR"
+    export VERIFY_BIGNAME_SEED="$label"
+    export PATH="$RUN_DIR/shim:$PATH"
+  fi
+  export BIGNAME_TEST_DATABASE_URL="postgres://bigname:bigname@127.0.0.1:$PG_PORT/bigname"
+  export BIGNAME_E2E_KEEP_DB=1
+  export TMPDIR="$RUN_DIR/tmp/"
+  exec "$@"
+}
+
+chain_number() {
+  case "$1" in
+    ethereum-mainnet) echo 1 ;;
+    ethereum-sepolia) echo 11155111 ;;
+    base-mainnet) echo 8453 ;;
+    *) die "no local chain id for $1" ;;
+  esac
+}
+
+live_anvil_port() {
+  local wanted seed="$2" pid port chain label start found=
+  wanted="$(chain_number "$1")"
+  [ -f "$RUN_DIR/anvils.txt" ] || die "no kept chain; seed with exec --keep-chain"
+  while read -r pid port chain label start; do
+    [ "$chain" = "$wanted" ] || continue
+    [ "$label" = "$seed" ] || continue
+    recorded "$pid" "$start" "--port $port" || continue
+    found="$port"
+  done <"$RUN_DIR/anvils.txt"
+  [ -n "$found" ] || die "no live kept anvil for $1 from seed $seed"
+  printf '%s\n' "$found"
+}
+
+stop_anvils() {
+  local pid port chain label start
+  [ -f "$RUN_DIR/anvils.txt" ] || return 0
+  while read -r pid port chain label start; do
+    if recorded "$pid" "$start" "--port $port"; then
+      kill -TERM "$pid" 2>/dev/null || true
+      printf 'stopped anvil pid %s port %s chain %s seed %s\n' "$pid" "$port" "$chain" "$label"
+    else
+      printf 'anvil pid %s (seed %s) is gone or not the recorded chain; counted as stopped\n' "$pid" "$label"
+    fi
+  done <"$RUN_DIR/anvils.txt"
+}
+
+cmd_bare_up() {
+  load "$@"
+  local runner stale
+  runner="$(target_dir)/debug/phase-runner"
+  [ -x "$runner" ] || die "no phase-runner binary at $runner"
+  stale="$(newer_source "$runner")"
+  [ -z "$stale" ] || die "phase-runner is older than $stale; rebuild it"
+  mkdir -p "$RUN_DIR/marks"
+  touch "$RUN_DIR/marks/seed-bare"
+  docker exec "$PG_CONTAINER" psql -h 127.0.0.1 -U bigname -d bigname -Atc 'CREATE DATABASE verify_bare' >/dev/null
+  "$runner" init-schema --database-url "postgres://bigname:bigname@127.0.0.1:$PG_PORT/verify_bare" \
+    >"$RUN_DIR/evidence/bare-init-schema.log" 2>&1 || die "init-schema failed; log $RUN_DIR/evidence/bare-init-schema.log"
+  printf 'verify_bare bare\n' >>"$RUN_DIR/kept-dbs.txt"
+  printf 'seed bare started %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$RUN_DIR/evidence/stack.txt"
+  printf 'initialized empty schema in database verify_bare\n'
+}
+
+cmd_kept() {
+  load "$@"
+  local label="${2:-}" seed log out db n=0
+  [ -n "$label" ] || die "kept needs the seed label"
+  check_seed_label "$label"
+  seed="${label#seed-}"
+  log="$RUN_DIR/evidence/$label.log"
+  out="$RUN_DIR/evidence/kept-$label.txt"
+  [ -f "$log" ] || die "no seed log at $log"
+  : >"$out"
+  for db in $(sed -n 's#.*BIGNAME_E2E_KEEP_DB set; keeping postgres[^ ]*/\([A-Za-z0-9_]*\).*#\1#p' "$log"); do
+    n=$((n + 1))
+    printf '%s %s\n' "$db" "$seed" >>"$RUN_DIR/kept-dbs.txt"
+    {
+      printf '[%s] %s\n' "$n" "$db"
+      docker exec "$PG_CONTAINER" psql -h 127.0.0.1 -U bigname -d "$db" -At -F ' ' \
+        -c "SELECT '  phase', chain_id, phase_name, current_block_number, CASE WHEN last_error IS NULL THEN 'ok' ELSE 'error' END FROM bigname_phase.chain_phase_state ORDER BY chain_id, phase_name" \
+        -c "SELECT '  raw_logs', count(*) FROM bigname_phase.raw_logs" \
+        -c "SELECT '  normalized_events', count(*) FROM bigname_phase.normalized_events" \
+        -c "SELECT '  lineage', chain_id, canonicality_state, count(*) FROM bigname_phase.chain_lineage GROUP BY 2, 3 ORDER BY 2, 3"
+    } | tee -a "$out"
+  done
+  [ "$n" -gt 0 ] || die "no kept database named in $log"
+  if [ -f "$RUN_DIR/anvils.txt" ]; then
+    printf 'kept chains (pid port chain-id seed):\n'
+    awk -v s="$seed" '$4 == s {print $1, $2, $3, $4}' "$RUN_DIR/anvils.txt"
+  fi
+}
+
+valid_rpc_urls() {
+  [[ "$1" =~ ^[a-z0-9-]+=https?://[^,[:space:]]+(,[a-z0-9-]+=https?://[^,[:space:]]+)*$ ]]
+}
+
+cmd_api_up() {
+  load "$@"
+  local db="${2:-}" bin log pid attempt code urls= check=full chains= slug port from=none seed pair
+  case "$db" in
+    bigname_e2e_* | verify_bare) ;;
+    *) die "api-up needs a database name that kept or bare-up printed" ;;
+  esac
+  shift 2
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --anvil)
+        slug="${2:?--anvil needs a chain name}"
+        seed="$(awk -v d="$db" '$1 == d {s = $2} END {print s}' "$RUN_DIR/kept-dbs.txt" 2>/dev/null || true)"
+        [ -n "$seed" ] || die "run kept for the seed that made $db first"
+        port="$(live_anvil_port "$slug" "$seed")"
+        urls="${urls:+$urls,}$slug=http://127.0.0.1:$port"
+        chains="${chains:+$chains,}$slug=anvil"
+        check=chain-id-only
+        from=anvil
+        shift 2
+        ;;
+      --provider-env)
+        [ "$from" != anvil ] || die "--provider-env and --anvil do not combine"
+        from=provider
+        shift
+        ;;
+      *) die "unknown api-up option $1" ;;
+    esac
+  done
+  if [ "$from" = provider ]; then
+    [ "$db" = "verify_bare" ] || die "--provider-env serves only verify_bare, never a database indexed from Anvil"
+    [ -z "$urls" ] || die "--provider-env and --anvil do not combine"
+    if [ -z "${VERIFY_BIGNAME_CHAIN_RPC_URLS:-}" ]; then
+      printf 'skipped: VERIFY_BIGNAME_CHAIN_RPC_URLS is not set\n'
+      return 0
+    fi
+    valid_rpc_urls "$VERIFY_BIGNAME_CHAIN_RPC_URLS" || die "VERIFY_BIGNAME_CHAIN_RPC_URLS is not <chain>=<http(s) url>[,<chain>=<url>]; value not shown"
+    local IFS=,
+    for pair in $VERIFY_BIGNAME_CHAIN_RPC_URLS; do
+      chains="${chains:+$chains,}${pair%%=*}=provider"
+    done
+    unset IFS
+  fi
+  bin="$(target_dir)/debug/bigname-api"
+  [ -x "$bin" ] || die "no API binary at $bin"
+  if [ -f "$RUN_DIR/api.pid" ] && recorded "$(cat "$RUN_DIR/api.pid")" "$(cat "$RUN_DIR/api.start" 2>/dev/null || true)" "--bind-addr 127.0.0.1:$API_PORT"; then
+    die "this run's API is already up; run api-down first"
+  fi
+  mkdir -p "$RUN_DIR/marks"
+  touch -r "$bin" "$RUN_DIR/marks/api-binary"
+  log="$RUN_DIR/evidence/api-$db.log"
+  printf 'chain rpc: %s\n' "${chains:-none}" >"$RUN_DIR/api.chains"
+  rm -f "$RUN_DIR/api.pid" "$RUN_DIR/api.start"
+  VERIFY_BIGNAME_RPC_FROM="$from" VERIFY_BIGNAME_ANVIL_RPC_URLS="$urls" RUST_LOG=info BIGNAME_API_RPC_CHAIN_CHECK="$check" \
+    nohup python3 -c "$LAUNCHER" "$log" "$RUN_DIR/api.pid" "$bin" serve \
+    --database-url "postgres://bigname:bigname@127.0.0.1:$PG_PORT/$db" \
+    --bind-addr "127.0.0.1:$API_PORT" \
+    --metrics-bind-addr "127.0.0.1:$METRICS_PORT" \
+    </dev/null >/dev/null 2>&1 &
+  for attempt in $(seq 1 40); do
+    [ -s "$RUN_DIR/api.pid" ] && break
+    sleep 0.25
+  done
+  [ -s "$RUN_DIR/api.pid" ] || die "API launcher wrote no pid"
+  pid="$(cat "$RUN_DIR/api.pid")"
+  started "$pid" >"$RUN_DIR/api.start"
+  printf '%s\n' "$db" >"$RUN_DIR/api.db"
+  printf 'api-up %s at %s, binary built %s\n' "$db" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(ls -l "$bin" | awk '{print $6, $7, $8}')" >>"$RUN_DIR/evidence/stack.txt"
+  for attempt in $(seq 1 120); do
+    if ! alive "$pid"; then
+      tail -n 40 "$log" >&2 || true
+      die "API exited during startup; log $log"
+    fi
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$API_PORT/healthz" || true)"
+    if [ "$code" = "200" ] && grep -q 'API booted' "$log"; then
+      printf 'API ready: http://127.0.0.1:%s pid %s database %s\n' "$API_PORT" "$pid" "$db"
+      return 0
+    fi
+    sleep 0.5
+  done
+  die "API not ready after 60 s; log $log"
+}
+
+cmd_api_down() {
+  load "$@"
+  local pid attempt
+  if [ ! -f "$RUN_DIR/api.pid" ]; then
+    printf 'no API recorded for this run\n'
+    return 0
+  fi
+  pid="$(cat "$RUN_DIR/api.pid")"
+  if recorded "$pid" "$(cat "$RUN_DIR/api.start" 2>/dev/null || true)" "--bind-addr 127.0.0.1:$API_PORT"; then
+    kill -INT "$pid" 2>/dev/null || true
+    for attempt in $(seq 1 70); do
+      alive "$pid" || break
+      sleep 0.5
+    done
+    if alive "$pid"; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+    printf 'API stopped\n'
+  else
+    printf 'API pid %s is gone or not this run'"'"'s API; counted as stopped\n' "$pid"
+  fi
+  rm -f "$RUN_DIR/api.pid" "$RUN_DIR/api.start" "$RUN_DIR/api.db"
+}
+
+request_file() {
+  {
+    printf 'url %s\n' "$1"
+    printf 'database %s\n' "$(cat "$RUN_DIR/api.db" 2>/dev/null || echo none)"
+    printf '%s\n' "$(cat "$RUN_DIR/api.chains" 2>/dev/null || echo 'chain rpc: none')"
+    printf 'status %s\n' "$2"
+    printf 'at %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  }
+}
+
+show_body() {
+  if [ -s "$1" ]; then
+    { jq -c . "$1" 2>/dev/null || cat "$1"; } | head -c 4000 || true
+    printf '\n'
+  fi
+}
+
+cmd_get() {
+  load "$@"
+  [ "$#" -ge 3 ] || die "get needs a label and a path"
+  local label="$2" path="$3" out url code
+  shift 3
+  check_label "$label"
+  out="$RUN_DIR/evidence/http/$label"
+  mkdir -p "$(dirname "$out")"
+  url="http://127.0.0.1:$API_PORT$path"
+  : >"$out.body"
+  code="$(curl -sS --max-time 40 -o "$out.body" -D "$out.headers" -w '%{http_code}' "$@" "$url")" || die "request failed: $url"
+  { request_file "$url" "$code"; printf 'extra_args %s\n' "$*"; } >"$out.request"
+  printf 'HTTP %s %s\n' "$code" "$path"
+  show_body "$out.body"
+}
+
+cmd_post() {
+  load "$@"
+  [ "$#" -ge 4 ] || die "post needs a label, a path and a JSON body"
+  local label="$2" path="$3" body="$4" out url code
+  check_label "$label"
+  out="$RUN_DIR/evidence/http/$label"
+  mkdir -p "$(dirname "$out")"
+  url="http://127.0.0.1:$API_PORT$path"
+  printf '%s' "$body" >"$out.sent.json"
+  : >"$out.body"
+  code="$(curl -sS --max-time 40 -o "$out.body" -D "$out.headers" -w '%{http_code}' \
+    -H 'Content-Type: application/json' --data-binary "@$out.sent.json" "$url")" || die "request failed: $url"
+  { request_file "POST $url" "$code"; printf 'body_file %s\n' "$out.sent.json"; } >"$out.request"
+  printf 'HTTP %s POST %s\n' "$code" "$path"
+  show_body "$out.body"
+}
+
+shape() {
+  jq -r '[paths(scalars) | map(if type == "number" then "[]" else . end) | join(".")] | unique | .[]' "$1" 2>/dev/null || true
+}
+
+cmd_compare() {
+  load "$@"
+  [ "$#" -ge 3 ] || die "compare needs a label and a local path"
+  local label="$2" local_path="$3" public_path="${4:-$3}" out code_local code_public
+  check_label "$label"
+  out="$RUN_DIR/evidence/compare/$label"
+  mkdir -p "$(dirname "$out")"
+  code_local="$(curl -sS --max-time 40 -o "$out.local.body" -w '%{http_code}' "http://127.0.0.1:$API_PORT$local_path")" || die "local request failed"
+  code_public="$(curl -sS --max-time 40 -o "$out.public.body" -w '%{http_code}' "https://api.bigname.sh$public_path")" || die "public request failed"
+  shape "$out.local.body" >"$out.local.shape"
+  shape "$out.public.body" >"$out.public.shape"
+  {
+    printf 'local http://127.0.0.1:%s%s status %s database %s\n' "$API_PORT" "$local_path" "$code_local" "$(cat "$RUN_DIR/api.db" 2>/dev/null || echo none)"
+    printf 'public https://api.bigname.sh%s status %s\n' "$public_path" "$code_public"
+    printf 'at %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  } >"$out.request"
+  diff "$out.local.shape" "$out.public.shape" >"$out.shape.diff" || true
+  printf 'local HTTP %s, public HTTP %s\n' "$code_local" "$code_public"
+  printf 'fields only local: %s\n' "$(grep -c '^<' "$out.shape.diff" || true)"
+  printf 'fields only public: %s\n' "$(grep -c '^>' "$out.shape.diff" || true)"
+  cat "$out.shape.diff"
+}
+
+cmd_doctor() {
+  load "$@"
+  local ok=1 head state pid bin stale code db seed
+  printf 'run %s in %s\n' "$RUN_ID" "$ROOT"
+  head="$(git -C "$ROOT" rev-parse HEAD)"
+  [ "$head" = "$GIT_HEAD" ] || printf 'WARN head is %s, the run started at %s\n' "$head" "$GIT_HEAD"
+  state="$(docker inspect --format '{{index .Config.Labels "verify-bigname.run"}} {{.State.Running}}' "$PG_CONTAINER" 2>/dev/null || true)"
+  if [ "$state" = "$RUN_ID true" ] && docker port "$PG_CONTAINER" 5432/tcp 2>/dev/null | grep -qx "127.0.0.1:$PG_PORT"; then
+    printf 'OK postgres %s on 127.0.0.1:%s\n' "$PG_CONTAINER" "$PG_PORT"
+  else
+    printf 'FAIL postgres %s: %s\n' "$PG_CONTAINER" "${state:-absent}"
+    ok=0
+  fi
+  pid="$(cat "$RUN_DIR/api.pid" 2>/dev/null || true)"
+  if [ -n "$pid" ] && recorded "$pid" "$(cat "$RUN_DIR/api.start" 2>/dev/null || true)" "--bind-addr 127.0.0.1:$API_PORT"; then
+    db="$(cat "$RUN_DIR/api.db")"
+    if lsof -nP -a -p "$pid" -iTCP:"$API_PORT" -sTCP:LISTEN -t >/dev/null 2>&1; then
+      printf 'OK API pid %s owns 127.0.0.1:%s, database %s\n' "$pid" "$API_PORT" "$db"
+    else
+      printf 'FAIL API pid %s does not own 127.0.0.1:%s\n' "$pid" "$API_PORT"
+      ok=0
+    fi
+    bin="$(target_dir)/debug/bigname-api"
+    if [ "$bin" -nt "$RUN_DIR/marks/api-binary" ]; then
+      printf 'FAIL API binary was rebuilt after api-up; run api-down and api-up\n'
+      ok=0
+    fi
+    stale="$(newer_source "$RUN_DIR/marks/api-binary")"
+    if [ -n "$stale" ]; then
+      printf 'FAIL API binary is older than %s; rebuild, then api-down and api-up\n' "$stale"
+      ok=0
+    fi
+    seed="$(awk -v d="$db" '$1 == d {s = $2} END {print s}' "$RUN_DIR/kept-dbs.txt" 2>/dev/null || true)"
+    if [ -z "$seed" ] || [ ! -f "$RUN_DIR/marks/seed-$seed" ]; then
+      printf 'FAIL no seed start recorded for database %s\n' "$db"
+      ok=0
+    else
+      stale="$(newer_source "$RUN_DIR/marks/seed-$seed")"
+      if [ -n "$stale" ]; then
+        printf 'FAIL database %s was seeded before %s changed; seed again\n' "$db" "$stale"
+        ok=0
+      fi
+    fi
+    code="$(curl -s -o "$RUN_DIR/evidence/doctor-healthz.json" -w '%{http_code}' --max-time 5 "http://127.0.0.1:$API_PORT/healthz" || true)"
+    printf 'healthz HTTP %s ' "$code"
+    jq -c '{status, api_status, database_reachable: .database.reachable, version: .identity.version, build_sha: .identity.build_sha, projection_content_hash: .identity.projection_content_hash, phase_runner: .loops.phase_runner.status}' "$RUN_DIR/evidence/doctor-healthz.json" 2>/dev/null || printf '(no JSON body)\n'
+    [ "$code" = "200" ] || ok=0
+  else
+    printf 'FAIL no live API for this run\n'
+    ok=0
+  fi
+  [ "$ok" -eq 1 ] || exit 1
+}
+
+cmd_down() {
+  load "$@"
+  local run="$1" claim owner holders
+  cmd_api_down "$run"
+  stop_anvils
+  if owned_container; then
+    docker rm -f -v "$PG_CONTAINER" >/dev/null
+    printf 'removed %s\n' "$PG_CONTAINER"
+  fi
+  for claim in "$CLAIMS"/*; do
+    [ -f "$claim" ] || continue
+    read -r owner _ <"$claim" || true
+    [ "$owner" = "$RUN_ID" ] && rm -f "$claim"
+  done
+  holders="$(lsof -t +D "$RUN_DIR/tmp" 2>/dev/null | sort -u || true)"
+  if [ -n "$holders" ]; then
+    printf 'not stopped, still using %s/tmp:\n' "$RUN_DIR"
+    ps -o pid=,command= -p "$(printf '%s' "$holders" | paste -sd, -)" 2>/dev/null | cut -c1-160 || true
+  fi
+  record_tree end
+  printf 'evidence kept in %s:\n' "$RUN_DIR"
+  find "$RUN_DIR/evidence" -type f | sort
+}
+
+cmd_info() {
+  load "$@"
+  cat "$1/run.env"
+}
+
+usage() {
+  cat <<'USAGE'
+Usage: .agents/skills/verify-bigname/bin/verify-bigname <command> [args]
+
+  init                          create a run, claim ports, print RUN=<dir>
+  info     RUN                  print the run's names and ports
+  db-up    RUN                  start this run's PostgreSQL container
+  exec     RUN [--keep-chain SEED] -- CMD...
+                                run CMD in the work tree root, with a minimal environment, against
+                                this run's PostgreSQL; --keep-chain keeps every Anvil chain it starts
+  bare-up  RUN                  create database verify_bare and run phase-runner init-schema on it
+  kept     RUN LABEL            list the databases the seed run LABEL kept, with phase state
+  api-up   RUN DATABASE [--anvil CHAIN]... [--provider-env]
+                                start the API on a kept database and wait until ready
+  api-down RUN                  stop this run's API
+  get      RUN LABEL PATH [CURL-ARGS...]
+                                GET PATH from this run's API and save the exchange
+  post     RUN LABEL PATH JSON  POST JSON to PATH and save the exchange
+  compare  RUN LABEL PATH [PUBLIC-PATH]
+                                GET PATH locally and from https://api.bigname.sh, save both, diff their fields
+  doctor   RUN                  read-only check of this run's PostgreSQL, API, binary and seed
+  db-stop  RUN                  stop this run's PostgreSQL container
+  down     RUN                  stop everything this run started, keep the evidence
+USAGE
+}
+
+main() {
+  local command="${1:-}"
+  [ "$#" -gt 0 ] && shift
+  case "$command" in
+    init) cmd_init "$@" ;;
+    info) cmd_info "$@" ;;
+    db-up) cmd_db_up "$@" ;;
+    db-stop) cmd_db_stop "$@" ;;
+    exec) cmd_exec "$@" ;;
+    kept) cmd_kept "$@" ;;
+    api-up) cmd_api_up "$@" ;;
+    api-down) cmd_api_down "$@" ;;
+    get) cmd_get "$@" ;;
+    post) cmd_post "$@" ;;
+    compare) cmd_compare "$@" ;;
+    bare-up) cmd_bare_up "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    down) cmd_down "$@" ;;
+    -h | --help | help | "") usage ;;
+    *) usage >&2; die "unknown command: $command" ;;
+  esac
+}
+
+main "$@"

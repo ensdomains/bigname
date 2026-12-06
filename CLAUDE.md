@@ -25,6 +25,8 @@ Skills are checklists you follow inline (they shape how you act now); subagents 
 | `/upstream-evidence` | write any claim about ENSv1/ENSv2/Basenames on-chain behavior (produces the `.refs` citation ledger; uncited claims are deleted, not softened) |
 | `/replay-safety` | touch raw facts, normalized events, projections, canonicality/reorg, migrations, or fixtures |
 | `/consumer-slice` | build or claim one end-to-end capability (route → projection → tests), or any "we've replaced X" claim (blocks it without conformance evidence) |
+| `/verify-bigname` | show a change working on a running instance: launch the real API over rows the phase runner indexed from a local Anvil chain, drive the mapped routes and runner behaviours over HTTP, keep the evidence (needs Docker and Foundry, no secrets) |
+| `/maintain-verify-bigname` | re-prove each `verify-bigname` feature whose `Covers:` code your change edited (`scripts/check-verify-map` names it) before reporting done, or audit the map when asked; run by you or the user; reads each chosen feature from source, drives it live, writes its proven digest, prepares corrections without committing |
 | `/verify-loop` | finish a change and want the pre-commit gate (user-invoked only; spawns a blind reviewer, confirms each finding with a failing test first, loops until clean) |
 | `/pr-description` | open a pull request, or change what an open PR does |
 | `/linear-issue` | file a ticket, split work out of a PR, or record a decision on one |

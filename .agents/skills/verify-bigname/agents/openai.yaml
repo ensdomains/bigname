@@ -1,0 +1,7 @@
+interface:
+  display_name: "Verify bigname"
+  short_description: "Run and drive the real API over indexed rows"
+  default_prompt: "Use $verify-bigname to launch bigname on a local seeded database, drive the mapped features over HTTP, and keep the evidence."
+
+policy:
+  allow_implicit_invocation: true
