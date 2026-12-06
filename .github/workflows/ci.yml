@@ -91,6 +91,14 @@ jobs:
         if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: cargo fmt --manifest-path tests/e2e/Cargo.toml -- --check
 
+      # Advisory: a drifted feature is proven again only by a live run of
+      # .agents/skills/maintain-verify-bigname, which CI cannot do. The check
+      # reads the checkout and its index only.
+      - name: Runtime check map drift (advisory)
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
+        continue-on-error: true
+        run: scripts/check-verify-map
+
       - name: Test Rust source size classifier
         if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: scripts/test-rust-file-size

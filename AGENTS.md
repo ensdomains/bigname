@@ -128,9 +128,21 @@ Citation rules:
 - `$consumer-slice`: scope one end-to-end consumer capability with docs, behavior, tests, and explicit deferrals.
 - `$manifest-authority`: plan or review manifests, discovery, admission, capability flags, and watch-plan authority.
 - `$replay-safety`: review raw facts, normalized events, canonicality, projection rebuilds, invalidation, and migrations.
+- `$verify-bigname`: runtime check that starts the real API on a database the phase runner filled from a local Anvil chain, drives the mapped features over HTTP, and keeps the evidence.
+- `$maintain-verify-bigname`: upkeep pass, run by a person or by the agent for each feature whose covered code its change edited, that checks the `verify-bigname` feature map against the source, drives the chosen features live, writes the proven digest of each feature that passed, and prepares corrections to that skill only.
 - `$verify-loop`: user-invoked reviewer/fix loop that spawns a fresh `verification_reviewer`, confirms real findings with failing tests or checks, fixes them, and repeats until clean.
 - `$pr-description`: title and body shape for a pull request, including when to say a content hash rotates.
 - `$linear-issue`: title, labels and description shape for a Tyrell Corporation (TYR) ticket.
+
+## Runtime check freshness
+
+- Each file in `.agents/skills/verify-bigname/features/` lists in `Covers:` the code that decides that feature's answers.
+- When your change edits a file under a feature's `Covers:` paths, run `$maintain-verify-bigname` for that feature before you report the work as done. Report its outcome and each feature as proven, partly proven or not recorded.
+- `scripts/check-verify-map` names those features. It reads the work tree and the git index only: no history, build, database or network. Run it at the start of the work and again before you report. A feature drifted at the end that was in step at the start is yours.
+- For drift you did not cause, name the drifted features in your report and carry on. Do not re-prove them unasked.
+- A reviewer that cannot run commands names each feature whose `Covers:` paths the diff touches, reports that it needs `$maintain-verify-bigname`, and stops there.
+- Only `$maintain-verify-bigname` writes a `Proven digest:` line, and only after a pass that drove the feature. Never edit one by hand.
+- A `map problem` line means the index, a `Covers:` list, a `Routes:` list or a `Proven digest:` line is malformed. Correct the list in `.agents/skills/verify-bigname/features/`.
 
 ## Core Agents
 
