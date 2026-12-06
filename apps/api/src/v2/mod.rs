@@ -12,6 +12,7 @@ mod envelope;
 mod error;
 mod event_data;
 mod events;
+mod events_address;
 mod history;
 mod history_context;
 mod history_filters;
@@ -92,7 +93,8 @@ pub(crate) use events::{
 };
 #[cfg(test)]
 pub(crate) use events::{
-    events_summary_mode, parse_events_filter, with_emitter_count_cap, with_row_counts_only,
+    events_summary_mode, parse_events_filter, with_address_sql_page, with_emitter_count_cap,
+    with_row_counts_only,
 };
 pub(crate) use history::{
     HISTORY_TOTAL_COUNT_CAP, format_timestamp, get_history, history_event_id, history_event_type,
