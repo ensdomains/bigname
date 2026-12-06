@@ -144,7 +144,7 @@ A `WARN head` line means the work tree moved since `init`. Rebuild and seed agai
 
 Everything stays under `$RUN` (`.agents/state/verify-bigname/runs/<run id>/`, ignored by git):
 
-- `evidence/tools.txt`: commit, dirty-path count, toolchain, Anvil version, PostgreSQL image.
+- `evidence/tools.txt`: commit, its tree id, dirty-path count, toolchain, Anvil version, PostgreSQL image.
 - `evidence/dirty-start.txt`, `evidence/dirty-end.txt`: `git status --porcelain` at `init` and at `down`.
 - `evidence/digests-start.txt`, `evidence/digests-end.txt`: each feature's covered-code digest from `scripts/check-verify-map --digests` at `init` and at `down`.
 - `evidence/stack.txt`: when each seed started and when the API started, with the binary's build time.

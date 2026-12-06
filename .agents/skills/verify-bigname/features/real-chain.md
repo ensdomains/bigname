@@ -41,7 +41,7 @@ Preconditions:
 - **Compare a name.** `compare "$RUN" real-chain/name '/v1/names/sale.eth' '/v1/names/vitalik.eth'`. Both HTTP 200. The output lists fields only one side carries. Each listed field is a difference between this build and the released one, or between the two names' data. Report the list.
 - **Compare a records read.** `compare "$RUN" real-chain/records '/v1/names/records.eth/records?keys=addr:0,contenthash' '/v1/names/vitalik.eth/records?keys=addr:60,contenthash'` on seed `ensv1-records`. Report the field differences.
 - **Compare an error.** `compare "$RUN" real-chain/missing '/v1/names/neverregistered.eth' '/v1/names/neverregistered-verify-bigname.eth'`. Both HTTP 404. The field lists are equal.
-- **Provider status.** `api-up "$RUN" verify_bare --provider-env`. `get "$RUN" real-chain/status '/v1/status'` and `get "$RUN" real-chain/namespace '/v1/namespaces/ens'`. The status body reports a `network_block` for each supplied chain. `api-down "$RUN"`. `$RUN/evidence/api-provider-redacted.log` holds no URL.
+- **Provider status.** `api-up "$RUN" verify_bare --provider-env`. `get "$RUN" real-chain/status '/v1/status'` and `get "$RUN" real-chain/namespace '/v1/namespaces/ens'`. The status body reports a `network_block` for each supplied chain. `api-down "$RUN"`. `$RUN/evidence/api-verify_bare.log` holds no provider address: each is `<redacted-url>`.
 - **Provider skip.** Without `VERIFY_BIGNAME_CHAIN_RPC_URLS`, `api-up "$RUN" verify_bare --provider-env` prints `skipped` and starts nothing.
 
 ## Gotchas

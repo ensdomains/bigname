@@ -164,6 +164,7 @@ cmd_init() {
   record_tree start
   {
     printf 'git_head %s\n' "$(git -C "$ROOT" rev-parse HEAD)"
+    printf 'git_tree %s\n' "$(git -C "$ROOT" rev-parse 'HEAD^{tree}')"
     printf 'dirty_paths %s\n' "$(grep -c . "$run/evidence/dirty-start.txt" || true)"
     printf 'rustc %s\n' "$(cd "$ROOT" && rustc --version 2>/dev/null || echo missing)"
     printf 'anvil %s\n' "$( (anvil --version 2>/dev/null || echo missing) | sed -n 1p)"

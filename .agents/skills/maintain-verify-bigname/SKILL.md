@@ -73,7 +73,7 @@ End with exactly one, and name it:
    - Every step of the feature outside its `Not driven:` list was driven in this run and passed.
    - The run's `evidence/dirty-start.txt` and `evidence/dirty-end.txt` list no path outside `.agents/skills/verify-bigname/`.
    - The feature's line in the run's `evidence/digests-start.txt` equals its line in `evidence/digests-end.txt`.
-   - The work tree here is at the run's `git_head` (`evidence/tools.txt`) with no uncommitted change outside `.agents/skills/verify-bigname/`.
+   - The work tree here has no uncommitted change outside `.agents/skills/verify-bigname/`, and `git rev-parse 'HEAD^{tree}'` here equals the run's `git_tree` (`evidence/tools.txt`). This holds for a run on a copy of this tree on another machine too.
 
    Then set the line to the digest `scripts/check-verify-map --digests <feature file>` prints here. When step 1 or step 3 changed the feature's `Covers:` list, that printed digest is the one to write. Otherwise it equals the run's `digests-end.txt` line; if it does not, write nothing and report the mismatch.
 
