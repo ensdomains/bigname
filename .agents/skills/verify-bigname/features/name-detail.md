@@ -2,7 +2,7 @@
 
 `GET /v1/names/{name}` returns one name's current owner, registration status, expiry and resolver from the indexed rows. It answers `304` to a matching cache validator, `404` for a name bigname does not hold and `400` for bad input.
 
-Proven digest: none
+Proven digest: 5324f10272f5b2932fe6974e21c953ad5ba9ac2464eda4f27df6ce2f4e8415ca
 
 Covers:
 - apps/api/src/v2/name_record.rs

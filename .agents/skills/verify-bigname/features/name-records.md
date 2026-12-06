@@ -2,7 +2,7 @@
 
 `GET /v1/names/{name}/records` returns the name's resolver and one answer per record key: `addr:<coin type>`, `text:<key>`, `contenthash` or `avatar`. Each answer has a `status` and, when `ok`, a `value`. Without `keys` it answers the keys the indexed record inventory lists.
 
-Proven digest: none
+Proven digest: cf0285ae7932aa41514c69497e4c45353462e5fc6ffb228a1157f9fbaf0263d4
 
 Covers:
 - apps/api/src/v2/name_records

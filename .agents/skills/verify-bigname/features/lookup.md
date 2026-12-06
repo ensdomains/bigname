@@ -2,7 +2,7 @@
 
 `POST /v1/lookup` resolves a batch of names, or addresses with a coin type, in one request. It answers from indexed rows only. Each input gets its own in-band `status`, so one missing name does not fail the batch.
 
-Proven digest: none
+Proven digest: f1db566c0f90b16ef5f1b77c1bcbdee66988c60c287b9d7643098f033f565531
 
 Covers:
 - apps/api/src/v2/lookup

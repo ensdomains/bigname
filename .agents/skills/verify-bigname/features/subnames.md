@@ -2,7 +2,7 @@
 
 `GET /v1/names/{name}/subnames` lists the names one label below a name, from the stored child listing.
 
-Proven digest: none
+Proven digest: c327c4a9571874b69e3d07d25ac0ec98767282bd90a27713122b60a4c3b34d18
 
 Covers:
 - apps/api/src/v2/subnames.rs

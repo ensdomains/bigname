@@ -2,7 +2,7 @@
 
 `GET /v1/search` finds names by text, by prefix or substring, within a namespace.
 
-Proven digest: none
+Proven digest: 06e8dd0f08a6ae0d58c44218ebd330d7527e4052175d18db8405100ab7066c9f
 
 Covers:
 - apps/api/src/v2/search

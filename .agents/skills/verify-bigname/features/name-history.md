@@ -2,7 +2,7 @@
 
 `GET /v1/names/{name}/history` lists the events that changed a name, newest or oldest first: registration, transfers, resolver and record changes.
 
-Proven digest: none
+Proven digest: 7c5839f24cb9fb05e3ff151ef3ac761f63edf27cae68a69f41a4ef0a378fa9b7
 
 Covers:
 - apps/api/src/v2/history.rs

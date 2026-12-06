@@ -2,7 +2,7 @@
 
 `GET /v1/registries/{chain_id}/{address}` describes one ENSv2 registry: the name it serves, its parent and counts. `/labels` lists the labels registered in it.
 
-Proven digest: none
+Proven digest: 3e7c5b6963990f0d21c4908465963fbbb6ef6186d4d5693fb17bb433b2464bc2
 
 Covers:
 - apps/api/src/v2/registries.rs

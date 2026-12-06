@@ -2,7 +2,7 @@
 
 The diagnostics routes explain one name's coverage, binding, authority and records, list a namespace's admitted manifests, and list events with pipeline detail. They are the only routes that carry bigname's pipeline vocabulary.
 
-Proven digest: none
+Proven digest: 675461fac35040ffdf345cbcc2a54d83ebaf7a0c411bfb6d2656dcae4f982a95
 
 Covers:
 - apps/api/src/v2/diagnostics
@@ -64,7 +64,7 @@ Preconditions:
 - **Coverage.** `get "$RUN" diagnostics/coverage '/v1/diagnostics/names/records.eth/coverage'`. HTTP 200. `.meta.as_of_token` is set.
 - **Binding.** `get "$RUN" diagnostics/binding '/v1/diagnostics/names/records.eth/binding'`. HTTP 200.
 - **Authority.** `get "$RUN" diagnostics/authority '/v1/diagnostics/names/records.eth/authority'`. HTTP 200.
-- **Records.** `get "$RUN" diagnostics/records '/v1/diagnostics/names/records.eth/records'`. HTTP 200. The body names the resolver from `resolvers.md`.
+- **Records.** `get "$RUN" diagnostics/records '/v1/diagnostics/names/records.eth/records'`. HTTP 200. `[.data.record_inventory.selectors[].record_key]` contains `addr:0`.
 - **Manifests.** `get "$RUN" diagnostics/manifests '/v1/diagnostics/namespaces/ens/manifests'`. HTTP 200. The body lists the scenario's local ENSv1 manifests. `.meta.as_of_token` is absent.
 - **Events.** `get "$RUN" diagnostics/events '/v1/diagnostics/events?name=records.eth'`. HTTP 200. `.data` is not empty.
 - **Absent name.** `get "$RUN" diagnostics/absent '/v1/diagnostics/names/neverregistered.eth/coverage'`. HTTP 404.

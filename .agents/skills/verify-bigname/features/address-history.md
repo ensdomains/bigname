@@ -2,7 +2,7 @@
 
 `GET /v1/addresses/{address}/history` lists the events that concern an address across the names it touched: registrations, transfers and role changes.
 
-Proven digest: none
+Proven digest: b106add81fd47495dd853d14e30cb4595a5059773c5792a689262fc2315322db
 
 Covers:
 - apps/api/src/v2/address_history.rs

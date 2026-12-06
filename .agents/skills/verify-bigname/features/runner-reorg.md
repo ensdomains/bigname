@@ -2,7 +2,7 @@
 
 When the chain reorganizes, `phase-runner rewind` marks the losing blocks orphaned, keeps their raw facts as an audit trail, and the stamped redo derives the winning branch. This feature proves the API serves the winning branch after the repair, exactly as a clean derivation of the same chain does.
 
-Proven digest: none
+Proven digest: cdc704281696eea87cf148e62d00252a4d06c25bcb2cbcaf0ba3a14d647255fb
 
 Covers:
 - apps/phase-runner/src

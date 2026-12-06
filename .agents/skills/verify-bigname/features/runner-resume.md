@@ -2,7 +2,7 @@
 
 A stopped phase runner started again on the same database continues from its stored position instead of deriving the chain again. This feature proves that a resumed runner ends with the same served answers as a full derivation of the same chain, across a change that moved a name to another registry.
 
-Proven digest: none
+Proven digest: e6b17255f978534d8b8e3f2983a7e4d2444d33a451a016100bacf5b63aed2c40
 
 Covers:
 - apps/phase-runner/src

@@ -2,7 +2,7 @@
 
 `GET /v1/namespaces/{namespace}` describes a public namespace: its networks and which capabilities the running configuration enables, verified reads included.
 
-Proven digest: none
+Proven digest: f1b8f6398afc9835e74fb4222b41887cbb7fed2aec3ebcba575bc43a769dabf3
 
 Covers:
 - apps/api/src/v2/namespaces.rs

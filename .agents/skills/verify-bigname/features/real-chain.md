@@ -2,7 +2,7 @@
 
 Two optional modes reach beyond the local chain. The comparison mode sends one request to the local API and to the public production API, and compares the fields each answer carries. The provider mode starts the API on an empty schema with a provider the caller supplies, so status and namespace capabilities run against the real chain.
 
-Proven digest: none
+Proven digest: 0ec21091ebb1b8e78dd61e2f7edc0c73a20dd594248072c9050c564c4f564f34
 
 Covers:
 - apps/api/src/cli.rs

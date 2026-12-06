@@ -2,7 +2,7 @@
 
 The phase runner (`apps/phase-runner`) ingests a chain's blocks, receipts and logs as [raw facts](../../../../docs/glossary.md#raw-facts), interprets them into [normalized events](../../../../docs/glossary.md#normalized-event), and projects those into the [projections](../../../../docs/glossary.md#projection) the API serves. Its supervised `run` keeps following the head in its Live phase. This feature proves one such pass over a local chain ends in rows the API serves, and that serving leaves them unchanged.
 
-Proven digest: none
+Proven digest: 3329d55476d80d82fe600fa48523a9450ee7adfa866f0d1b586fbe9cf1bcab47
 
 Covers:
 - apps/phase-runner/src

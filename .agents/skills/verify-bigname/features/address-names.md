@@ -2,7 +2,7 @@
 
 `GET /v1/addresses/{address}/names` lists the names related to an address: by default the names it owns, manages or holds a role on. It pages with a cursor and can return an exact total.
 
-Proven digest: none
+Proven digest: 2c71afbb427ac825d4f8f18339fe3c0408927488b18f18c27ecf0c16a6035ba2
 
 Covers:
 - apps/api/src/v2/address_names.rs

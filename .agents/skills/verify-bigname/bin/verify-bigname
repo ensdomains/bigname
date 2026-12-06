@@ -105,18 +105,13 @@ recorded() {
 }
 
 newer_source() {
-  local mark="$1" dir found
-  for dir in $SOURCE_DIRS; do
-    [ -d "$ROOT/$dir" ] || continue
-    found="$(find "$ROOT/$dir" -type f -newer "$mark" -print -quit 2>/dev/null || true)"
-    if [ -n "$found" ]; then
-      printf '%s\n' "${found#"$ROOT"/}"
+  local mark="$1" file
+  while IFS= read -r -d '' file; do
+    if [ "$ROOT/$file" -nt "$mark" ]; then
+      printf '%s\n' "$file"
       return 0
     fi
-  done
-  if [ "$ROOT/Cargo.lock" -nt "$mark" ]; then
-    printf 'Cargo.lock\n'
-  fi
+  done < <(git -C "$ROOT" ls-files -z --cached --others --exclude-standard -- $SOURCE_DIRS Cargo.lock)
 }
 
 record_tree() {

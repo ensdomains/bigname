@@ -2,7 +2,7 @@
 
 The resolver routes describe one resolver contract: the names bound to it, its records by node, and its links and roles. `GET /v1/resolvers` lists resolvers where an address holds ENSv2 roles.
 
-Proven digest: none
+Proven digest: c9dbfaeab3e9138c4be699acbf6cce56fffcf7b13c11a19849a24c1b2b2c0c36
 
 Covers:
 - apps/api/src/v2/resolvers.rs

@@ -2,7 +2,7 @@
 
 `GET /v1/addresses/{address}/primary-name` returns an address's primary name for a namespace and coin type: the reverse claim bigname indexed, and, when a provider is configured, the answer read from the chain.
 
-Proven digest: none
+Proven digest: 078778369a77a6400675f9b374f6574ab62795cc6e16fb42ecf1ed7c186d0991
 
 Covers:
 - apps/api/src/v2/primary_name.rs

@@ -2,7 +2,7 @@
 
 `GET /v1/events` lists indexed events filtered by name, address, resolver, emitting contract, registration or block range.
 
-Proven digest: none
+Proven digest: be215de14bfba9d51b19b788693d7719355a9debbba6975908ab358b4ace8a5d
 
 Covers:
 - apps/api/src/v2/events.rs
@@ -47,12 +47,12 @@ Preconditions:
 - Seed `ensv1-records`, entry `[1]`.
 - `doctor "$RUN"` passes.
 
-- **By name.** `get "$RUN" events/records '/v1/events?name=records.eth'`. HTTP 200. `.data` is not empty and every row's `name` is `records.eth`.
-- **By contract.** Take a non-null `contract_address` from a row of By name: `jq -r '[.data[].contract_address | select(. != null)][0]'`. `get "$RUN" events/contract '/v1/events?namespace=ens&contract_address=<that address>'`. HTTP 200. Every row's `contract_address` equals it, in any letter case.
+- **By name.** `get "$RUN" events/records '/v1/events?name=records.eth&include=data'`. HTTP 200. `.data` is not empty and every row's `name` is `records.eth`.
+- **By contract.** Take a non-null `contract_address` from a row of By name: `jq -r '[.data[].contract_address | select(. != null)][0]'`. `get "$RUN" events/contract '/v1/events?namespace=ens&contract_address=<that address>&include=data'`. HTTP 200. Every row's `contract_address` equals it, in any letter case.
 - **Block range.** Take the lowest and highest `block_number` from By name. `get "$RUN" events/range '/v1/events?name=records.eth&from_block=<highest>&to_block=<highest>'`. HTTP 200. Every row's `block_number` is the highest.
 - **At rejected.** `get "$RUN" events/at '/v1/events?name=records.eth&at=1'`. HTTP 400. `.error.code` is `invalid_input`.
 
 ## Gotchas
 
 - Without `name` or `resolver`, `namespace` defaults to `ens`.
-- Some rows, such as derived authority and expiry rows, carry a null `contract_address`.
+- Rows carry `contract_address` only with `include=data` (`docs/api-v1-routes.md` "History event payloads"). Without it every row's `contract_address` is null. Derived rows, such as authority and expiry rows, carry a null one even with `include=data`.

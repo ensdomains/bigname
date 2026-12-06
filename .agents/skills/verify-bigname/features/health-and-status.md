@@ -2,7 +2,7 @@
 
 `GET /healthz` reports whether the API can reach its database and whether the phase runner's heartbeat is fresh. `GET /v1/status` reports each indexed chain's head, indexed block, lag and readiness. An operator reads both before trusting the API.
 
-Proven digest: none
+Proven digest: 3fd717aa6653fd75a4aaf8b6240eae4cda38ea0787fd4786121938c1b9384d8b
 
 Covers:
 - apps/api/src/health.rs

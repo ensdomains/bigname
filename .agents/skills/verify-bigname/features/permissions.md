@@ -2,7 +2,7 @@
 
 `GET /v1/permissions` lists current role grants: who holds which powers on a name, a registration or an ENSv2 registry, and why.
 
-Proven digest: none
+Proven digest: be8d8e19a35f3f64127e57fe035112135437fef891dcfbf47b39e265b4369110
 
 Covers:
 - apps/api/src/v2/permissions.rs

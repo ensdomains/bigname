@@ -2,7 +2,7 @@
 
 `GET /v1/names` lists names by registration expiry or grace deadline, for expiry sweeps and parent listings. It reads current state only and pages with a cursor.
 
-Proven digest: none
+Proven digest: 091dc55cddc53427be6b963b8bee4837f7fbefa67127733a0d44aa43f3c9edfa
 
 Covers:
 - apps/api/src/v2/names.rs
