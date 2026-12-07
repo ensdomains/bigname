@@ -642,13 +642,13 @@ fn sepolia_eth_registry_self_subregistry_opens_no_edge_because_its_subnames_loop
     // transaction 0xae61dbac…, logs 86-91: two ETHRegistrar registrations on the
     // manifest-declared ETHRegistry each set the new label's subregistry to the ETHRegistry
     // itself (logs 122 and 90), then set its resolver (logs 123 and 91). The logs are the
-    // 2026-10-01 deployment's, with each of its addresses mapped to the 2026-12-07 redeploy's,
-    // so the registry stays the one the checked-in manifest declares.
+    // 2026-10-01 deployment's, before the 2026-12-07 set existed, so they replay under that
+    // deployment's profile, rebuilt by the test-only previous profile.
     #[derive(Deserialize)]
     struct Fixture {
         case: Case,
     }
-    const REGISTRY: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
+    const REGISTRY: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
     let fixture: Fixture = serde_json::from_str(V2_REGISTRY_SELF_SUBREGISTRY)?;
     let expected = ExpectedCase {
         id: fixture.case.id.clone(),
@@ -663,7 +663,7 @@ fn sepolia_eth_registry_self_subregistry_opens_no_edge_because_its_subnames_loop
         resources: Vec::new(),
         token_lineages: Vec::new(),
     };
-    let input = batch_input(&fixture.case, &expected, &checked_in_manifests()?)?;
+    let input = batch_input(&fixture.case, &expected, &previous_sepolia_manifests()?)?;
     let output = interpret_checked(input.clone())?;
     let registry = fixture.case.manifests[0].contract_instance_id;
 
@@ -2173,6 +2173,19 @@ fn checked_in_manifests() -> Result<Vec<LoadedManifest>> {
                 .cloned(),
         );
     }
+    Ok(manifests)
+}
+
+/// The checked-in mainnet profile and the Sepolia profile of the dropped 2026-10-01 deployment,
+/// for recorded history from before the 2026-12-07 redeploy.
+fn previous_sepolia_manifests() -> Result<Vec<LoadedManifest>> {
+    let mut manifests = load_repository(workspace_root()?.join("manifests/mainnet"))?
+        .manifests()
+        .to_vec();
+    let previous = bigname_test_support::sepolia_profiles::previous_profile()?;
+    let loaded = load_repository(&previous).map(|repository| repository.manifests().to_vec());
+    std::fs::remove_dir_all(&previous)?;
+    manifests.extend(loaded?);
     Ok(manifests)
 }
 

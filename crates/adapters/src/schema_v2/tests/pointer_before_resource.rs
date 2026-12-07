@@ -270,8 +270,9 @@ fn pointers_before_the_resource_are_restated_with_it() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Row (b): the mint-first order restates nothing, and its `TokenResource` log writes the rows
-/// it wrote before this change. The pointers carry the resource from their own logs.
+/// Row (b): the mint-first order restates nothing, and its pointers carry the resource from their
+/// own logs. That its output is unchanged is held by the mint-first interpreter fixtures under
+/// `tests/fixtures/interpreters`.
 #[test]
 fn the_mint_first_order_restates_nothing() -> anyhow::Result<()> {
     let output = interpret_test_batch(input(
@@ -291,22 +292,6 @@ fn the_mint_first_order_restates_nothing() -> anyhow::Result<()> {
             .normalized_events
             .iter()
             .all(|event| !event.event_identity.contains(RESTATED))
-    );
-    let linked: Vec<_> = output
-        .normalized_events
-        .iter()
-        .filter(|event| event.log_index == Some(2))
-        .map(|event| event.event_kind.as_str())
-        .collect();
-    assert_eq!(
-        linked,
-        [
-            "TokenResourceLinked",
-            "SurfaceBound",
-            "RegistrationGranted",
-            "AuthorityTransferred",
-            "ExpiryChanged"
-        ]
     );
     let resource = linked_resource(&output, 1);
     for event_kind in ["ResolverChanged", "SubregistryChanged"] {
