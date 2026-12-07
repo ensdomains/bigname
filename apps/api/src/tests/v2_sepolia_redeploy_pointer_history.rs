@@ -175,15 +175,12 @@ pub(super) async fn assert_each_scope_lists_each_pointer_change_once(
             expect(&page, &uri, block, &by_registration, Some(registration));
             let rows = page["data"].as_array().map_or(0, Vec::len);
             assert_eq!(page["page"]["total_count"], json!(rows), "{uri}: {page:#}");
-            if name == "fresh.eth" {
-                // The pointer-first mint follows `TokenResource` and carries the resource, so
-                // the registration lists it once, at its own log.
-                assert_eq!(
-                    kind_logs(&page, block, "TokenControlTransferred"),
-                    [5],
-                    "{uri}"
-                );
-            }
+            // A mint is a transfer from the zero address, which writes no row in either
+            // order, so the registration lists no token-control transfer.
+            assert!(
+                kind_logs(&page, block, "TokenControlTransferred").is_empty(),
+                "{uri}: {page:#}"
+            );
         }
         for uri in [
             format!("/v1/names/{name}/history?scope=name&include=raw&page_size=200"),

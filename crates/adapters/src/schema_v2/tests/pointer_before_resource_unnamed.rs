@@ -6,9 +6,8 @@
 //!
 //! The comparator holds the invariant for every row: each resource-keyed row the mint-first
 //! order emits is also emitted in the pointer-first order. A row is compared by kind, name,
-//! resource and the pointer it sets, not by its log. The mint is the one resource-keyed row the
-//! orders do not share the other way: in the pointer-first order it follows `TokenResource`, so
-//! it carries the resource, and in the mint-first order it does not.
+//! resource and the pointer it sets, not by its log. A mint, from the zero address, emits no
+//! row in either order, so it adds no row to compare.
 use std::collections::BTreeMap;
 
 use super::*;
@@ -462,30 +461,18 @@ fn a_restored_session_matches_the_live_one_for_an_unnamed_token() -> anyhow::Res
     Ok(())
 }
 
-/// The mint follows `TokenResource` in the pointer-first order, so its transfer carries the
-/// resource. In the mint-first order it comes before the link and carries none. Both stay so.
+/// A mint is a transfer from the zero address, which `transfer_single` skips, so it emits no
+/// `TokenControlTransferred` in either order, whether or not the token holds its resource yet.
 #[test]
-fn the_mint_carries_the_resource_only_in_the_pointer_first_order() -> anyhow::Result<()> {
-    for (order, mint_log, carries) in [
-        (Order::PointersFirst, 4, true),
-        (Order::MintFirst, 1, false),
-    ] {
+fn a_mint_emits_no_token_control_transfer_in_either_order() -> anyhow::Result<()> {
+    for order in [Order::PointersFirst, Order::MintFirst] {
         let output = interpret(Token::Named, Route::Plain, order, false)?;
-        let resource = linked_resource(&output, 2);
-        let mints: Vec<_> = output
+        let transfers: Vec<_> = output
             .normalized_events
             .iter()
-            .filter(|event| {
-                event.event_kind == "TokenControlTransferred" && event.block_number == Some(2)
-            })
+            .filter(|event| event.event_kind == "TokenControlTransferred")
             .collect();
-        assert_eq!(mints.len(), 1, "{mints:#?}");
-        assert_eq!(mints[0].log_index, Some(mint_log));
-        assert_eq!(
-            mints[0].resource_id,
-            carries.then_some(resource),
-            "{mints:#?}"
-        );
+        assert!(transfers.is_empty(), "{transfers:#?}");
     }
     Ok(())
 }
