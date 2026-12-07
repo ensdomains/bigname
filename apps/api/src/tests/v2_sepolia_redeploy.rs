@@ -10,8 +10,8 @@ use bigname_interpret::{BatchRequest, Engine, RunMode};
 pub(super) use bigname_test_support::sepolia_profiles::checked_in_profile;
 use bigname_test_support::sepolia_profiles::{copy_dir, previous_profile};
 
-#[path = "v2_sepolia_redeploy_pointer_reads.rs"]
-mod pointer_reads;
+#[path = "v2_sepolia_redeploy_pointer_history.rs"]
+mod pointer_history;
 
 sol! {
     event Upgraded(address indexed implementation);
@@ -768,7 +768,7 @@ async fn a_registration_in_the_redeploy_log_order_serves_its_owner_resolver_and_
     let roles = [20_usize, 24, 148, 152, 156]
         .iter()
         .fold(U256::ZERO, |bitmap, bit| bitmap | (U256::from(1) << *bit));
-    let control = pointer_reads::mint_first(
+    let control = pointer_history::mint_first(
         CONTROL,
         control_id,
         "control",
@@ -888,7 +888,7 @@ async fn a_registration_in_the_redeploy_log_order_serves_its_owner_resolver_and_
         assert_eq!(listed.len(), 1, "{kind}: {history:#}");
         assert_eq!(listed[0]["log_index"], log_index, "{kind}: {history:#}");
     }
-    pointer_reads::assert_each_scope_lists_each_pointer_change_once(
+    pointer_history::assert_each_scope_lists_each_pointer_change_once(
         &database,
         (REGISTERED, CONTROL),
         (OWNER, RESOLVER),

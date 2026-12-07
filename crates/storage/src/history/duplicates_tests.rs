@@ -358,18 +358,40 @@ fn only_registration_keyed_reads_keep_the_pointer_restatement() {
     for (read, filter) in &others {
         assert!(product_read_sql(filter).contains(MARKER), "{read}");
     }
-    // A resolver read takes its rows from its own arms, and each arm filters its `candidate` rows
-    // with the same rules.
-    let mut arm = QueryBuilder::<Postgres>::new("SELECT count(*)::bigint");
-    let source =
-        resolver_source::push_history_source_for_filter(&mut arm, &resolver, true, false, false);
-    push_history_filters(&mut arm, &resolver, true, source);
-    push_product_history_duplicate_filter(&mut arm, &resolver, true);
-    assert!(
-        arm.sql()
-            .contains(&format!("candidate.event_identity NOT LIKE '%{MARKER}%'")),
-        "resolver arm"
-    );
+    // A resolver read takes its rows from its own arms. Without a page bound the arms have no
+    // limit and their union, aliased `ne`, takes the outer filter. A page read bounds each arm,
+    // so each arm also filters its own `candidate` rows before its limit.
+    const OUTER: &str = " AND ne.event_identity NOT LIKE '%Changed:linked-restatement:%'";
+    const ARM: &str = " AND candidate.event_identity NOT LIKE '%Changed:linked-restatement:%'";
+    for bound in [
+        None,
+        Some(resolver_source::ResolverPageBound {
+            order: resolver.order,
+            limit: 51,
+            has_cursor: false,
+            cursor_block: None,
+        }),
+    ] {
+        let mut arms = QueryBuilder::<Postgres>::new("SELECT count(*)::bigint");
+        let source = resolver_source::push_history_source_for_page(
+            &mut arms, &resolver, true, false, false, bound,
+        );
+        push_history_filters(&mut arms, &resolver, true, source);
+        push_product_history_duplicate_filter(&mut arms, &resolver, true);
+        let sql = arms.sql();
+        let union = sql.find(") ne ").expect("the resolver arms' union");
+        assert!(
+            sql.find(OUTER).is_some_and(|outer| outer > union),
+            "resolver arms, page bound {}: {sql}",
+            bound.is_some()
+        );
+        assert_eq!(
+            sql.contains(ARM),
+            bound.is_some(),
+            "resolver arms, page bound {}: {sql}",
+            bound.is_some()
+        );
+    }
     for (scope, by_registration) in [("both and name", false), ("registration", true)] {
         let mut walk =
             QueryBuilder::<Postgres>::new("SELECT 1 FROM normalized_events ne WHERE TRUE");
