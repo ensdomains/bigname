@@ -76,6 +76,13 @@ pub(super) fn push_fixed_duplicate_filter(
         " AND @ROW@.event_identity NOT LIKE '%:ResolverChanged:registry-read:%'",
         row_alias,
     ));
+    // An ENSv2 registration's resolver or subregistry restated at its `TokenResource` repeats
+    // the pointer log that set it (adapters `v2_registry/transfer/pointer_link.rs`). The marker
+    // matches both kinds and nothing else.
+    builder.push(aliased(
+        " AND @ROW@.event_identity NOT LIKE '%Changed:linked-restatement:%'",
+        row_alias,
+    ));
 }
 
 /// The opening of the registry-fallback handoff rule for a row aliased `row_alias`, up to the

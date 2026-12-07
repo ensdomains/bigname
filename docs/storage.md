@@ -1315,7 +1315,7 @@ paths, before paging and before counting. A change to either path is checked aga
 - the event kinds: `type`, `exclude_type`, `kind`, or the default product kinds;
 - `record_key`, with its record-version resets;
 - account kinds reached only through their own account arms, never through a name or resource;
-- the product duplicate rules for retained snapshots and token-state-only rows;
+- the product duplicate rules for retained snapshots, token-state-only rows and ENSv2 pointers restated at a `TokenResource`;
 - one winner among registry handoff copies, chosen over the same filters;
 - the cursor position in the shared history order;
 - `at` and `finality`, refused before either path reads.

@@ -1,0 +1,94 @@
+//! The pointers a registration set before its token had a resource, restated at the
+//! `TokenResource` log that links it.
+//!
+//! A registry built at 2026-12-07 contracts-v2 emits a registration's `SubregistryUpdated` and
+//! `ResolverUpdated` before its `TokenResource`, role grant and mint. Earlier registries minted
+//! and linked the resource first, so their pointer logs already carried it.
+//! (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L500-L518 @ ens_v2_sepolia_20261207@2d1a5f27)
+//! (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L500-L513 @ ens_v2_sepolia_20261001@07e55a05)
+//! The early pointer rows keep their name but have no resource, and Project keys a pointer by
+//! resource. When the link binds the pending registration, each pointer the token holds is
+//! restated with the resource, as a name transition restates them. The restated row carries
+//! no `sender`, so a restore treats it as a restatement, not as a write of the resolver link.
+//! It is scoped like the pointer log it restates, so a later write of that pointer on the
+//! resource reads it as its before-state, as it reads the pointer log in the mint-first order.
+//! Product history and its event counts leave it out: the pointer log already lists the change.
+use serde_json::json;
+
+use crate::{
+    evm_abi::{decode_event_log, u256_word_hex},
+    schema_v2::{
+        catalog::Selected,
+        model::RawLogInput,
+        protocol::{EventDraft, Interpreted},
+        state::State,
+    },
+};
+
+use super::super::TokenResource;
+
+/// The identity marker of a restated pointer. `crates/storage/src/history/count_contract.rs`
+/// repeats it to leave the row out of product history.
+const POINTER_RESTATEMENT: &str = "linked-restatement";
+
+pub(in super::super) fn token_resource(
+    selected: &Selected,
+    raw: &RawLogInput,
+    state: &mut State,
+) -> anyhow::Result<Interpreted> {
+    let event = decode_event_log::<TokenResource>(
+        &raw.topics,
+        &raw.data,
+        "TokenResource log is malformed",
+    )?;
+    let token_id = u256_word_hex(event.tokenId);
+    let pending = state
+        .v2_token(&raw.emitting_address, &token_id)
+        .is_some_and(|token| token.resource_id.is_none());
+    let mut output = super::token_resource(selected, raw, state)?;
+    if pending {
+        restate_pointers(&mut output, state, raw, &token_id);
+    }
+    Ok(output)
+}
+
+fn restate_pointers(output: &mut Interpreted, state: &State, raw: &RawLogInput, token_id: &str) {
+    let linked = format!("RegistrationGranted:linked:{token_id}");
+    let Some(grant) = output
+        .events
+        .iter()
+        .find(|event| event.identity_suffix == linked)
+    else {
+        return;
+    };
+    let (logical_name_id, resource_id) = (grant.logical_name_id.clone(), grant.resource_id);
+    let Some(token) = state.v2_token(&raw.emitting_address, token_id) else {
+        return;
+    };
+    let emitter = raw.emitting_address.to_ascii_lowercase();
+    for (event_kind, field, target, pointer_log) in [
+        (
+            "ResolverChanged",
+            "resolver",
+            token.resolver,
+            "ResolverUpdated",
+        ),
+        (
+            "SubregistryChanged",
+            "subregistry",
+            token.subregistry,
+            "SubregistryUpdated",
+        ),
+    ] {
+        let Some(target) = target else { continue };
+        output.events.push(EventDraft {
+            event_kind: event_kind.to_owned(),
+            logical_name_id: logical_name_id.clone(),
+            resource_id,
+            identity_suffix: format!("{event_kind}:{POINTER_RESTATEMENT}:{token_id}"),
+            explicit_before: Some(json!({})),
+            after_state: json!({"source_event":"TokenResource","token_id":token_id,(field):target}),
+            state_scope: format!("{emitter}:-:{token_id}:-:{pointer_log}"),
+        });
+    }
+}

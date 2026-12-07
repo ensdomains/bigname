@@ -996,7 +996,13 @@ reads and a distinct control-resource row so both resource links survive
 replay. Product history returns the control-resource row once and suppresses the
 additional row carrying the registry resource link; raw diagnostics returns both normalized rows. Without
 a distinct control resource, the sole registry-resource row remains
-product-visible. Consumer visibility is applied before candidate evidence can
+product-visible. An ENSv2 registry that emits a registration's `SubregistryUpdated` and
+`ResolverUpdated` before its `TokenResource`, as the 2026-12-07 Sepolia registries do, leaves
+those pointer rows without a resource. Interpret restates each pointer, with the resource, at
+the `TokenResource` log. Project keys the resolver by that row. It keys the subregistry by
+name, so the early row already writes it, and the restated row writes the same value. Product history suppresses
+the restated row, so the change is listed once, at the pointer log. Raw diagnostics returns
+both. Consumer visibility is applied before candidate evidence can
 contribute an address anchor and again when rows are selected. Name and resource
 anchors are constructed from readable bindings before row selection. Product
 duplicate suppression then runs before cursor validation, summary calculation,
@@ -2793,8 +2799,9 @@ code (`crates/storage/src/history/count_contract.rs`):
   `finalized`, and it has a block. An event without a block is never counted,
   because every read a stored count serves is bounded by a published block.
 - It is not a registrar surface snapshot, a token-state-absent `ExpiryChanged`,
-  a derived NameWrapper mint transfer, a registry-read copy, or the second row
-  of a proven adjacent address pair ([History](#history)).
+  a derived NameWrapper mint transfer, a registry-read copy, an ENSv2 pointer
+  restated at its token's `TokenResource`, or the second row of a proven
+  adjacent address pair ([History](#history)).
 - Of a registry-fallback handoff's copies, the anchor counts the copy with the
   least identity among the copies its own read admits in the event's
   namespace. The copies of one handoff come from one log, so they share the

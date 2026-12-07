@@ -254,7 +254,8 @@ async fn seed(conn: &mut PgConnection) -> Result<()> {
     )
     .await?;
     // The fixed duplicate rules: a registrar snapshot, a token-state-absent expiry, a derived
-    // wrapper mint transfer, a registry-read copy and the second row of a proven address pair.
+    // wrapper mint transfer, a registry-read copy, an ENSv2 pointer restated at its token's
+    // resource link and the second row of a proven address pair.
     let mut snapshot = Row::new("snapshot", 50, "AliasChanged", EMITTER_A);
     snapshot.after = json!({"state_derived": true, "registrar_surface_snapshot": true});
     insert(conn, snapshot).await?;
@@ -274,6 +275,27 @@ async fn seed(conn: &mut PgConnection) -> Result<()> {
             REGISTRY,
             None,
             RESOLVER_3,
+        ),
+    )
+    .await?;
+    insert(
+        conn,
+        resolver_changed(
+            "link:ResolverChanged:linked-restatement:1",
+            50,
+            REGISTRY,
+            None,
+            RESOLVER_3,
+        ),
+    )
+    .await?;
+    insert(
+        conn,
+        Row::new(
+            "link:SubregistryChanged:linked-restatement:1",
+            50,
+            "SubregistryChanged",
+            REGISTRY,
         ),
     )
     .await?;

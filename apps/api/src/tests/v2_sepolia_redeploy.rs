@@ -758,7 +758,7 @@ async fn a_registration_in_the_redeploy_log_order_serves_its_owner_resolver_and_
     )
     .await?;
     let token_id = token("fresh");
-    let roles = [20, 24, 148, 152, 156]
+    let roles = [20_usize, 24, 148, 152, 156]
         .iter()
         .fold(U256::ZERO, |bitmap, bit| bitmap | (U256::from(1) << *bit));
     seed_raw_facts(
@@ -858,5 +858,19 @@ async fn a_registration_in_the_redeploy_log_order_serves_its_owner_resolver_and_
         json!(EXPIRY.to_string()),
         "{body:#}"
     );
+
+    // The pointer logs list each change once. Their restatement at TokenResource is left out.
+    let (status, history) = get(
+        &database,
+        "/v1/names/fresh.eth/history?include=raw&page_size=100",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{history:#}");
+    let rows = history["data"].as_array().cloned().unwrap_or_default();
+    for (kind, log_index) in [("ResolverChanged", 2), ("SubregistryChanged", 1)] {
+        let listed: Vec<_> = rows.iter().filter(|row| row["kind"] == kind).collect();
+        assert_eq!(listed.len(), 1, "{kind}: {history:#}");
+        assert_eq!(listed[0]["log_index"], log_index, "{kind}: {history:#}");
+    }
     database.cleanup().await
 }

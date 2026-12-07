@@ -18,7 +18,10 @@ The redeploy changes registry behavior that the unchanged event ABI does not sho
 registration now emits `SubregistryUpdated` and `ResolverUpdated` before `TokenResource`, the
 owner's role grant and the mint, where the 2026-10-01 registry minted first.
 `LabelUnregistered` now also clears the entry's resolver and subregistry without their own
-events. A role change regenerates the token only when it changes a regeneration role, and
+events. Interpret restates a registration's pointers with the resource at its `TokenResource`
+log, so the name serves them ([History](projections.md#history)), and its unregister handling
+already clears the pointers on the unregistered resource. A role change regenerates the token
+only when it changes a regeneration role, and
 `ROLE_RENEW` is checked on the registry root only. The registries define `ROLE_CAN_TRANSFER`
 at bit 28 ([permission powers vocabulary](api-v1.md#permission-powers-vocabulary)).
 (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L500-L518 @ ens_v2_sepolia_20261207@2d1a5f27)

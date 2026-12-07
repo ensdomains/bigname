@@ -7648,10 +7648,19 @@ What the build changes:
   28-day registrar grace, the epoch whose registry and implementation declarations prove code,
   the token ID rule, and the PublicResolverV2 address pair rule. The 2026-10-01 rows stay. They
   match only that deployment's deprecated manifests, which nothing admitted reaches.
+- The new registry emits a registration's `SubregistryUpdated` and `ResolverUpdated` before its
+  `TokenResource`, role grant and mint, where the 2026-10-01 registry minted first. Those
+  pointer logs therefore come before the token has a resource, and their rows carry the name
+  but no resource. Interpret now restates each pointer the token holds, with the resource, at
+  the `TokenResource` log that links the registration. Project serves the name's resolver from
+  the restated row. The subregistry, which Project keys by name, is already written by the early
+  row, and the restated row writes the same value. Product history and its stored event counts leave the
+  restated rows out, so each change is listed once, at its own log. A registry that mints
+  first, as every mainnet registry does, gets no restated row, and its rows are unchanged.
 - It rotates the [interpreter content hash](glossary.md#interpreter-content-hash) and the
   [projection content hash](glossary.md#projection-content-hash) for every chain. The manifest
-  event blocks are hashed by path, and the registry role table, the grace rows and the pair rows
-  are hashed inputs. The new pair is the one the build's CI prints. It adds no
+  event blocks are hashed by path, and the registry role table, the pointer restatement, the
+  grace rows, the pair rows and the history duplicate filter are hashed inputs. The new pair is the one the build's CI prints. It adds no
   schema-migration, index, table or setting.
 
 Rollout. The release that carries this build re-derives every chain, and the Sepolia redo
@@ -7681,10 +7690,9 @@ Checks after the redo:
   new root, with `counts.labels` above zero.
 - `nick.eth` serves `expires_at` `1804458182`.
 - No normalized event from the dropped ETHRegistry `0xd4ebcbbd…` carries a logical name.
-- A `.eth` name registered through the new ETHRegistrar serves its owner and resolver. The new
-  registry emits a registration's `SubregistryUpdated` and `ResolverUpdated` before its
-  `TokenResource`, role grant and mint, where the 2026-10-01 registry minted first
-  ([deployment inventory](sepolia-deployment.md)).
+- A `.eth` name registered through the new ETHRegistrar serves its owner, its resolver and its
+  subregistry from the restated pointer rows, and its history lists each pointer change once,
+  at the pointer log.
 - An `eth_call` of `ROOT_REGISTRY()` on the entrypoint proxy
   `0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe` returns `0x256e2630…`.
 
