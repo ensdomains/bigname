@@ -12,7 +12,10 @@
 //! no `sender`, so a restore treats it as a restatement, not as a write of the resolver link.
 //! It is scoped like the pointer log it restates, so a later write of that pointer on the
 //! resource reads it as its before-state, as it reads the pointer log in the mint-first order.
-//! Product history and its event counts leave it out: the pointer log already lists the change.
+//! History read by name, contract, resolver or an address's other scopes, and the stored event
+//! counts, leave it out, since the pointer log already lists the change there. History read by
+//! registration (`registration_id`, or a name's or an address's `scope=registration`) cannot
+//! admit the pointer log's row, which has no resource, and lists this row instead.
 use serde_json::json;
 
 use crate::{
