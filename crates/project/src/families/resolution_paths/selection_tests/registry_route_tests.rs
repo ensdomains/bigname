@@ -181,6 +181,54 @@ async fn a_registry_created_and_mounted_in_one_publication_selects_once() -> Res
     world.cleanup().await
 }
 
+// The registry is mounted at `foo.eth` only through a pointer-first registration's restatement
+// at `TokenResource`: the `SubregistryChanged` with the resource, no name, a `TokenResource`
+// source and the pointer log's state scope. The pointer log's own row has no resource, so the
+// walk reads the restatement. The creation at block 5 and the entry change at block 7 select
+// through it, as through any pointer row.
+#[tokio::test]
+async fn a_registry_mounted_by_a_nameless_restatement_selects_through_it() -> Result<()> {
+    let mut world = World::new().await?;
+    world
+        .surfaces(&["eth", "foo.eth", "a.foo.eth", "bar.eth"])
+        .await?;
+    world.eth().await?;
+    world.mount(ETH, &labelhash("foo"), &registry(1)).await?;
+    let token = labelhash("foo").to_lowercase();
+    let mounted = format!("mount:{ETH}:{}", labelhash("foo"));
+    let restated = format!("{ETH}:SubregistryChanged:linked-restatement:{token}");
+    let updated = sqlx::query(
+        "UPDATE normalized_events SET event_identity = $2,
+             after_state = jsonb_build_object('source_event', 'TokenResource', 'token_id', $3::text,
+                 'subregistry', after_state ->> 'subregistry'),
+             raw_fact_ref = raw_fact_ref || jsonb_build_object('state_scope', $4::text)
+         WHERE event_identity = $1 AND logical_name_id IS NULL AND resource_id IS NOT NULL",
+    )
+    .bind(&mounted)
+    .bind(&restated)
+    .bind(&token)
+    .bind(format!("{ETH}:-:{token}:-:SubregistryUpdated"))
+    .execute(&world.pool)
+    .await?;
+    anyhow::ensure!(updated.rows_affected() == 1, "no mount event {mounted}");
+    sqlx::query(
+        "UPDATE project_ens_v2_entry_owner SET event_identity = $2 WHERE event_identity = $1",
+    )
+    .bind(&mounted)
+    .bind(&restated)
+    .execute(&world.pool)
+    .await?;
+    world.created(&registry(1), 5).await?;
+    world
+        .assert_selects(at(5), &["foo.eth", "a.foo.eth"])
+        .await?;
+    world
+        .entry_changed(7, &registry(1), &labelhash("a"))
+        .await?;
+    world.assert_selects(at(7), &["a.foo.eth"]).await?;
+    world.cleanup().await
+}
+
 // The registry mounted at `foo.eth` is upgraded at block 5 and announced at block 7. Each
 // publication selects the same names.
 #[tokio::test]

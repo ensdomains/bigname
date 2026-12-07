@@ -738,8 +738,8 @@ async fn sepolia_redeploy_serves_names_only_the_dropped_registry_named_as_never_
     database.cleanup().await
 }
 
-/// The 2026-12-07 ETHRegistry emits a registration's pointer updates before its resource marker,
-/// role grant and mint, unlike the 2026-10-01 registry, which minted first. This is the log
+/// After `LabelRegistered`, the 2026-12-07 ETHRegistry emits the pointer updates before the
+/// resource marker, role grant and mint. The 2026-10-01 registry emitted them last. This is the log
 /// order of `ETHRegistrar.register` in block 12287877, logs 209 to 214 of transaction
 /// 0x36979c7b8861a45da2b086da6c1fdb5843c45f866b658baa96dc0559e586dc57, with its owner, expiry,
 /// subregistry, resolver and role bits, under another label. `control.eth`, one block later on

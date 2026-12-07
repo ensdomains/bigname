@@ -1,5 +1,6 @@
 //! The pointer changes of `fresh.eth`, registered in the 2026-12-07 log order, and of
-//! `control.eth`, registered mint first, through every read scope. A pointer-first registration
+//! `control.eth`, registered in the 2026-10-01 order (`LabelRegistered`, the mint,
+//! `TokenResource`, the roles, then the pointers), through every read scope. A pointer-first registration
 //! holds each change twice: the pointer log's row, with the name and no resource, and its
 //! restatement at `TokenResource`, with both. Each read lists exactly one of them. A mint-first
 //! registration holds each change once, at its pointer log, with the resource.
@@ -115,6 +116,17 @@ fn expect(
     }
 }
 
+/// The log indexes of the page's `kind` rows at `block`.
+fn kind_logs(page: &Value, block: i64, kind: &str) -> Vec<i64> {
+    page["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["block_number"] == block && row["kind"] == kind)
+        .filter_map(|row| row["log_index"].as_i64())
+        .collect()
+}
+
 /// Registration-keyed reads (`?registration_id=`, and a name's or the owner's
 /// `scope=registration`) list the row with the resource: `fresh.eth`'s restatement at log 3,
 /// `control.eth`'s rows at their pointer logs. Name, contract, resolver and the owner's other
@@ -163,6 +175,15 @@ pub(super) async fn assert_each_scope_lists_each_pointer_change_once(
             expect(&page, &uri, block, &by_registration, Some(registration));
             let rows = page["data"].as_array().map_or(0, Vec::len);
             assert_eq!(page["page"]["total_count"], json!(rows), "{uri}: {page:#}");
+            if name == "fresh.eth" {
+                // The pointer-first mint follows `TokenResource` and carries the resource, so
+                // the registration lists it once, at its own log.
+                assert_eq!(
+                    kind_logs(&page, block, "TokenControlTransferred"),
+                    [5],
+                    "{uri}"
+                );
+            }
         }
         for uri in [
             format!("/v1/names/{name}/history?scope=name&include=raw&page_size=200"),
@@ -217,4 +238,149 @@ pub(super) async fn assert_each_scope_lists_each_pointer_change_once(
         );
     }
     Ok(())
+}
+
+/// A registry nothing mounts until `parent.eth` points at it, so its token has no name when it
+/// registers, pointer first.
+const CHILD: &str = "0x00000000000000000000000000000000000000d7";
+const UNNAMED_RESOLVER: &str = "0x00000000000000000000000000000000000000e7";
+
+/// A pointer-first registration of `label` in `registry` at `block`, without roles or mint:
+/// `LabelRegistered` (log 0), `ResolverUpdated` (log 1), then `TokenResource` (log 2).
+fn pointer_first(
+    registry: &'static str,
+    label: &str,
+    block: i64,
+) -> Result<Vec<(i64, &'static str, alloy_primitives::LogData)>> {
+    let owner: alloy_primitives::Address = "0x00000000000000000000000000000000000000a7".parse()?;
+    Ok(vec![
+        (
+            block,
+            registry,
+            LabelRegistered {
+                tokenId: token(label),
+                labelHash: keccak256(label.as_bytes()),
+                label: label.to_owned(),
+                owner,
+                expiry: u64::MAX,
+                sender: owner,
+            }
+            .encode_log_data(),
+        ),
+        (
+            block,
+            registry,
+            ResolverUpdated {
+                tokenId: token(label),
+                resolver: UNNAMED_RESOLVER.parse()?,
+                sender: owner,
+            }
+            .encode_log_data(),
+        ),
+        (
+            block,
+            registry,
+            TokenResource {
+                tokenId: token(label),
+                resource: token(label),
+            }
+            .encode_log_data(),
+        ),
+    ])
+}
+
+/// Codex 4830646574 through the routes. `a` registers pointer first in `CHILD` while nothing
+/// mounts it, so it has no name, and `Fresh` registers pointer first in the ETHRegistry, where
+/// its label does not normalize, so it has a shadow name only. Each pointer change of `a` is
+/// listed once by every read: registration-keyed reads list the restatement at `TokenResource`
+/// (log 2) and the mount's row, and name, contract and resolver reads list the pointer log's
+/// row (log 1) or the mount's. The shadow-named change is listed once by the contract and
+/// resolver reads, which leave its restatement out.
+#[tokio::test]
+async fn an_unnamed_pointer_first_registration_lists_each_pointer_change_once() -> Result<()> {
+    const ANNOUNCED: i64 = 12_287_870;
+    const REGISTERED: i64 = ANNOUNCED + 1;
+    const SHADOWED: i64 = ANNOUNCED + 2;
+    const PARENT: i64 = ANNOUNCED + 3;
+    const MOUNTED: i64 = ANNOUNCED + 4;
+    let database = TestDatabase::new_migrated().await?;
+    let pool = &database.pool;
+    bigname_manifests::sync_schema_v2_repository(
+        pool,
+        &bigname_manifests::load_repository(checked_in_profile())?,
+    )
+    .await?;
+    let owner: alloy_primitives::Address = "0x00000000000000000000000000000000000000a7".parse()?;
+    let mut facts = vec![
+        (
+            NEW_ANNOUNCEMENT,
+            NEW_REGISTRY,
+            RegistryCreated {}.encode_log_data(),
+        ),
+        (ANNOUNCED, CHILD, RegistryCreated {}.encode_log_data()),
+    ];
+    facts.extend(pointer_first(CHILD, "a", REGISTERED)?);
+    facts.extend(pointer_first(NEW_REGISTRY, "Fresh", SHADOWED)?);
+    facts.push((
+        PARENT,
+        NEW_REGISTRY,
+        LabelRegistered {
+            tokenId: token("parent"),
+            labelHash: keccak256(b"parent"),
+            label: "parent".to_owned(),
+            owner,
+            expiry: u64::MAX,
+            sender: owner,
+        }
+        .encode_log_data(),
+    ));
+    facts.push((
+        MOUNTED,
+        NEW_REGISTRY,
+        SubregistryUpdated {
+            tokenId: token("parent"),
+            subregistry: CHILD.parse()?,
+            sender: owner,
+        }
+        .encode_log_data(),
+    ));
+    seed_raw_facts(pool, facts).await?;
+    complete_phases(pool).await?;
+    interpret_and_project(pool, RunMode::Normal).await?;
+
+    let resolver = [("ResolverChanged", 1)];
+    let (status, detail) = get(&database, "/v1/names/a.parent.eth").await?;
+    assert_eq!(status, StatusCode::OK, "{detail:#}");
+    let id = detail["data"]["registration_id"]
+        .as_str()
+        .with_context(|| format!("a.parent.eth has no registration_id: {detail:#}"))?;
+    for uri in [
+        format!("/v1/events?registration_id={id}&include=raw,total_count&page_size=200"),
+        "/v1/names/a.parent.eth/history?scope=registration&include=raw,total_count&page_size=200"
+            .to_owned(),
+    ] {
+        let page = read(&database, &uri).await?;
+        expect(&page, &uri, REGISTERED, &[("ResolverChanged", 2)], None);
+        expect(&page, &uri, MOUNTED, &[("ResolverChanged", 0)], None);
+        let rows = page["data"].as_array().map_or(0, Vec::len);
+        assert_eq!(page["page"]["total_count"], json!(rows), "{uri}: {page:#}");
+    }
+    for uri in [
+        "/v1/names/a.parent.eth/history?scope=name&include=raw&page_size=200",
+        "/v1/names/a.parent.eth/history?scope=both&include=raw&page_size=200",
+    ] {
+        let page = read(&database, uri).await?;
+        expect(&page, uri, REGISTERED, &[], None);
+        expect(&page, uri, MOUNTED, &[("ResolverChanged", 0)], None);
+    }
+    for (registry, block) in [(CHILD, REGISTERED), (NEW_REGISTRY, SHADOWED)] {
+        for uri in [
+            format!("/v1/events?contract_address={registry}&include=raw&page_size=200"),
+            format!("/v1/events?resolver=11155111:{UNNAMED_RESOLVER}&include=raw&page_size=200"),
+        ] {
+            let page = read(&database, &uri).await?;
+            expect(&page, &uri, block, &resolver, None);
+        }
+    }
+    database.cleanup().await
 }

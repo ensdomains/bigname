@@ -88,9 +88,11 @@ fn input(
 /// The logs of one `register` call with an owner, in emission order.
 #[derive(Clone, Copy)]
 enum Order {
-    /// The 2026-12-07 registry: pointers, `TokenResource`, the role grant, then the mint.
+    /// The 2026-12-07 registry: after `LabelRegistered`, the pointers, `TokenResource`, the role
+    /// grant, then the mint.
     PointersFirst,
-    /// Earlier registries: the mint, `TokenResource`, the role grant, then the pointers.
+    /// Earlier registries: after `LabelRegistered`, the mint, `TokenResource`, the role grant,
+    /// then the pointers.
     MintFirst,
 }
 
@@ -202,6 +204,9 @@ fn new_order(block: i64, version: u32, resolver: &str) -> Vec<RawLogInput> {
         order: Order::PointersFirst,
     })
 }
+
+#[path = "pointer_before_resource_unnamed.rs"]
+mod unnamed;
 
 /// The resource the `TokenResource` log at `block` linked.
 fn linked_resource(output: &BatchOutput, block: i64) -> Uuid {
