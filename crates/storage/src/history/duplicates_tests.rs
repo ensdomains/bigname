@@ -370,8 +370,15 @@ fn only_registration_keyed_reads_keep_the_pointer_restatement() {
             .contains(&format!("candidate.event_identity NOT LIKE '%{MARKER}%'")),
         "resolver arm"
     );
-    let mut walk = QueryBuilder::<Postgres>::new("SELECT 1 FROM normalized_events ne WHERE TRUE");
-    push_fixed_product_history_duplicate_filter(&mut walk);
-    assert!(walk.sql().contains(MARKER), "address walk");
+    for (scope, by_registration) in [("both and name", false), ("registration", true)] {
+        let mut walk =
+            QueryBuilder::<Postgres>::new("SELECT 1 FROM normalized_events ne WHERE TRUE");
+        push_fixed_product_history_duplicate_filter(&mut walk, by_registration);
+        assert_eq!(
+            walk.sql().contains(MARKER),
+            !by_registration,
+            "address walk scope={scope}"
+        );
+    }
     assert!(block_event_counts_sql().contains(MARKER), "stored counts");
 }

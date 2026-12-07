@@ -36,18 +36,16 @@ pub(super) fn push_product_history_duplicate_filter_for_alias<'a>(
 
 /// Duplicate rules independent of the selected anchor set. Handoff copies require exact
 /// address membership first, so the address walk applies that part after bounded matching.
+/// The walk's `scope=registration` reads by resource only, so, like `reads_by_registration`,
+/// it keeps the pointer restatement.
 pub(super) fn push_fixed_product_history_duplicate_filter(
     builder: &mut QueryBuilder<'_, Postgres>,
+    by_registration: bool,
 ) {
-    push_fixed_product_history_duplicate_filter_for_alias(builder, "ne");
-}
-
-pub(super) fn push_fixed_product_history_duplicate_filter_for_alias(
-    builder: &mut QueryBuilder<'_, Postgres>,
-    row_alias: &str,
-) {
-    count_contract::push_fixed_duplicate_filter(builder, row_alias);
-    count_contract::push_pointer_restatement_filter(builder, row_alias);
+    count_contract::push_fixed_duplicate_filter(builder, "ne");
+    if !by_registration {
+        count_contract::push_pointer_restatement_filter(builder, "ne");
+    }
 }
 
 /// Whether the read selects rows by registration: a `registration_id` read, or a name's

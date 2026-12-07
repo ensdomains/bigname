@@ -273,7 +273,7 @@ pub(super) fn push_arm_filters<'a>(
         read.canonical_only,
         ResolverSource::Condition,
     );
-    push_fixed_product_history_duplicate_filter(builder);
+    push_fixed_product_history_duplicate_filter(builder, read.scope == HistoryScope::Resource);
     if let Some(keyset) = keyset {
         builder.push(" AND ");
         push_history_cursor_after(builder, filter.order);

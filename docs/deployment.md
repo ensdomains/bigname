@@ -7656,8 +7656,8 @@ What the build changes:
   the restated row. The subregistry, which Project keys by name, is already written by the early
   row, and the restated row writes the same value. Name, contract, resolver and address history
   and the stored event counts leave the restated rows out, so each lists a change once, at its
-  own log. Registration-keyed history (`registration_id` and a name's `scope=registration`)
-  cannot admit the pointer log's row, which has no resource, and lists the restated row
+  own log. Registration-keyed history (`registration_id`, and a name's or an address's
+  `scope=registration`) cannot admit the pointer log's row, which has no resource, and lists the restated row
   instead, once, at the `TokenResource` log. A registry that mints
   first, as every mainnet registry does, gets no restated row, and its rows are unchanged.
 - It rotates the [interpreter content hash](glossary.md#interpreter-content-hash) and the
