@@ -192,8 +192,8 @@ The official `PermissionedResolver` inherits the empty-address fallback from `Ab
 The official `PublicResolverV2` instead composes the ENSv1 `AddrResolver` profile, and the profile
 source in its deployment compiler input carries the same fallback (the cited line holds that whole source file).
 (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/resolver/PublicResolverV2.sol:L23-L35 @ ens_v2_sepolia_20260916@366de741)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/PublicResolverV2.json:L1272 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L853 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/PublicResolverV2.json:L1288 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-2cc3ba2814de29223832020909d06d338737b82d.json:L875 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 The admitted Basenames address is the legacy L2 resolver. It imports the
 vendored exact-storage address resolver, so it deliberately carries no
@@ -545,14 +545,15 @@ arm, is deleted. Its row stays `shadow`, which nothing watches or interprets.
 
 ### ENSv2 (`sepolia` deployment profile)
 
-The current profile admits the official 2026-10-01 Sepolia redeploy under
-`deployment_epoch = "ens_v2_sepolia_20261001"`. It replaced the 2026-09-15
-deployment in place; that deployment's contracts are dropped rather than kept as
-retired history, so Sepolia's ENSv2 history starts with the new set. The root, registry, registrar,
+The current profile admits the official 2026-12-07 Sepolia redeploy under
+`deployment_epoch = "ens_v2_sepolia_20261207"`, as version 3 of each family. It
+replaced the 2026-10-01 redeploy in place, as that one had replaced the 2026-09-15
+deployment. Both earlier sets' contracts are dropped rather than kept as retired
+history, so Sepolia's ENSv2 history starts with the new set. The root, registry, registrar,
 resolver and migration families retain their existing ownership boundaries.
 The [complete deployment inventory](sepolia-deployment.md) records every address,
 its admission or explicit exclusion, historical dependencies, and how an existing database moves to it.
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/.deployment.json:L4 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/.deployment.json:L4 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 The previous June and hackathon manifests are removed.
 
@@ -563,23 +564,23 @@ The previous June and hackathon manifests are removed.
 ownership and explicit `verified_authority_arms = ["ens_v1", "ens_v2"]`.
 The [deployment inventory](sepolia-deployment.md#resolver-and-discovery-coverage)
 requires rollout verification of the proxy route to the selected root.
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/UpgradableUniversalResolverProxy.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UpgradableUniversalResolverProxy.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 The manifest is active, so its events are watched and interpreted. It also
 declares the managed proxy `0x6d80F2172CFdEc5730fE683860C33d26fC42e6F1` as
 `universal_resolver_managed`, admits both proxies' `Upgraded` event, and lists
-the deployment's UniversalResolverV2 `0x24e1d8e068620b647ca097f961a61055f4f42d72`
+the deployment's UniversalResolverV2 `0x9dbc433205fb8611bd8a31d1b7d851e29a3e02ee`
 in `universal_resolver_implementations`. Neither proxy artifact carries a
 receipt, so both start blocks come from chain evidence (`docs/upstream.md`,
 "Sepolia Universal Resolver proxies admitted from chain evidence"). Sepolia
 is cut over from the admission of the `ens_v2_root_l1` root registry, for its
 whole retained history. The managed proxy moved to the listed implementation
-at block `11821680`. The monitoring does not report that block. Its proxy
+at block `12287625`. The monitoring does not report that block. Its proxy
 warning names a block only when the proxy leaves the listed implementation.
-The 2026-09-15 deployment's implementation, installed at block `11710193`, is
-not listed.
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ManagedUniversalResolverProxy.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/UniversalResolverV2.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+The earlier deployments' implementations, installed at blocks `11710193` and
+`11821680`, are not listed.
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ManagedUniversalResolverProxy.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UniversalResolverV2.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 ### ENSv1 (`sepolia` deployment profile)
 
@@ -677,10 +678,10 @@ current token owner holds on a token's own resource.
 The Sepolia `ens_v2_registry_l1` and `ens_v2_root_l1` manifests declare
 `ApprovalForAll(address indexed account, address indexed operator, bool approved)`
 for the `registry` and `root_registry` roles, as the deployed registries emit it.
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L362 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/RootRegistry.json:L362 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/UserRegistryImpl.json:L425 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/WrapperRegistryImpl.json:L520 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L362 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/RootRegistry.json:L362 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UserRegistryImpl.json:L451 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/WrapperRegistryImpl.json:L553 @ ens_v2_sepolia_20261207@2d1a5f27)
 Both are [standard approval](glossary.md#standard-approval-derivation)
 declarations with an empty `normalized_events` list. The adapter maps each log
 to one `AccountPermissionChanged` with `authority_kind = ens_v2_registry`, the
@@ -720,9 +721,13 @@ coverage decision, not a deployment fact: it is the earliest block at which any
 registry admitted under the registry or root manifest starts on a database
 that has retained Sepolia's history, where `RegistryCreated` announcements
 admit registries created before the current deployment's own contracts, whose
-earliest declared start is the RootRegistry's `11820291`. On that database 1,865 registries are admitted, 1,848
-of them start below `11820291`, and each registry's first retained log is at its
-admission start, so no registry has an approval the floor would cut off. One
+earliest declared registry start is now the RootRegistry's `12287094`. The floor was
+measured under the 2026-10-01 deployment, whose RootRegistry started at `11820291`.
+On that database 1,865 registries were admitted, 1,848 of them starting below
+`11820291`, and each registry's first retained log was at its admission start, so no
+registry had an approval the floor would cut off. The 2026-12-07 redeploy keeps the
+floor: the dropped registries still announce themselves with `RegistryCreated`, so the
+registries admitted before the redeploy stay admitted. One
 value serves every emitter; there is no per-emitter origin. To re-derive it,
 take the least `active_from_block_number` over the `contract_instance_addresses`
 rows of the chain whose instance is admitted as a registry under the active
@@ -819,8 +824,8 @@ undeclared mirror instance keeps the existing `resolver_implementation_unknown`
 result.
 
 The official `sepolia` profile declares `ENSV1Resolver` at
-`0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0`, receipt block `11820288`,
-with the canonical ENSv1 registry correlation. (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ENSV1Resolver.json:L749 @ ens_v2_sepolia_20261001@07e55a05)
+`0x551480f1492c616526badad2c84ae3e13524c9f6`, receipt block `12287092`,
+with the canonical ENSv1 registry correlation. (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ENSV1Resolver.json:L764 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 No reader names a mirror address. The ENSv2 resolution path takes the WrapperRegistry
 fallback's mirror from the `ensv1_mirror_resolver` contract of the active
@@ -920,8 +925,8 @@ Current fixed sources and receipt blocks are listed in [official Sepolia deploym
 
 The existing Sepolia ENSv1 BaseRegistrar at
 `0x57f1887a8bf19b14fc0df6fd9b2acc9af147ea85` is named by `correlation_addresses.ens_v1_base_registrar`; it is not a migration-family contract declaration or watch-plan input.
-`ens_v1_registrar_l1` admits that address from its historical start block, while the ENSv1→ENSv2 migration correlator accepts its observations only from the Graveyard deployment block `11820435` onward. This preserves the former launch-bounded scope: registrar rows that exist only because of migration correlation retain `ens_v2_migration_l1` normalized-row provenance and remain `consumer_visibility=candidate` unless every group they reference is complete; attribution of the raw log by `ens_v1_registrar_l1` alone does not make them ordinary consumer-visible registrar history.
-The address-keyed contract instance remains the same identity across the two uses. (upstream: .refs/ens_v1/deployments/sepolia/BaseRegistrarImplementation.json:L2 @ ens_v1@91c966f) (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/Graveyard.json:L439 @ ens_v2_sepolia_20261001@07e55a05)
+`ens_v1_registrar_l1` admits that address from its historical start block, while the ENSv1→ENSv2 migration correlator accepts its observations only from the Graveyard deployment block `12287213` onward. This preserves the former launch-bounded scope: registrar rows that exist only because of migration correlation retain `ens_v2_migration_l1` normalized-row provenance and remain `consumer_visibility=candidate` unless every group they reference is complete; attribution of the raw log by `ens_v1_registrar_l1` alone does not make them ordinary consumer-visible registrar history.
+The address-keyed contract instance remains the same identity across the two uses. (upstream: .refs/ens_v1/deployments/sepolia/BaseRegistrarImplementation.json:L2 @ ens_v1@91c966f) (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/Graveyard.json:L440 @ ens_v2_sepolia_20261207@2d1a5f27)
 Correlation is per name, never per transaction alone. Interpretation hashes the decoded bridge label bytes exactly as emitted; it does not normalize or rewrite them. That labelhash, interpreted as `uint256`, must equal the BaseRegistrar token ID. Interpretation then derives the `.eth` namehash from `ETH_NODE` and that labelhash and requires it to equal the v2 logical name/namehash. (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registrar/ETHRenewerV1.sol:L134 @ ens_v2_sepolia_20260629@ccaeb58) (upstream: .refs/ens_v2/contracts/src/utils/LibLabel.sol:L7 @ ens_v2@a971bd64) (upstream: .refs/ens_v2/contracts/src/utils/LibLabel.sol:L8 @ ens_v2@a971bd64) (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L108 @ ens_v2@a971bd64) (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L113 @ ens_v2@a971bd64) A direct child under an already-migrated parent uses the same check without `ETH_NODE`: interpretation derives the child namehash from the parent [migration registry](glossary.md#migration-registry-wrapperregistry)'s own migration evidence — the CREATE2 salt of the factory log that created that registry, which is the parent's namehash — together with the registered labelhash, and requires the result to equal the ENSv2 logical name/namehash the registry topology resolves for that label. A mismatch means the evidence chain is incomplete and no boundary is derived. (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/migration/LockedWrapperReceiver.sol:L151 @ ens_v2_sepolia_20260629@ccaeb58) The participating logs must have a valid path-specific order and come from the declared emitters and controller path; decoded expiry or duration values must agree for that path without reconstructing an expiry. A transaction-hash-only join is forbidden because one transaction can contain several labels through `syncWrapper` or a multi-item wrapper transfer. (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registrar/ETHRenewerV1.sol:L106 @ ens_v2_sepolia_20260629@ccaeb58) (upstream: .refs/ens_v2/contracts/src/migration/AbstractWrapperReceiver.sol:L132 @ ens_v2@a971bd64) Each name produces an independent correlation group, and unrelated co-located logs remain outside every group.
 
 Each group carries `correlation_kind`. A synchronized bridge renewal uses
@@ -1084,8 +1089,8 @@ as a controller solely so the test mnemonic can drive v1 registration calls.
 Production fixtures therefore reject a controller sequence copied from that
 fork/test-helper topology as evidence of a fresh ENSv1 registration stream.
 
-`MigrationHelper` at `0xa8f86ee5cdd28703bd876f3a8c10b1de70f36899`,
-starting at block `11820455`,
+`MigrationHelper` at `0x20abfac81b953bf291422e167bd30de978c9a0af`,
+starting at block `12287231`,
 is declared as fixed deployment metadata. It emits no event and only orders
 transfers through the two controllers and already-migrated parent registries.
 Its order is unwrapped, unlocked-wrapped, locked-wrapped, then locked children.
@@ -1095,7 +1100,7 @@ transfers itself, so correlation never keys on the helper's participation.
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/migration/MigrationHelper.sol:L101-L145 @ ens_v2_sepolia_20261001@07e55a05)
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/migration/MigrationHelper.sol:L134 @ ens_v2_sepolia_20261001@07e55a05)
 The current family-wide watch planner (`crates/manifests/src/schema_v2_watch/compile.rs`) assigns the
-ENSv1→ENSv2 migration manifest's complete topic set to this declared address. (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/MigrationHelper.json:L2 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/MigrationHelper.json:L558 @ ens_v2_sepolia_20261001@07e55a05)
+ENSv1→ENSv2 migration manifest's complete topic set to this declared address. (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/MigrationHelper.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27) (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/MigrationHelper.json:L584 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 ENSv1→ENSv2 migration-created `WrapperRegistry` proxies are not direct declarations and
 do not use a new discovery rule. Each proxy's initializer emits
@@ -1128,14 +1133,14 @@ prove the current parent subregistry is the migration-created
 consumes either row directly. A later
 `SubregistryUpdated` remains the bidirectional parent-child topology edge and
 does not itself admit the target. (upstream: .refs/ens_v2/contracts/src/registry/WrapperRegistry.sol:L131 @ ens_v2@a971bd64) (upstream: .refs/ens_v2/contracts/src/registry/WrapperRegistry.sol:L133 @ ens_v2@a971bd64) (upstream: .refs/ens_v2/contracts/src/registry/WrapperRegistry.sol:L134 @ ens_v2@a971bd64) The implementation at
-`0xbe768b63e5fbbfbb0ae97e9064e0002df8001880`, starting at block `11820449`,
+`0x5e3f47539c2f3792a8ebf71e420f957ddf07f5dc`, starting at block `12287226`,
 is implementation metadata, not a root or a registry admission. It remains a declared
-address in the family-wide watch plan. (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/WrapperRegistryImpl.json:L2 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/WrapperRegistryImpl.json:L3936 @ ens_v2_sepolia_20261001@07e55a05)
+address in the family-wide watch plan. (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/WrapperRegistryImpl.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27) (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/WrapperRegistryImpl.json:L3942 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 The same migration source also retains the declared factory's independent
 `ContractDiscovered` origins for the exact Wrapper implementation above and
-UserRegistry implementation `0x9bd8a88719068d09ecee662f36c0e3856708366a`
-(start block `11820439`). Both implementation declarations are metadata,
+UserRegistry implementation `0xfbf40d9eb1938c88609144c0307343a0ff42d1f1`
+(start block `12287217`). Both implementation declarations are metadata,
 neither root nor registry admission. An uncorrelated retained origin has no
 migration correlation and does not change correlated visibility. It may
 precede delayed initialization: ordinary `RegistryCreated` remains required
@@ -1144,13 +1149,13 @@ uncorrelated migration-source observations remain omitted.
 
 The existing watch compiler adds two address-scoped entries for this UserRegistry
 implementation: the migration family's `ProxyDeployed` and `NameRenewed` topics,
-from `11820439`; its existing 16 entries remain unchanged. This is a watch-plan
+from `12287217`; its existing 16 entries remain unchanged. This is a watch-plan
 widening even though the declaration is implementation metadata. Complete the
 normal required Ingest repair before the full Interpret/Project rebuild. A
 release already repairing from an earlier block covers this later start.
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/UserRegistryImpl.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/UserRegistryImpl.json:L3269 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L1564 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UserRegistryImpl.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UserRegistryImpl.json:L3345 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-9efa2d6f9d31a9371ea4edfabfe974d14ae7425f.json:L199 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 Consumer slice 3A admits the same shape at any depth. The registry created for a
 locked child is deployed by its parent's registry, not by the locked migration
@@ -1166,9 +1171,9 @@ second-level name, the parent's `WrapperRegistry` for a deeper one) and its `sal
 name's namehash. The CREATE2 salt the factory actually uses is the hash of that caller and `salt`,
 not the namehash alone. The factory is a library contract with no source file in the pin; the cited
 build-info line holds its whole source in the deployment's compiler input.
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/VerifiableFactory.json:L48 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/VerifiableFactory.json:L156 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L1564 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/VerifiableFactory.json:L53 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/VerifiableFactory.json:L161 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-9efa2d6f9d31a9371ea4edfabfe974d14ae7425f.json:L199 @ ens_v2_sepolia_20261207@2d1a5f27)
 Such a registry is admitted exactly as a controller-deployed one is — from the
 registry's own `RegistryCreated` announcement plus the factory log naming that
 registry — so admitted depth is unbounded: second level, third level, fourth
@@ -1541,10 +1546,10 @@ initializer calls can write records.
 Because the constructor emits it too, the implementation contract itself is
 admitted by its own construction log: the Sepolia `PermissionedResolverImpl`
 address
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/PermissionedResolverImpl.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/PermissionedResolverImpl.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
 is captured like any proxy. Capture decides nothing about support. That
 address is declared only under `resolver_implementations` in
-`manifests/sepolia/ethereum/ens/ens_v2_resolver_l1/v2.toml`, not as a
+`manifests/sepolia/ethereum/ens/ens_v2_resolver_l1/v3.toml`, not as a
 resolver contract, and Project's support rule serves an `ens_v2_resolver_l1`
 candidate that has no canonical `Upgraded` observation naming it as the proxy
 as unsupported with `resolver_implementation_unknown` (the `support_reason`
@@ -2130,10 +2135,10 @@ and neither its constructor nor its initializer emits anything
 Among the pinned sources the event first appears in the post-audit `ens_v2`
 pin, declared on `IRecordResolver`
 (upstream: .refs/ens_v2/contracts/src/resolver/interfaces/IRecordResolver.sol:L31 @ ens_v2@a971bd64),
-and the 2026-10-01 Sepolia redeploy is the admitted generation whose
+and the 2026-12-07 Sepolia redeploy is the admitted generation whose
 resolver emits it
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/src/resolver/PermissionedResolver.sol:L108 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/src/resolver/PermissionedResolver.sol:L121 @ ens_v2_sepolia_20261001@07e55a05).
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/src/resolver/PermissionedResolver.sol:L108 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/src/resolver/PermissionedResolver.sol:L121 @ ens_v2_sepolia_20261207@2d1a5f27).
 Resolvers of the older generation never announce this way, and the support
 rule needs the resolver's implementation observation in any case, so
 `ens_v2_resolver_l1` also admits a resolver from the block in which it, or its
@@ -2157,7 +2162,7 @@ factory, announces a declared implementation:
   signature set — but narrowed by `topic1` to the declared implementation
   addresses, both in the [compiled watch plan](glossary.md#compiled-watch-plan)
   and in Interpret selection. `Upgraded` naming an undeclared implementation from
-  an unadmitted emitter is neither fetched nor selected. (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/PermissionedResolverImpl.json:L514-L526 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/basenames/lib/openzeppelin-contracts/contracts/interfaces/IERC1967.sol:L13 @ basenames@1809bbc)
+  an unadmitted emitter is neither fetched nor selected. (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/PermissionedResolverImpl.json:L514-L526 @ ens_v2_sepolia_20261207@2d1a5f27) (upstream: .refs/basenames/lib/openzeppelin-contracts/contracts/interfaces/IERC1967.sol:L13 @ basenames@1809bbc)
 - `ProxyDeployed(sender, proxyAddress, salt, implementation)` from a declared
   `ens_v2_migration_l1` `verifiable_factory` whose `implementation` is declared
   the same way admits `proxyAddress` as an `ens_v2_resolver_l1` instance from
@@ -2165,7 +2170,7 @@ factory, announces a declared implementation:
   implementation observation: an `Upgraded` normalized event on the proxy's own
   `Upgraded` stream with `after_state.source_event = "ProxyDeployed"`, written
   under the resolver manifest when that manifest declares `Upgraded`. No extra
-  fetch is involved; the factory's logs are already watched. (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/VerifiableFactory.json:L48 @ ens_v2_sepolia_20261001@07e55a05)
+  fetch is involved; the factory's logs are already watched. (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/VerifiableFactory.json:L53 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 Both announcements write a `resolver` discovery edge with `discovery_source`
 `Upgraded` or `ProxyDeployed`, `admission_basis`
@@ -2342,10 +2347,10 @@ above does not change that provenance rule.
 | ENSv1 ReverseRegistrar | `16925606` | [^v1-revreg-deploy-l379] |
 | ENSv1 DefaultReverseRegistrar | `22764819` | [^v1-default-revreg-mainnet] |
 | ENSv1 DefaultReverseRegistrar (Sepolia) | `8579966` | [^v1-default-revreg-sepolia] |
-| ENSv2 RootRegistry (official Sepolia) | `11820291` | [^v2-deploy-root] |
-| ENSv2 ETHRegistry (official Sepolia) | `11820399` | [^v2-deploy-ethreg] |
-| ENSv2 ETHRegistrar (official Sepolia) | `11820440` | [^v2-deploy-ethrc] |
-| ENSv2 PermissionedResolver implementation (official Sepolia) | `11820406` | [^v2-deploy-pres-impl] |
+| ENSv2 RootRegistry (official Sepolia) | `12287094` | [^v2-deploy-root] |
+| ENSv2 ETHRegistry (official Sepolia) | `12287164` | [^v2-deploy-ethreg] |
+| ENSv2 ETHRegistrar (official Sepolia) | `12287218` | [^v2-deploy-ethrc] |
+| ENSv2 PermissionedResolver implementation (official Sepolia) | `12287168` | [^v2-deploy-pres-impl] |
 
 ---
 
@@ -2411,10 +2416,10 @@ above does not change that provenance rule.
 [^subgraph-ts-l238]: (upstream: .refs/ens_subgraph/src/ensRegistry.ts:L238 @ ens_subgraph@723f1b6)
 [^subgraph-ts-l246]: (upstream: .refs/ens_subgraph/src/ensRegistry.ts:L246 @ ens_subgraph@723f1b6)
 
-[^v2-deploy-root]: (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/RootRegistry.json:L2 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/RootRegistry.json:L2995 @ ens_v2_sepolia_20261001@07e55a05)
-[^v2-deploy-ethreg]: (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L2995 @ ens_v2_sepolia_20261001@07e55a05)
-[^v2-deploy-ethrc]: (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistrar.json:L2 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistrar.json:L1427 @ ens_v2_sepolia_20261001@07e55a05)
-[^v2-deploy-pres-impl]: (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/PermissionedResolverImpl.json:L2 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/PermissionedResolverImpl.json:L2250 @ ens_v2_sepolia_20261001@07e55a05)
+[^v2-deploy-root]: (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/RootRegistry.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27) (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/RootRegistry.json:L2995 @ ens_v2_sepolia_20261207@2d1a5f27)
+[^v2-deploy-ethreg]: (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27) (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L2995 @ ens_v2_sepolia_20261207@2d1a5f27)
+[^v2-deploy-ethrc]: (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistrar.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27) (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistrar.json:L1427 @ ens_v2_sepolia_20261207@2d1a5f27)
+[^v2-deploy-pres-impl]: (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/PermissionedResolverImpl.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27) (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/PermissionedResolverImpl.json:L2250 @ ens_v2_sepolia_20261207@2d1a5f27)
 [^v2-deploy-pres]: (upstream: .refs/ens_v2/contracts/deployments/sepolia-20260629-r1/PermissionedResolverImpl.json:L2 @ ens_v2@a971bd64)
 [^v2-pres-uups]: (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/resolver/PermissionedResolver.sol:L22 @ ens_v2_sepolia_20260629@ccaeb58) (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/resolver/PermissionedResolver.sol:L89 @ ens_v2_sepolia_20260629@ccaeb58)
 [^v2-pres-upgraded]: (upstream: .refs/ens_v2/contracts/deployments/sepolia-20260629-r1/PermissionedResolverImpl.json:L627 @ ens_v2@a971bd64) (upstream: .refs/ens_v2/contracts/deployments/sepolia-20260629-r1/PermissionedResolverImpl.json:L637 @ ens_v2@a971bd64)

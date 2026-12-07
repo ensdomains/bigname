@@ -1719,7 +1719,7 @@ routes fail closed with `409 stale` and `GET /v1/namespaces/ens` reports
 `verified_records` and `verified_primary_name` as `unsupported` with
 `unsupported_reason=execution_provider_not_configured` for chain `11155111`;
 with it, both report `full`. The Sepolia entrypoint is the checked-in active
-`manifests/sepolia/ethereum/ens/ens_execution/v2.toml`, which the normal
+`manifests/sepolia/ethereum/ens/ens_execution/v3.toml`, which the normal
 manifest sync installs. The request pool uses `BIGNAME_DATABASE_MAX_CONNECTIONS`; together
 with the reserved readiness connection and the cancel connection described
 below, one API process holds at most `BIGNAME_DATABASE_MAX_CONNECTIONS + 2`
@@ -7610,3 +7610,83 @@ when a request fails inside the API.
 - It adds no schema-migration, table, manifest or setting. The manifest-authority fingerprint
   and the compiled watch plan are unchanged, so stamp no Ingest redo.
 - The change ships as an image swap.
+
+## Sepolia ENSv2 redeploy of 2026-12-07
+
+The build that admits the 2026-12-07 Sepolia ENSv2 redeploy (TYR-560, see the
+[deployment inventory](sepolia-deployment.md)) moves Sepolia's ENSv2 names to the new contracts.
+What an API user sees once the redo below has run:
+
+- `.eth` names come from the new ETHRegistry `0x8883ad83…`. A name only the 2026-10-01
+  registries held serves like a name never seen, on detail, listing, search, address names and
+  lookup.
+- `nick.eth` serves from the redeploy's premigration reservation at block `12287373`, with
+  expiry `1804458182`.
+- `GET /v1/namespaces/ens` reports `resolution` `ens_v2` with `since_block` `12287094`, the new
+  RootRegistry's receipt block. Before this build it served `11820291`.
+- Effective powers can name `can_transfer`, the registry role at bit 28 that only the new
+  registries define ([permission powers vocabulary](api-v1.md#permission-powers-vocabulary)).
+
+What the build changes:
+
+- The six Sepolia ENSv2 families (root, registry, registrar, resolver, migration and
+  `ens_execution`) move to version 3 under `deployment_epoch = "ens_v2_sepolia_20261207"`, and
+  the version 2 files are deleted. The 2026-10-01 contracts are dropped, not kept as retired
+  history. A new version file is needed for the reason the
+  [2026-10-01 entry](#sepolia-ensv2-redeploy-of-2026-10-01) gives.
+- The locked migration controller is an EIP173 proxy. It is declared at the proxy address
+  `0x9d922711…` from the proxy's receipt block `12287230`, as on mainnet
+  ([controller upgrades](mainnet-deployment.md#controller-upgrades)).
+- The `PermissionedResolverImpl` implementation entry moves to `0x2d686e0a…` from its creation
+  block `12287168`.
+- `ens_execution` lists only the redeploy's UniversalResolverV2 `0x9dbc4332…`. The managed proxy
+  moved to it at block `12287625`. As before, that upgrade is monitoring only and is not the
+  [Universal Resolver cutover](glossary.md#universal-resolver-cutover).
+- The redeploy's `TemporaryDNSRegistrar` and `UniversalResolverV1` are not admitted. The
+  inventory gives the reason for each.
+- The reviewed-deployment tables in Storage gain a row for the new epoch: the ETHRegistry with
+  28-day registrar grace, the epoch whose registry and implementation declarations prove code,
+  the token ID rule, and the PublicResolverV2 address pair rule. The 2026-10-01 rows stay. They
+  match only that deployment's deprecated manifests, which nothing admitted reaches.
+- It rotates the [interpreter content hash](glossary.md#interpreter-content-hash) and the
+  [projection content hash](glossary.md#projection-content-hash) for every chain. The manifest
+  event blocks are hashed by path, and the registry role table, the grace rows and the pair rows
+  are hashed inputs. The new pair is the one the build's CI prints. It adds no
+  schema-migration, index, table or setting.
+
+Rollout. The release that carries this build re-derives every chain, and the Sepolia redo
+joins that re-derivation:
+
+1. On the tagged image's first start, manifest synchronization deprecates the six version-2
+   rows, retires the 2026-10-01 addresses at the published head, records a
+   [manifest-authority marker](glossary.md#manifest-authority-marker) on Sepolia's Interpret and
+   Project rows, and stamps a required Ingest redo. The new ETHRegistry's announcement rule is a
+   new watch key, so the redo starts at the earliest retained `RegistryCreated` log (block
+   `10893181` on Sepolia), clamped to the chain's first ingest cursor, and runs to the
+   published head. That is about 1.4 million blocks at the 2026-12-07 head, not only the
+   redeploy's blocks from `12287092`. Size the refetch from the stamped range before the
+   release.
+2. Synchronization refuses to retire an address before its start, so start the build only once
+   the recorded Sepolia head is at or past `11820455`, the latest start among the dropped
+   declarations (the 2026-10-01 `MigrationHelper`,
+   (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/MigrationHelper.json:L558 @ ens_v2_sepolia_20261001@07e55a05)).
+3. Complete that Ingest redo, then the full-history Interpret redo with
+   `--attest-watch-set-coverage`, then the Project redo it installs, before the matching API
+   serves.
+
+Checks after the redo:
+
+- `GET /v1/namespaces/ens` reports `since_block` `12287094` for chain `11155111`.
+- `GET /v1/registries/11155111/0x8883ad83d864b980e4e59616064435a3e4e13da0` names `eth` under the
+  new root, with `counts.labels` above zero.
+- `nick.eth` serves `expires_at` `1804458182`.
+- No normalized event from the dropped ETHRegistry `0xd4ebcbbd…` carries a logical name.
+- A `.eth` name registered through the new ETHRegistrar serves its owner and resolver. The new
+  registry emits a registration's `SubregistryUpdated` and `ResolverUpdated` before its
+  `TokenResource`, role grant and mint, where the 2026-10-01 registry minted first
+  ([deployment inventory](sepolia-deployment.md)).
+- An `eth_call` of `ROOT_REGISTRY()` on the entrypoint proxy
+  `0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe` returns `0x256e2630…`.
+
+A served-data comparison against a deployment that still serves the 2026-10-01 set differs on
+Sepolia `.eth` names by design.
