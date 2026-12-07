@@ -295,7 +295,7 @@ fn product_read_sql(filter: &EventHistoryReadFilter) -> String {
 fn only_registration_keyed_reads_keep_the_pointer_restatement() {
     use super::super::{
         EventHistoryResolverFilter, count_contract::block_event_counts_sql,
-        duplicates::push_fixed_product_history_duplicate_filter,
+        duplicates::push_fixed_product_history_duplicate_filter, resolver_source,
         selectors::product_registration_history_selector,
     };
     const MARKER: &str = "Changed:linked-restatement:";
@@ -312,6 +312,13 @@ fn only_registration_keyed_reads_keep_the_pointer_restatement() {
     };
     let registration_scope = EventHistoryReadFilter {
         selectors: vec![HistorySelector::resources(vec![resource])],
+        ..Default::default()
+    };
+    let resolver = EventHistoryReadFilter {
+        resolver: Some(EventHistoryResolverFilter {
+            chain_id: "ethereum-sepolia".to_owned(),
+            address: "0x742391c65d06e5d98e78164e34a573f8bc15572f".to_owned(),
+        }),
         ..Default::default()
     };
     for (read, filter) in [
@@ -345,21 +352,24 @@ fn only_registration_keyed_reads_keep_the_pointer_restatement() {
                 ..Default::default()
             },
         ),
-        (
-            "resolver",
-            EventHistoryReadFilter {
-                resolver: Some(EventHistoryResolverFilter {
-                    chain_id: "ethereum-sepolia".to_owned(),
-                    address: "0x742391c65d06e5d98e78164e34a573f8bc15572f".to_owned(),
-                }),
-                ..Default::default()
-            },
-        ),
+        ("resolver", resolver.clone()),
         ("unanchored", EventHistoryReadFilter::default()),
     ];
     for (read, filter) in &others {
         assert!(product_read_sql(filter).contains(MARKER), "{read}");
     }
+    // A resolver read takes its rows from its own arms, and each arm filters its `candidate` rows
+    // with the same rules.
+    let mut arm = QueryBuilder::<Postgres>::new("SELECT count(*)::bigint");
+    let source =
+        resolver_source::push_history_source_for_filter(&mut arm, &resolver, true, false, false);
+    push_history_filters(&mut arm, &resolver, true, source);
+    push_product_history_duplicate_filter(&mut arm, &resolver, true);
+    assert!(
+        arm.sql()
+            .contains(&format!("candidate.event_identity NOT LIKE '%{MARKER}%'")),
+        "resolver arm"
+    );
     let mut walk = QueryBuilder::<Postgres>::new("SELECT 1 FROM normalized_events ne WHERE TRUE");
     push_fixed_product_history_duplicate_filter(&mut walk);
     assert!(walk.sql().contains(MARKER), "address walk");

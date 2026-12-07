@@ -891,7 +891,7 @@ async fn a_registration_in_the_redeploy_log_order_serves_its_owner_resolver_and_
     pointer_reads::assert_each_scope_lists_each_pointer_change_once(
         &database,
         (REGISTERED, CONTROL),
-        RESOLVER,
+        (OWNER, RESOLVER),
     )
     .await?;
     database.cleanup().await

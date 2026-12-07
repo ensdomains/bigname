@@ -3229,6 +3229,106 @@ async fn registration_history_excludes_record_writes_attributed_to_another_lease
     database.cleanup().await
 }
 
+/// A later registration's resource-less rows that precede its own binding, under an older
+/// registration whose binding of the name is still open. An ENSv2 registration of a name whose
+/// ENSv1 lease binding is open, as a migration leaves it, opens its binding at `TokenResource`
+/// and closes the lease's there. The pending `RegistrationGranted` of its `LabelRegistered` sits
+/// before `TokenResource` in both registry orders, and a 2026-12-07 registration's pointer rows
+/// do too. A resource-less row belongs to a registration while one of its bindings is active at
+/// the row's time, so the lease's registration read lists both. This records that behaviour,
+/// which predates the 2026-12-07 order. It is not decided here.
+#[tokio::test]
+async fn an_open_older_binding_lists_rows_before_a_later_registrations_binding() -> Result<()> {
+    const NAME: &str = "open-lease.eth";
+    let database = TestDatabase::new_migrated().await?;
+    let lease = Uuid::from_u128(0x7560);
+    seed_v2_history_blocks(&database, 80..=80).await?;
+    let logical_name_id = seed_family_identity_inputs(
+        &database.pool,
+        "ens",
+        NAME,
+        "ethereum-mainnet",
+        80,
+        "0xhistory80",
+        lease,
+        Uuid::from_u128(0x8560),
+        Uuid::from_u128(0x9560),
+        "ens_v1",
+    )
+    .await?;
+    seed_v2_history_blocks(&database, 120..=121).await?;
+    // The later registration's binding opens at its `TokenResource`, log 3 of block 121.
+    sqlx::query(
+        "UPDATE surface_bindings SET active_to = to_timestamp(1700000121) + interval '3 microseconds'
+         WHERE resource_id = $1",
+    )
+    .bind(lease)
+    .execute(&database.pool)
+    .await?;
+    let namehash = bigname_lookup::ens_namehash_hex(NAME)?;
+    let mut lease_grant = v2_history_event(
+        "open-lease-grant",
+        Some(&logical_name_id),
+        Some(lease),
+        "RegistrationGranted",
+        120,
+    );
+    lease_grant.after_state["namehash"] = json!(&namehash);
+    let mut pending = v2_history_event(
+        "open-lease-later-pending-grant",
+        Some(&logical_name_id),
+        None,
+        "RegistrationGranted",
+        121,
+    );
+    pending.source_family = "ens_v2_registry_l1".to_owned();
+    pending.after_state["resource_pending"] = json!(true);
+    let mut pointer = v2_history_event(
+        "open-lease-later-subregistry",
+        Some(&logical_name_id),
+        None,
+        "SubregistryChanged",
+        121,
+    );
+    pointer.source_family = "ens_v2_registry_l1".to_owned();
+    pointer.log_index = Some(1);
+    pointer.after_state = json!({
+        "source_event": "SubregistryUpdated",
+        "subregistry": "0x00000000000000000000000000000000000000c1",
+    });
+    bigname_storage::insert_normalized_event_fixtures(
+        &database.pool,
+        &[lease_grant, pending, pointer],
+    )
+    .await?;
+    publish_registration_history_fixture(&database).await?;
+
+    let route = format!("/v1/events?registration_id={lease}&include=raw&page_size=20");
+    let page = v2_history_payload_for_database(&database, &route).await?;
+    let mut later: Vec<(String, i64)> = page["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["block_number"] == 121)
+        .map(|row| {
+            (
+                row["kind"].as_str().unwrap_or_default().to_owned(),
+                row["log_index"].as_i64().unwrap_or(-1),
+            )
+        })
+        .collect();
+    later.sort();
+    assert_eq!(
+        later,
+        [
+            ("RegistrationGranted".to_owned(), 0),
+            ("SubregistryChanged".to_owned(), 1)
+        ],
+        "{route}: {page:#}"
+    );
+    database.cleanup().await
+}
+
 mod registry_handoff_history {
     include!("v2_history_registry_handoff.rs");
 }

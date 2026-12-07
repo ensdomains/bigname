@@ -115,15 +115,16 @@ fn expect(
     }
 }
 
-/// Registration-keyed reads (`?registration_id=` and the name's `scope=registration`) list the
-/// row with the resource: `fresh.eth`'s restatement at log 3, `control.eth`'s rows at their
-/// pointer logs. Name, contract and resolver reads list the pointer log's row. The name reads
-/// cover the three selectors: `scope=name` reads the name, and `scope=both` and `?name=` read
-/// the name or its resources, where both `fresh.eth` rows match and the restatement is dropped.
+/// Registration-keyed reads (`?registration_id=`, and a name's or the owner's
+/// `scope=registration`) list the row with the resource: `fresh.eth`'s restatement at log 3,
+/// `control.eth`'s rows at their pointer logs. Name, contract, resolver and the owner's other
+/// reads list the pointer log's row. The name reads cover the three selectors: `scope=name`
+/// reads the name, and `scope=both` and `?name=` read the name or its resources, where both
+/// `fresh.eth` rows match and the restatement is dropped.
 pub(super) async fn assert_each_scope_lists_each_pointer_change_once(
     database: &TestDatabase,
     (fresh, control): (i64, i64),
-    resolver: &str,
+    (owner, resolver): (&str, &str),
 ) -> Result<()> {
     let at_pointer_logs = |subregistry: i64, set: i64| {
         [
@@ -181,6 +182,17 @@ pub(super) async fn assert_each_scope_lists_each_pointer_change_once(
     let page = read(database, &uri).await?;
     expect(&page, &uri, fresh, &[("ResolverChanged", 2)], None);
     expect(&page, &uri, control, &[("ResolverChanged", 5)], None);
+
+    // The owner's address history reads by resource in `scope=registration`, where the pointer
+    // log's resource-less row is no member, and by name and resource in `scope=both`.
+    let uri = format!("/v1/addresses/{owner}/history?scope=registration&include=raw&page_size=200");
+    let page = read(database, &uri).await?;
+    expect(&page, &uri, fresh, &at_pointer_logs(3, 3), None);
+    expect(&page, &uri, control, &at_pointer_logs(4, 5), None);
+    let uri = format!("/v1/addresses/{owner}/history?scope=both&include=raw&page_size=200");
+    let page = read(database, &uri).await?;
+    expect(&page, &uri, fresh, &at_pointer_logs(1, 2), None);
+    expect(&page, &uri, control, &at_pointer_logs(4, 5), None);
 
     // Diagnostics audit the rows as stored: both copies of each `fresh.eth` change.
     let uri = "/v1/diagnostics/events?name=fresh.eth&page_size=200";
