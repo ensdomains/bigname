@@ -11,7 +11,7 @@ use crate::families::{id_index_plan_tests::with_database, name::FamilyPublicatio
 
 const SEPOLIA: &str = "ethereum-sepolia";
 const MAINNET: &str = "ethereum-mainnet";
-const SEPOLIA_EPOCH: &str = "ens_v2_sepolia_20261001";
+const SEPOLIA_EPOCH: &str = "ens_v2_sepolia_20261207";
 const MAINNET_EPOCH: &str = "ens_v2_mainnet_20261002";
 // (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/VerifiableFactory.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
 const MAINNET_FACTORY: &str = "0x77510ba162dfea3d8989e3f0928a691b345730d2";
@@ -30,11 +30,11 @@ const MAINNET_ETH: &str = "0xf60aba43e1f7f3dab1186ff03b561401c9df85e2";
 const MAINNET_ROOT: &str = "0x2553c09be6447beffdb86fa622ad41fb8f77a91e";
 // (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ENSV1Resolver.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
 const MAINNET_MIRROR: &str = "0x394d8eb4a4fdf599384deab25f31d111d755c398";
-const SEPOLIA_FACTORY: &str = "0xda70306c98e97ece36f997a21368e53298572991";
-const SEPOLIA_WRAPPER: &str = "0xbe768b63e5fbbfbb0ae97e9064e0002df8001880";
-const SEPOLIA_ETH: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
-const SEPOLIA_ROOT: &str = "0xb458d6a3a77919449d03e7a6903c26827c1ec43f";
-const SEPOLIA_MIRROR: &str = "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0";
+const SEPOLIA_FACTORY: &str = "0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e";
+const SEPOLIA_WRAPPER: &str = "0x5e3f47539c2f3792a8ebf71e420f957ddf07f5dc";
+const SEPOLIA_ETH: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
+const SEPOLIA_ROOT: &str = "0x256e2630f8d137066320be9c5cd8fa9766e428f0";
+const SEPOLIA_MIRROR: &str = "0x551480f1492c616526badad2c84ae3e13524c9f6";
 /// An archived mainnet WrapperRegistry implementation that no manifest declares.
 const ARCHIVED_WRAPPER: &str = "0x93b83f7861306dffa2176fd534f9729aa38e89e1";
 const OTHER_REGISTRY: &str = "0x00000000000000000000000000000000000000e1";

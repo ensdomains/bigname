@@ -9,8 +9,8 @@ use super::*;
 
 const REGISTRY_MANIFEST: i64 = 7401;
 const ROOT_MANIFEST: i64 = 7402;
-const ETH_REGISTRY: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
-const ROOT_REGISTRY: &str = "0xb458d6a3a77919449d03e7a6903c26827c1ec43f";
+const ETH_REGISTRY: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
+const ROOT_REGISTRY: &str = "0x256e2630f8d137066320be9c5cd8fa9766e428f0";
 const USER_REGISTRY: &str = "0x00000000000000000000000000000000000000e7";
 /// A resolver a registry points at, admitted under the registry's manifest by a resolver edge.
 const POINTED_RESOLVER: &str = "0x00000000000000000000000000000000000000f1";

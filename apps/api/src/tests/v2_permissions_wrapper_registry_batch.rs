@@ -1,6 +1,6 @@
 use super::*;
 
-const ROOT: &str = "0xb458d6a3a77919449d03e7a6903c26827c1ec43f";
+const ROOT: &str = "0x256e2630f8d137066320be9c5cd8fa9766e428f0";
 
 // Ordinary ETH root grants and real parent metadata cause ETH to be visited as a selected
 // registry and as Wrapper's parent in one address batch. Only the latter lookup has an

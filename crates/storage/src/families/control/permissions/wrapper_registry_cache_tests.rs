@@ -4,7 +4,7 @@ use bigname_test_support::{TestDatabase, TestDatabaseConfig};
 use sqlx::types::time::OffsetDateTime;
 
 const CHAIN: &str = "ethereum-sepolia";
-const ETH: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
+const ETH: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
 
 #[tokio::test]
 async fn registry_support_cache_keeps_both_instance_inputs_in_either_order() -> Result<()> {
@@ -59,7 +59,7 @@ async fn registry_support_cache_keeps_both_instance_inputs_in_either_order() -> 
         .await?;
         let publication = FamilyPublication {
             chain_id: CHAIN.into(),
-            block_number: 11_820_505,
+            block_number: 12_287_505,
             block_hash: "fixture".into(),
             block_timestamp: OffsetDateTime::from_unix_timestamp(1_800_000_005)?,
             block_timestamp_json: json!("2027-01-15T08:00:05Z"),

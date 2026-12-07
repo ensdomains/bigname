@@ -11,12 +11,18 @@ use crate::families::control::rows::LifecycleEvent;
 // ETHRegistry, governed by that deployment's reviewed ETHRegistrar / ETHRenewerV1 with 28-day
 // grace. A custom registry at the same name depth has no inferred grace. A redeploy adds a row.
 // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
 // (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ETHRegistry.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
-const DEPLOYMENTS: [(&str, &str, &str); 2] = [
+const DEPLOYMENTS: [(&str, &str, &str); 3] = [
     (
         "ethereum-sepolia",
         "ens_v2_sepolia_20261001",
         "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4",
+    ),
+    (
+        "ethereum-sepolia",
+        "ens_v2_sepolia_20261207",
+        "0x8883ad83d864b980e4e59616064435a3e4e13da0",
     ),
     (
         "ethereum-mainnet",
@@ -26,11 +32,13 @@ const DEPLOYMENTS: [(&str, &str, &str); 2] = [
 ];
 
 // The grace is an immutable of the registrar contract, so a deprecated manifest's closed address
-// range still carries it for allocations made inside that range. The mainnet ETHRegistrar's
-// constructor arguments name this ETHRegistry (word 2) and a 2,419,200-second grace (word 5).
+// range still carries it for allocations made inside that range. The mainnet and the 2026-12-07
+// Sepolia ETHRegistrar each name their row's ETHRegistry in constructor argument word 2 and a
+// 2,419,200-second grace in word 5.
 // (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registrar/ETHRegistrar.sol:L43 @ ens_v2_sepolia_20261001@07e55a05)
 // (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registrar/ETHRegistrar.sol:L97 @ ens_v2_sepolia_20261001@07e55a05)
 // (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ETHRegistrar.json:L1419 @ ens_v2_mainnet_20261002@b1f97b91)
+// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistrar.json:L1419 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 #[derive(Clone, Debug)]
 pub struct GraceRegistry {
@@ -128,7 +136,8 @@ mod tests {
     use super::*;
 
     // Bigname deprecating the declaring manifest and closing the address range does not change
-    // the registrar's grace, so an allocation inside the closed range keeps it.
+    // the registrar's grace, so an allocation inside the closed range keeps it. The row is the
+    // 2026-12-07 Sepolia redeploy's, the current Sepolia deployment.
     #[tokio::test]
     async fn a_retired_registry_range_keeps_its_registrar_grace() -> Result<()> {
         let database = TestDatabase::create(TestDatabaseConfig::new("grace_policy")).await?;
@@ -138,7 +147,7 @@ mod tests {
     }
 
     async fn check(pool: &sqlx::PgPool) -> Result<()> {
-        let (_, _, registry) = DEPLOYMENTS[0];
+        let (_, label, registry) = DEPLOYMENTS[1];
         let mut conn = pool.acquire().await?;
         let payload = serde_json::json!({"contracts": [{"role": "registry", "address": registry,
             "proxy_kind": "none", "start_block": 10}]});
@@ -160,11 +169,12 @@ mod tests {
         ] {
             sqlx::query(
                 "INSERT INTO bigname_phase.manifest_versions VALUES
-                 ($1,'ethereum-sepolia','ens','ens_v2_registry_l1','ens_v2_sepolia_20261001',$2,$3)",
+                 ($1,'ethereum-sepolia','ens','ens_v2_registry_l1',$4,$2,$3)",
             )
             .bind(manifest)
             .bind(status)
             .bind(&payload)
+            .bind(label)
             .execute(&mut *conn)
             .await?;
             sqlx::query(

@@ -714,11 +714,12 @@ async fn seed_renewal_at(
 }
 
 async fn seed_recorded_state(pool: &PgPool, fixture: &Value) -> TestResult {
-    let repository = load_repository(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests/sepolia"),
-    )?;
+    // The recorded state is the 2026-10-01 deployment's, which the checked-in profile dropped.
+    let profile = bigname_test_support::sepolia_profiles::previous_profile()?;
+    let repository = load_repository(&profile)?;
+    std::fs::remove_dir_all(&profile)?;
     // Retained state contains database-local manifest IDs. Seed only those recorded IDs,
-    // then let the normal sync install the checked-in declarations and compiled watch plan.
+    // then let the normal sync install that profile's declarations and compiled watch plan.
     for (family, id) in [
         ("ens_v1_registrar_l1", 2_i64),
         ("ens_v1_registry_l1", 3),

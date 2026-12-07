@@ -48,7 +48,7 @@ const NAME_WRAPPER: &str = "0x0635513f179d50a207757e05759cbd106d7dfce8";
 const FIRST: &str = "0xe99638b40e4fff0129d56f03b55b6bbc4bbe49b5";
 const NEXT: &str = "0x8948458626811dd0c23eb25cc74291247077cc51";
 /// The ENSv1 mirror resolver the Sepolia profile declares, premigration's ENSv2 resolver.
-const MIRROR: &str = "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0";
+const MIRROR: &str = "0x551480f1492c616526badad2c84ae3e13524c9f6";
 const ZERO: &str = "0x0000000000000000000000000000000000000000";
 /// The coin-60 address only `NEXT` holds for the node.
 const NEXT_HOLDER: &str = "0x00000000000000000000000000000000000000b2";
@@ -56,8 +56,8 @@ const KEYS: &str = "addr:60,addr:61,text:name,text:avatar";
 /// A PermissionedResolver proxy, which keeps records by record id and links them to nodes, the
 /// Sepolia profile's implementation behind it and the factory that deploys it.
 const LINKED: &str = "0x0000000000000000000000000000000000025910";
-const LINKED_IMPLEMENTATION: &str = "0x115eb53f0c60696633855f90b138178fb40b2b2c";
-const LINKED_FACTORY: &str = "0xda70306c98e97ece36f997a21368e53298572991";
+const LINKED_IMPLEMENTATION: &str = "0x2d686e0a740e7bae291e2ebb342f0222a1ccfe9c";
+const LINKED_FACTORY: &str = "0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e";
 /// The coin-60 address only the record linked to the node at `LINKED` holds.
 const LINKED_HOLDER: &str = "0x00000000000000000000000000000000000000b3";
 const DAY: u64 = 86_400;

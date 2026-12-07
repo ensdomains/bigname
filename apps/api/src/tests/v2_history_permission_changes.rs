@@ -90,7 +90,7 @@ async fn v2_events_describe_admitted_registrar_controller_changes() -> Result<()
         event ControllerRemoved(address indexed controller);
     }
     const CHAIN: &str = "ethereum-sepolia";
-    const BLOCK: i64 = 11_820_500;
+    const BLOCK: i64 = 12_287_500;
     const HASH: &str = "0xcontroller-history";
     let repository = bigname_manifests::load_repository(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests/sepolia"),
@@ -306,7 +306,7 @@ async fn v2_registry_root_role_changes_are_permission_history() -> Result<()> {
         event EACRolesChanged(uint256 indexed resource, address indexed account, uint256 oldRoleBitmap, uint256 newRoleBitmap);
     }
     const CHAIN: &str = "ethereum-sepolia";
-    const BLOCK: i64 = 11_820_600;
+    const BLOCK: i64 = 12_287_600;
     const HASH: &str = "0xroot-role-history";
     const HOLDER: &str = "0x00000000000000000000000000000000000000c1";
     const OTHER: &str = "0x00000000000000000000000000000000000000c2";

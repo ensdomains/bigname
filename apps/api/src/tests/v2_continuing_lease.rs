@@ -11,7 +11,7 @@ use alloy_sol_types::{SolEvent, sol};
 pub(super) const ENS_REGISTRY: &str = "0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e";
 const BASE_REGISTRAR: &str = "0x57f1887a8bf19b14fc0df6fd9b2acc9af147ea85";
 const PROXY: &str = "0xeeeeeeee14d718c2b47d9923deab1335e144eeee";
-const IMPLEMENTATION: &str = "0x24e1d8e068620b647ca097f961a61055f4f42d72";
+const IMPLEMENTATION: &str = "0x9dbc433205fb8611bd8a31d1b7d851e29a3e02ee";
 pub(super) const OWNER: &str = "0x0000000000000000000000000000000000000051";
 pub(super) const SECOND_OWNER: &str = "0x0000000000000000000000000000000000000052";
 pub(super) const NAME: &str = "continuinglease.eth";

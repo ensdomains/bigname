@@ -261,6 +261,9 @@ pub(super) fn push_address_pair_filter(query: &mut QueryBuilder<'_, Postgres>, r
 // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/PublicResolverV2.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
 // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/PublicResolverV2.json:L1271-L1272 @ ens_v2_sepolia_20261001@07e55a05)
 // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L852-L854 @ ens_v2_sepolia_20261001@07e55a05)
+// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/PublicResolverV2.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/PublicResolverV2.json:L1287-L1288 @ ens_v2_sepolia_20261207@2d1a5f27)
+// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-2cc3ba2814de29223832020909d06d338737b82d.json:L874-L876 @ ens_v2_sepolia_20261207@2d1a5f27)
 // (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/PublicResolverV2.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
 // (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/PublicResolverV2.json:L1287-L1288 @ ens_v2_mainnet_20261002@b1f97b91)
 // (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/build-info/solc-0_8_25-8550fee9a7d7605147b869f3868c3d2bc5861ae7.json:L389-L391 @ ens_v2_mainnet_20261002@b1f97b91)
@@ -271,6 +274,7 @@ const PROVEN_GENERATIONS: &str = "(VALUES
  ('ethereum-sepolia','ens_v1_resolver_l1','public_resolver_8948458','0x8948458626811dd0c23eb25cc74291247077cc51',NULL,false),
  ('ethereum-sepolia','ens_v1_resolver_l1','public_resolver_8fade66','0x8fade66b79cc9f707ab26799354482eb93a5b7dd',NULL,false),
  ('ethereum-sepolia','ens_v2_resolver_l1','public_resolver_v2','0xdc4a563d00f5c3012b699794eb9e13a561be386f','ens_v2_sepolia_20261001',true),
+ ('ethereum-sepolia','ens_v2_resolver_l1','public_resolver_v2','0x744da9061f3bfb2e4fbfbc76d312b590126b471c','ens_v2_sepolia_20261207',true),
  ('ethereum-mainnet','ens_v2_resolver_l1','public_resolver_v2','0x66f9f566ff2f26309c1bd9134388478a801da3e1','ens_v2_mainnet_20261002',true),
  ('base-mainnet','basenames_base_resolver','resolver','0xc6d566a56a1aff6508b41f6c90ff131615583bcd',NULL,false)
 )";

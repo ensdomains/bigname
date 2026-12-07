@@ -108,7 +108,7 @@ async fn canonical_departure_and_return_disqualify_both_wrapper_and_user_parent(
         // These start from known upgrade authority, whose first departure emits Upgraded.
         // The unknown implementation can subsequently announce a familiar implementation;
         // that final event cannot prove an uninterrupted storage history.
-        // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L1171 @ ens_v2_sepolia_20261001@07e55a05)
+        // (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-0315539a052053b22572a9cc882511943c224bc6.json:L122 @ ens_v2_sepolia_20261207@2d1a5f27)
         logs.upgrade(5, registry, known)
             .upgrade(7, registry, UNKNOWN)
             .upgrade(7, registry, known);

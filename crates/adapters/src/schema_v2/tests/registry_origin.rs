@@ -322,7 +322,7 @@ fn origins_outside_the_declared_set_are_not_kept() -> anyhow::Result<()> {
 #[test]
 fn the_chains_manifest_decides_under_any_label() -> anyhow::Result<()> {
     for (chain, label) in [
-        (MAINNET, "ens_v2_sepolia_20261001"),
+        (MAINNET, "ens_v2_sepolia_20261207"),
         ("ethereum-sepolia", MAINNET_LABEL),
         ("ethereum-sepolia", "unreviewed"),
     ] {

@@ -333,8 +333,8 @@ async fn read_only_namespace_reports_resolution_on_one_connection() -> Result<()
     let database = TestDatabase::new(true).await?;
     sync_checked_in_manifests(&database, "sepolia").await?;
     for (block, upgrade) in [
-        (11821679, (RESOLUTION_TOP, RESOLUTION_MANAGED)),
-        (11821680, (RESOLUTION_MANAGED, RESOLUTION_ADMITTED)),
+        (12287624, (RESOLUTION_TOP, RESOLUTION_MANAGED)),
+        (12287625, (RESOLUTION_MANAGED, RESOLUTION_ADMITTED)),
     ] {
         publish_resolution_block(&database.pool, "ethereum-sepolia", block, Some(upgrade)).await?;
     }
@@ -354,7 +354,7 @@ async fn read_only_namespace_reports_resolution_on_one_connection() -> Result<()
     assert_eq!(
         payload["data"]["networks"],
         sepolia_network(Some(
-            json!({ "protocol": "ens_v2", "since_block": 11820291 })
+            json!({ "protocol": "ens_v2", "since_block": 12287094 })
         ))
     );
     cleanup_role(&database, pool, role).await?;

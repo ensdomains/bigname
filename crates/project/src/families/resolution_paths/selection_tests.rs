@@ -1608,7 +1608,7 @@ async fn a_registry_changed_after_its_mount_selects_the_names_under_it() -> Resu
 // registry itself.
 #[tokio::test]
 async fn a_global_change_selects_every_eth_name() -> Result<()> {
-    const FALLBACK: &str = "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0";
+    const FALLBACK: &str = "0x551480f1492c616526badad2c84ae3e13524c9f6";
     let mut world = World::new().await?;
     world
         .surfaces(&["eth", "foo.eth", "a.foo.eth", "bar.eth", "foo.xyz", "xyz"])
@@ -1621,7 +1621,7 @@ async fn a_global_change_selects_every_eth_name() -> Result<()> {
     let every = ["eth", "foo.eth", "a.foo.eth", "bar.eth"];
 
     world
-        .declare_mirror("ens_v2_sepolia_20261001", FALLBACK)
+        .declare_mirror("ens_v2_sepolia_20261207", FALLBACK)
         .await?;
     world.reclassify(FALLBACK).await?;
     let classified = Call {
@@ -1640,7 +1640,7 @@ async fn a_global_change_selects_every_eth_name() -> Result<()> {
 #[tokio::test]
 async fn a_declared_mirror_change_selects_every_eth_name() -> Result<()> {
     const MAINNET_MIRROR: &str = "0x394d8eb4a4fdf599384deab25f31d111d755c398";
-    const SEPOLIA_MIRROR: &str = "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0";
+    const SEPOLIA_MIRROR: &str = "0x551480f1492c616526badad2c84ae3e13524c9f6";
     let call = Call {
         block: 5,
         after: 4,

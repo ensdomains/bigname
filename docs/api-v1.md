@@ -563,7 +563,13 @@ them.
   role cannot be re-granted once every holder has revoked it. `transfer` has no
   lower role: a transfer needs `ROLE_CAN_TRANSFER_ADMIN` held by the token owner
   on the registration itself, and the same role held on the registry root does
-  not count. `locked_roles` is therefore the set of those roles whose admin
+  not count. The 2026-12-07 Sepolia registries also define `can_transfer`
+  (bit 28), but no transfer checks it, so it is not that lower role. Granting
+  or revoking it only regenerates the token.
+  (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/libraries/RegistryRolesLib.sol:L43-L48 @ ens_v2_sepolia_20261207@2d1a5f27)
+  (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/libraries/RegistryRolesLib.sol:L80-L82 @ ens_v2_sepolia_20261207@2d1a5f27)
+  (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L541-L544 @ ens_v2_sepolia_20261207@2d1a5f27)
+  `locked_roles` is therefore the set of those roles whose admin
   counterpart no current permission row on the registration or its root
   carries, except that `transfer` is listed whenever no current row on the
   registration itself carries `can_transfer_admin`; whether the role itself is
@@ -670,6 +676,7 @@ them.
 | `unregister` | ENSv2 registry | `ROLE_UNREGISTER` (bit 12). |
 | `renew` | ENSv2 registry | `ROLE_RENEW` (bit 16). |
 | `set_subregistry` | ENSv2 registry | `ROLE_SET_SUBREGISTRY` (bit 20). |
+| `can_transfer` | ENSv2 registry | `ROLE_CAN_TRANSFER` (bit 28), defined by the 2026-12-07 Sepolia registries. No transfer check reads it. Granting or revoking it regenerates the token. A transfer still needs `can_transfer_admin`. |
 | `was_reserved` | ENSv2 registry | `ROLE_WAS_RESERVED` (bit 32): a token-only, non-revocable history marker that the name was registered through `ROLE_REGISTER_RESERVED`. It authorizes nothing; it is retained so a marker-only `EACRolesChanged` stays visible. |
 | `set_uri` | ENSv2 registry | `ROLE_SET_URI` (bit 36). |
 | `can_name` | ENSv2 registry; ENSv2 resolvers | `ROLE_CAN_NAME` (bit 120). |
@@ -2292,7 +2299,7 @@ Verified name detail applies the same withholding. A live reservation still
 resolves, through `ENSV1Resolver`, which reads the ENSv1 registry.
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/universalResolver/UniversalResolverV2.sol:L55-L63 @ ens_v2_sepolia_20261001@07e55a05)
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/universalResolver/libraries/LibResolution.sol:L58-L85 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deploy/01_ETHRegistry.ts:L39-L51 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deploy/01_ETHRegistry.ts:L50-L62 @ ens_v2_sepolia_20261207@2d1a5f27)
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/resolver/ENSV1Resolver.sol:L40-L43 @ ens_v2_sepolia_20261001@07e55a05)
 
 On a chain whose profile admits no ENSv2 root registry, this rule does not

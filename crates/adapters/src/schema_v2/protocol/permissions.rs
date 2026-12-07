@@ -292,8 +292,11 @@ fn role_bits(vocabulary: V2Vocabulary) -> &'static [(usize, &'static str)] {
     }
 }
 
-// Review this vocabulary against the pinned ENSv2 registry role constants.
+// Review this vocabulary against the pinned ENSv2 registry role constants. The 2026-12-07
+// Sepolia redeploy defines `ROLE_CAN_TRANSFER` at bit 28. Earlier deployments define only its
+// admin bit, so bit 28 never appears on them.
 // (upstream: .refs/ens_v2/contracts/src/registry/libraries/RegistryRolesLib.sol:L7 @ ens_v2@a971bd64)
+// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/libraries/RegistryRolesLib.sol:L43-L48 @ ens_v2_sepolia_20261207@2d1a5f27)
 const REGISTRY_ROLE_BITS: &[(usize, &str)] = &[
     (0, "registrar"),
     (4, "register_reserved"),
@@ -302,6 +305,7 @@ const REGISTRY_ROLE_BITS: &[(usize, &str)] = &[
     (16, "renew"),
     (20, "set_subregistry"),
     (24, "set_resolver"),
+    (28, "can_transfer"),
     (32, "was_reserved"),
     (36, "set_uri"),
     (120, "can_name"),
@@ -372,8 +376,9 @@ mod tests {
 
     #[test]
     fn role_tables_cover_each_pinned_upstream_constant() {
-        let registry =
-            pinned_source(".refs/ens_v2/contracts/src/registry/libraries/RegistryRolesLib.sol");
+        let registry = pinned_source(
+            ".refs/ens_v2_sepolia_20261207/contracts/src/registry/libraries/RegistryRolesLib.sol",
+        );
         let resolver = pinned_source(
             ".refs/ens_v2_sepolia_20260629/contracts/src/resolver/libraries/PermissionedResolverLib.sol",
         );
@@ -389,6 +394,14 @@ mod tests {
         assert_eq!(
             powers(U256::from(1_u8) << 32, V2Vocabulary::Registry),
             ["was_reserved"]
+        );
+        assert_eq!(
+            powers(U256::from(1_u8) << 28, V2Vocabulary::Registry),
+            ["can_transfer"]
+        );
+        assert_eq!(
+            powers(U256::from(1_u8) << 156, V2Vocabulary::Registry),
+            ["can_transfer_admin"]
         );
     }
 

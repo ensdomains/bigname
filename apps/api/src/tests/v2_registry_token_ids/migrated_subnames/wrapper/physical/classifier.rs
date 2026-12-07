@@ -4,7 +4,7 @@
 //! not an EVM.
 use super::*;
 const PROXY: &str = "0x0000000000000000000000000000000000025920";
-const IMPLEMENTATION: &str = "0x115eb53f0c60696633855f90b138178fb40b2b2c";
+const IMPLEMENTATION: &str = "0x2d686e0a740e7bae291e2ebb342f0222a1ccfe9c";
 const UNKNOWN: &str = "0x0000000000000000000000000000000000025921";
 const CLEARED: &str = "cleared.native105.eth";
 sol! { event ResolverCreated(); }
@@ -21,7 +21,7 @@ fn deployment() -> Result<Vec<(Address, alloy_primitives::LogData)>> {
     // (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/resolver/PermissionedResolver.sol:L344-L349 @ ens_v2_sepolia_20261001@07e55a05)
     // (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/resolver/libraries/PermissionedResolverLib.sol:L57-L60 @ ens_v2_sepolia_20261001@07e55a05)
     // The compiler input embeds project/lib/verifiable-factory/src/UUPSProxyLogic.sol:84-95.
-    // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L1560-L1562 @ ens_v2_sepolia_20261001@07e55a05)
+    // (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-9efa2d6f9d31a9371ea4edfabfe974d14ae7425f.json:L195-L197 @ ens_v2_sepolia_20261207@2d1a5f27)
     Ok(vec![
         (proxy, Upgraded { implementation }.encode_log_data()),
         (proxy, ResolverCreated {}.encode_log_data()),

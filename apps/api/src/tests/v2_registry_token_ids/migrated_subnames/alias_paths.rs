@@ -16,7 +16,7 @@ sol! {
     event ParentUpdated(address indexed parent, string label, address indexed sender);
 }
 
-const E: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
+const E: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
 const R: &str = "0x0000000000000000000000000000000000002801";
 const S: &str = "0x0000000000000000000000000000000000002802";
 const EMPTY: &str = "0x0000000000000000000000000000000000002803";

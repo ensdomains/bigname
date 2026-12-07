@@ -6,8 +6,8 @@ sol! {
     event ProxyDeployed(address indexed sender, address indexed proxyAddress, uint256 salt, address implementation);
     event ExpiryUpdated(uint256 indexed tokenId, uint64 indexed newExpiry, address indexed sender);
 }
-const ETH: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
-const USER: &str = "0x9bd8a88719068d09ecee662f36c0e3856708366a";
+const ETH: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
+const USER: &str = "0xfbf40d9eb1938c88609144c0307343a0ff42d1f1";
 const W: &str = "0x0000000000000000000000000000000000001053";
 const X: &str = "0x0000000000000000000000000000000000001054";
 const DEEP: &str = "deep.branch.child.envoy1084.eth";
@@ -38,7 +38,7 @@ pub(super) fn deploy(
             .encode_log_data(),
         ),
         (
-            "0xda70306c98e97ece36f997a21368e53298572991".parse()?,
+            "0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e".parse()?,
             ProxyDeployed {
                 sender: owner,
                 proxyAddress: registry,
@@ -255,7 +255,7 @@ async fn the_physical_walk_starts_at_the_captured_root_when_the_catalog_moves() 
     let moved = sqlx::query(
         "UPDATE manifest_versions
          SET manifest_payload = regexp_replace(manifest_payload::text,
-             '0xb458d6a3a77919449d03e7a6903c26827c1ec43f',
+             '0x256e2630f8d137066320be9c5cd8fa9766e428f0',
              '0x00000000000000000000000000000000000000b5', 'gi')::jsonb
          WHERE chain_id = $1 AND namespace = 'ens' AND source_family = 'ens_v2_root_l1'
            AND rollout_status = 'active'",

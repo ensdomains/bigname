@@ -18,11 +18,11 @@ struct Deployment {
     registry: &'static str,
 }
 
-// (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
 const SEPOLIA: Deployment = Deployment {
     chain: CHAIN,
-    label: "ens_v2_sepolia_20261001",
-    registry: "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4",
+    label: "ens_v2_sepolia_20261207",
+    registry: "0x8883ad83d864b980e4e59616064435a3e4e13da0",
 };
 
 // (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ETHRegistry.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)

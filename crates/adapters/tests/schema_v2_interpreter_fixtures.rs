@@ -641,12 +641,14 @@ fn sepolia_eth_registry_self_subregistry_opens_no_edge_because_its_subnames_loop
     // Sepolia block 11840453, transaction 0xea03502e…, logs 118-123, and block 11840461,
     // transaction 0xae61dbac…, logs 86-91: two ETHRegistrar registrations on the
     // manifest-declared ETHRegistry each set the new label's subregistry to the ETHRegistry
-    // itself (logs 122 and 90), then set its resolver (logs 123 and 91).
+    // itself (logs 122 and 90), then set its resolver (logs 123 and 91). The logs are the
+    // 2026-10-01 deployment's, with each of its addresses mapped to the 2026-12-07 redeploy's,
+    // so the registry stays the one the checked-in manifest declares.
     #[derive(Deserialize)]
     struct Fixture {
         case: Case,
     }
-    const REGISTRY: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
+    const REGISTRY: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
     let fixture: Fixture = serde_json::from_str(V2_REGISTRY_SELF_SUBREGISTRY)?;
     let expected = ExpectedCase {
         id: fixture.case.id.clone(),
