@@ -999,7 +999,9 @@ a distinct control resource, the sole registry-resource row remains
 product-visible. An ENSv2 registry that emits a registration's `SubregistryUpdated` and
 `ResolverUpdated` before its `TokenResource`, as the 2026-12-07 Sepolia registries do, leaves
 those pointer rows without a resource. Interpret restates each pointer, with the resource, at
-the `TokenResource` log. Project keys the resolver by that row. It keys the subregistry by
+the `TokenResource` log. The restated row takes the pointer row's name: the token's name, its
+shadow name, or none for a token in a registry nothing mounts yet. Project keys the resolver
+by that row. It keys the subregistry by
 name, so the early row already writes it, and the restated row writes the same value. Name,
 contract, resolver and address history leave the restated row out, so each lists the change
 once, at the pointer log. Registration-keyed history, `GET /v1/events?registration_id=` and a

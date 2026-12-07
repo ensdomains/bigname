@@ -14,12 +14,13 @@ manifest names them, and Sepolia's ENSv2 history starts with the new set.
 The pinned commit is the head of a contracts-v2 pull request that was not merged when the
 manifests were written. The pin names the commit, so a later squash merge does not change it.
 
-The redeploy changes registry behavior that the unchanged event ABI does not show. A
-registration now emits `SubregistryUpdated` and `ResolverUpdated` before `TokenResource`, the
-owner's role grant and the mint, where the 2026-10-01 registry minted first.
+The redeploy changes registry behavior that the unchanged event ABI does not show. After
+`LabelRegistered`, a registration now emits `SubregistryUpdated` and `ResolverUpdated` before
+`TokenResource`, the owner's role grant and the mint. The 2026-10-01 registry emitted the mint,
+`TokenResource` and the role grant first, and the pointers last.
 `LabelUnregistered` now also clears the entry's resolver and subregistry without their own
 events. Interpret restates a registration's pointers with the resource at its `TokenResource`
-log, so the name serves them ([History](projections.md#history)), and its unregister handling
+log, whether its token has a name, a shadow name or none yet, so the name serves them ([History](projections.md#history)), and its unregister handling
 already clears the pointers on the unregistered resource. A role change regenerates the token
 only when it changes a regeneration role, and
 `ROLE_RENEW` is checked on the registry root only. The registries define `ROLE_CAN_TRANSFER`

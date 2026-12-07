@@ -7648,11 +7648,14 @@ What the build changes:
   28-day registrar grace, the epoch whose registry and implementation declarations prove code,
   the token ID rule, and the PublicResolverV2 address pair rule. The 2026-10-01 rows stay. They
   match only that deployment's deprecated manifests, which nothing admitted reaches.
-- The new registry emits a registration's `SubregistryUpdated` and `ResolverUpdated` before its
-  `TokenResource`, role grant and mint, where the 2026-10-01 registry minted first. Those
-  pointer logs therefore come before the token has a resource, and their rows carry the name
-  but no resource. Interpret now restates each pointer the token holds, with the resource, at
-  the `TokenResource` log that links the registration. Project serves the name's resolver from
+- After `LabelRegistered`, the new registry emits a registration's `SubregistryUpdated` and
+  `ResolverUpdated` before its `TokenResource`, role grant and mint. The 2026-10-01 registry
+  emitted the mint, `TokenResource` and the role grant first, and the pointers last. Those
+  pointer logs therefore come before the token has a resource, and their rows carry the name,
+  shadow name or no name, but no resource. Interpret now restates each pointer the token holds,
+  with the resource and that same name, at the `TokenResource` log that links the
+  registration. A token with a shadow name, or with no name in a registry nothing mounts yet,
+  is restated too, as the mint-first order gave its pointer rows the resource. Project serves the name's resolver from
   the restated row. The subregistry, which Project keys by name, is already written by the early
   row, and the restated row writes the same value. Name, contract, resolver and address history
   and the stored event counts leave the restated rows out, so each lists a change once, at its

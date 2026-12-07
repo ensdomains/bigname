@@ -1,14 +1,17 @@
 //! The pointers a registration set before its token had a resource, restated at the
 //! `TokenResource` log that links it.
 //!
-//! A registry built at 2026-12-07 contracts-v2 emits a registration's `SubregistryUpdated` and
-//! `ResolverUpdated` before its `TokenResource`, role grant and mint. Earlier registries minted
-//! and linked the resource first, so their pointer logs already carried it.
+//! After `LabelRegistered`, a registry built at 2026-12-07 contracts-v2 emits a registration's
+//! `SubregistryUpdated` and `ResolverUpdated` before its `TokenResource`, role grant and mint.
+//! Earlier registries emitted the mint, `TokenResource` and the role grant first, so their
+//! pointer logs already carried the resource.
 //! (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L500-L518 @ ens_v2_sepolia_20261207@2d1a5f27)
 //! (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L500-L513 @ ens_v2_sepolia_20261001@07e55a05)
-//! The early pointer rows keep their name but have no resource, and Project keys a pointer by
-//! resource. When the link binds the pending registration, each pointer the token holds is
-//! restated with the resource, as a name transition restates them. The restated row carries
+//! The early pointer rows keep their name, or shadow name, but have no resource, and Project
+//! keys a pointer by resource. When the link gives a pending registration its resource, each
+//! pointer the token holds is restated with the resource, as a name transition restates them.
+//! The restatement takes the name the pointer log's own row took: the token's name, else its
+//! shadow name, else none, for a token in a registry nothing mounts. The restated row carries
 //! no `sender`, so a restore treats it as a restatement, not as a write of the resolver link.
 //! It is scoped like the pointer log it restates, so a later write of that pointer on the
 //! resource reads it as its before-state, as it reads the pointer log in the mint-first order.
@@ -56,18 +59,17 @@ pub(in super::super) fn token_resource(
 }
 
 fn restate_pointers(output: &mut Interpreted, state: &State, raw: &RawLogInput, token_id: &str) {
-    let linked = format!("RegistrationGranted:linked:{token_id}");
-    let Some(grant) = output
-        .events
-        .iter()
-        .find(|event| event.identity_suffix == linked)
-    else {
-        return;
-    };
-    let (logical_name_id, resource_id) = (grant.logical_name_id.clone(), grant.resource_id);
     let Some(token) = state.v2_token(&raw.emitting_address, token_id) else {
         return;
     };
+    if token.registration.is_none() {
+        return;
+    }
+    let resource_id = token.resource_id;
+    let logical_name_id = token
+        .name
+        .map(|name| name.logical_name_id)
+        .or_else(|| token.shadow_name.map(|name| name.logical_name_id));
     let emitter = raw.emitting_address.to_ascii_lowercase();
     for (event_kind, field, target, pointer_log) in [
         (
