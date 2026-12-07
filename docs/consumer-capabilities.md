@@ -100,9 +100,9 @@ where the namespace supports verified records.
 | Base | Basenames L2Resolver | `0xC6d566A56A1aFf6508b41f6c90ff131615583BCD` |
 | Sepolia | PublicResolver, latest | `0xE99638b40E4Fff0129D56f03b55b6bbC4BBE49b5` |
 | Sepolia | PublicResolver, older generations | `0x8948458626811dd0c23EB25Cc74291247077cC51`, `0x8FADE66B79cC9f707aB26799354482EB93a5B7dD`, `0x0CeEC524b2807841739D3B5E161F5bf1430FFA48` |
-| Sepolia | PublicResolverV2 | `0xdc4a563d00f5c3012b699794eb9e13a561be386f` |
-| Sepolia | ENSV1Resolver ([ENSv1 mirror resolver](glossary.md#ensv1-mirror-resolver-ensv1_mirror_resolver)) | `0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0` |
-| Sepolia | PermissionedResolver proxies, by implementation | `0x115eb53f0c60696633855f90b138178fb40b2b2c` |
+| Sepolia | PublicResolverV2 | `0x744da9061f3bfb2e4fbfbc76d312b590126b471c` |
+| Sepolia | ENSV1Resolver ([ENSv1 mirror resolver](glossary.md#ensv1-mirror-resolver-ensv1_mirror_resolver)) | `0x551480f1492c616526badad2c84ae3e13524c9f6` |
+| Sepolia | PermissionedResolver proxies, by implementation | `0x2d686e0a740e7bae291e2ebb342f0222a1ccfe9c` |
 
 A PermissionedResolver is admitted when its latest observed proxy upgrade names
 the declared implementation.
@@ -203,8 +203,8 @@ The two official Sepolia resolvers that carry this fallback get it from differen
 profile, and the profile source in its deployment compiler input carries the same fallback (the
 cited build-info line holds that whole source file)
 (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/resolver/PublicResolverV2.sol:L23-L35 @ ens_v2_sepolia_20260916@366de741)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/PublicResolverV2.json:L1272 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L853 @ ens_v2_sepolia_20261001@07e55a05).
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/PublicResolverV2.json:L1288 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-2cc3ba2814de29223832020909d06d338737b82d.json:L875 @ ens_v2_sepolia_20261207@2d1a5f27).
 
 | Address read | Indexed | Auto | Verified |
 | --- | --- | --- | --- |

@@ -1,174 +1,49 @@
-//! TYR-183 through the public routes: after the checked-in Sepolia profile replaces the
-//! 2026-09-15 ENSv2 deployment and the Interpret redo and Project run, a name only the dropped
+//! TYR-560 through the public routes: after the checked-in Sepolia profile replaces the
+//! 2026-10-01 ENSv2 deployment and the Interpret redo and Project run, a name only the dropped
 //! registry named serves like a name never seen. The setup mirrors
-//! apps/phase-runner/tests/production_interpret/sepolia_redeploy.rs.
+//! apps/phase-runner/tests/production_interpret/sepolia_redeploy.rs. A registration in the
+//! redeploy's own log order serves its owner, resolver and expiry.
 use super::*;
 use alloy_primitives::{B256, U256, keccak256};
 use alloy_sol_types::{SolEvent, sol};
 use bigname_interpret::{BatchRequest, Engine, RunMode};
+pub(super) use bigname_test_support::sepolia_profiles::checked_in_profile;
+use bigname_test_support::sepolia_profiles::{copy_dir, previous_profile};
+
+#[path = "v2_sepolia_redeploy_pointer_history.rs"]
+mod pointer_history;
 
 sol! {
     event Upgraded(address indexed implementation);
     event RegistryCreated();
     event LabelRegistered(uint256 indexed tokenId, bytes32 indexed labelHash, string label, address owner, uint64 expiry, address indexed sender);
+    event SubregistryUpdated(uint256 indexed tokenId, address indexed subregistry, address indexed sender);
+    event ResolverUpdated(uint256 indexed tokenId, address indexed resolver, address indexed sender);
     event TokenResource(uint256 indexed tokenId, uint256 indexed resource);
+    event EACRolesChanged(uint256 indexed resource, address indexed account, uint256 oldRoleBitmap, uint256 newRoleBitmap);
+    event TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 value);
     event LabelReserved(uint256 indexed tokenId, bytes32 indexed labelHash, string label, uint64 expiry, address indexed sender);
 }
 
 pub(super) const CHAIN: &str = "ethereum-sepolia";
-pub(super) const FIRST: i64 = 11_709_000;
-pub(super) const HEAD: i64 = 11_821_700;
+pub(super) const FIRST: i64 = 12_287_000;
+pub(super) const HEAD: i64 = 12_288_700;
 pub(super) const SENDER: &str = "0x0000000000000000000000000000000000000043";
 const CLIENT_PROXY: &str = "0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe";
 const MANAGED_PROXY: &str = "0x6d80F2172CFdEc5730fE683860C33d26fC42e6F1";
-const OLD_REGISTRY: &str = "0x657ea849311d3d5823348dded7c2aaafb3ede09e";
-pub(super) const NEW_REGISTRY: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
-const OLD_UNIVERSAL_RESOLVER: &str = "0x5d25c1d6acbb71b7a28aa7899618a3412a8303e3";
-const NEW_UNIVERSAL_RESOLVER: &str = "0x24e1d8e068620b647ca097f961a61055f4f42d72";
-
-/// (2026-10-01 address, 2026-09-15 address, 2026-10-01 start, 2026-09-15 start).
-const REDEPLOYED: [(&str, &str, Option<u64>, Option<u64>); 15] = [
-    (
-        "0xb458d6a3a77919449d03e7a6903c26827c1ec43f",
-        "0x9703dbd26dab89504490994138cf2c575251a9ce",
-        Some(11_820_291),
-        Some(11_708_988),
-    ),
-    (
-        NEW_REGISTRY,
-        OLD_REGISTRY,
-        Some(11_820_399),
-        Some(11_709_066),
-    ),
-    (
-        "0xf633e7fc17e2bbe0d0965d18ec1821dcb754a3d3",
-        "0xabe76f6c8dfced81aa5a2bb8034202a7136b94ca",
-        Some(11_820_440),
-        Some(11_709_083),
-    ),
-    (
-        "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0",
-        "0xb2bf4a9a86d29661ea93223582b9945943931e42",
-        Some(11_820_288),
-        Some(11_708_986),
-    ),
-    (
-        "0xdc4a563d00f5c3012b699794eb9e13a561be386f",
-        "0xd7e590ad0e92a6ac1d81f4483a9b951d3585a50f",
-        Some(11_820_448),
-        Some(11_709_089),
-    ),
-    (
-        "0x2a35b94df22cc7354570be2284655e2cdc0e64a2",
-        "0x7ed171bb143a905f56105e4ea146543ecb122f55",
-        Some(11_820_436),
-        Some(11_709_081),
-    ),
-    (
-        "0x6029a063d69b09d23c52a754a90e4fe43adac3a8",
-        "0xab1b57c6ee5e91e6090595c0af14cb9b8bc7773f",
-        Some(11_820_452),
-        Some(11_709_093),
-    ),
-    (
-        "0xb58a90a39d13cce1d0e192b5da5c47640855b04d",
-        "0x950b93885b33ce4c7e8571be2c88a1aa93d82f49",
-        Some(11_820_435),
-        Some(11_709_080),
-    ),
-    (
-        "0x4a4c8b7cdab6b19dc2cdb417cdb53a2ccbaf5322",
-        "0xbe68ff9afc7d5a1864ffef5c82de0a1c13e6b529",
-        Some(11_820_450),
-        Some(11_709_091),
-    ),
-    (
-        "0xf2ece44980778966b8a0fccb3a9e339440f6e045",
-        "0xd06e726e9bd8ac0f33a2a45f4cc28fe10d656a36",
-        Some(11_820_442),
-        Some(11_709_084),
-    ),
-    (
-        "0xda70306c98e97ece36f997a21368e53298572991",
-        "0x9e726eb570beb6bceb495ab8cda7df517d4e841c",
-        Some(11_820_318),
-        Some(11_708_995),
-    ),
-    (
-        "0xa8f86ee5cdd28703bd876f3a8c10b1de70f36899",
-        "0x58d12d60471b98f191856e4c2d56886e9c3ea573",
-        Some(11_820_455),
-        Some(11_709_095),
-    ),
-    (
-        "0xbe768b63e5fbbfbb0ae97e9064e0002df8001880",
-        "0x2741543c3b14640b97bc70a233318032f7e35bac",
-        Some(11_820_449),
-        Some(11_709_090),
-    ),
-    (
-        "0x115eb53f0c60696633855f90b138178fb40b2b2c",
-        "0x14f09fd05d4585759e54844dc9b00147131cf243",
-        Some(11_820_406),
-        Some(11_709_070),
-    ),
-    (NEW_UNIVERSAL_RESOLVER, OLD_UNIVERSAL_RESOLVER, None, None),
-];
-
-const REDEPLOYED_FAMILIES: [&str; 6] = [
-    "ens_v2_root_l1",
-    "ens_v2_registry_l1",
-    "ens_v2_registrar_l1",
-    "ens_v2_resolver_l1",
-    "ens_v2_migration_l1",
-    "ens_execution",
-];
-
-pub(super) fn checked_in_profile() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests/sepolia")
-}
-
-fn copy_dir(source: &std::path::Path, target: &std::path::Path) -> Result<()> {
-    std::fs::create_dir_all(target)?;
-    for entry in std::fs::read_dir(source)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            copy_dir(&path, &target.join(entry.file_name()))?;
-        } else {
-            std::fs::copy(&path, target.join(entry.file_name()))?;
-        }
-    }
-    Ok(())
-}
-
-fn previous_profile() -> Result<std::path::PathBuf> {
-    let root =
-        std::env::temp_dir().join(format!("bigname-api-sepolia-20260915-{}", Uuid::new_v4()));
-    copy_dir(&checked_in_profile(), &root)?;
-    for family in REDEPLOYED_FAMILIES {
-        let directory = root.join("ethereum/ens").join(family);
-        let mut manifest = std::fs::read_to_string(directory.join("v2.toml"))?
-            .replacen("manifest_version = 2", "manifest_version = 1", 1)
-            .replacen(
-                "deployment_epoch = \"ens_v2_sepolia_20261001\"",
-                "deployment_epoch = \"ens_v2_sepolia_20260915\"",
-                1,
-            );
-        for (new, old, new_start, old_start) in REDEPLOYED {
-            manifest = manifest.replace(new, old);
-            if let (Some(new_start), Some(old_start)) = (new_start, old_start) {
-                manifest = manifest.replace(
-                    &format!("start_block = {new_start}"),
-                    &format!("start_block = {old_start}"),
-                );
-            }
-        }
-        std::fs::remove_file(directory.join("v2.toml"))?;
-        std::fs::write(directory.join("v1.toml"), manifest)?;
-    }
-    Ok(root)
-}
+const OLD_REGISTRY: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
+pub(super) const NEW_REGISTRY: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
+const OLD_UNIVERSAL_RESOLVER: &str = "0x24e1d8e068620b647ca097f961a61055f4f42d72";
+const NEW_UNIVERSAL_RESOLVER: &str = "0x9dbc433205fb8611bd8a31d1b7d851e29a3e02ee";
+/// The first block of the two-deployment fixture, before the 2026-10-01 contracts.
+const FIXTURE_FIRST: i64 = 11_820_000;
+/// The 2026-12-07 ETHRegistry's receipt block, where it emitted `RegistryCreated`.
+const NEW_ANNOUNCEMENT: i64 = 12_287_164;
+/// `nick.eth` as the 2026-12-07 premigration reserved it on the new ETHRegistry: block
+/// 12287373, log 443 of transaction
+/// 0xda563ab496506c4ade10e38c286d7c5bcf398574e9961df7b43c4712a1abadc3.
+const NEW_RESERVATION: i64 = 12_287_373;
+const NEW_NICK_EXPIRY: u64 = 1_804_458_182;
 
 fn block_hash(number: i64) -> String {
     format!("{CHAIN}-block-{number}")
@@ -222,44 +97,56 @@ fn both_generations() -> Result<Vec<(i64, &'static str, alloy_primitives::LogDat
     }
     .encode_log_data();
     let facts: [(i64, &str, alloy_primitives::LogData); 10] = [
-        (FIRST, CLIENT_PROXY, upgraded(MANAGED_PROXY)?),
-        (
-            11_709_066,
-            OLD_REGISTRY,
-            RegistryCreated {}.encode_log_data(),
-        ),
-        (
-            11_709_797,
-            OLD_REGISTRY,
-            reservation("nick", 1_801_817_044)?,
-        ),
-        (11_710_193, MANAGED_PROXY, upgraded(OLD_UNIVERSAL_RESOLVER)?),
+        (FIXTURE_FIRST, CLIENT_PROXY, upgraded(MANAGED_PROXY)?),
         (
             11_820_399,
-            NEW_REGISTRY,
+            OLD_REGISTRY,
             RegistryCreated {}.encode_log_data(),
         ),
         (
             11_821_474,
-            NEW_REGISTRY,
+            OLD_REGISTRY,
             reservation("nick", 1_803_965_433)?,
         ),
-        (11_821_680, MANAGED_PROXY, upgraded(NEW_UNIVERSAL_RESOLVER)?),
+        (11_821_680, MANAGED_PROXY, upgraded(OLD_UNIVERSAL_RESOLVER)?),
         (
-            11_821_690,
+            NEW_ANNOUNCEMENT,
+            NEW_REGISTRY,
+            RegistryCreated {}.encode_log_data(),
+        ),
+        (
+            NEW_RESERVATION,
+            NEW_REGISTRY,
+            reservation("nick", NEW_NICK_EXPIRY)?,
+        ),
+        (12_287_625, MANAGED_PROXY, upgraded(NEW_UNIVERSAL_RESOLVER)?),
+        (
+            12_287_690,
             OLD_REGISTRY,
             reservation("later", 1_900_000_000)?,
         ),
-        (11_821_695, OLD_REGISTRY, registration),
-        (11_821_696, OLD_REGISTRY, resource),
+        (12_287_695, OLD_REGISTRY, registration),
+        (12_287_696, OLD_REGISTRY, resource),
     ];
     Ok(facts.into())
 }
 
-// Keep real timestamps and deployment-relative ordering, but represent this fixture's
-// empty early history with a small genesis-based range for actual runner adoption.
-const BLOCK_OFFSET: i64 = 11_700_000;
-const COMPACT_HEAD: i64 = HEAD - BLOCK_OFFSET;
+// Keep deployment-relative ordering, but represent this fixture's empty early history, and the
+// empty range between the two deployments, with a small genesis-based range for actual runner
+// adoption. A block before `NEW_SET_FROM` moves down by `BLOCK_OFFSET`, a later one by
+// `NEW_SET_OFFSET`. Each block's timestamp is its compact number plus `BLOCK_OFFSET`.
+const BLOCK_OFFSET: i64 = 11_810_000;
+const NEW_SET_FROM: i64 = 12_280_000;
+const NEW_SET_OFFSET: i64 = 12_260_000;
+const COMPACT_HEAD: i64 = HEAD - NEW_SET_OFFSET;
+
+fn compact(block: i64) -> i64 {
+    if block >= NEW_SET_FROM {
+        block - NEW_SET_OFFSET
+    } else {
+        (block - BLOCK_OFFSET).max(0)
+    }
+}
 
 fn compact_profile(root: &std::path::Path) -> Result<()> {
     for entry in std::fs::read_dir(root)? {
@@ -272,17 +159,14 @@ fn compact_profile(root: &std::path::Path) -> Result<()> {
         {
             let text = std::fs::read_to_string(&path)?;
             let mut parts = text.split("start_block = ");
-            let mut compact = parts.next().unwrap_or_default().to_owned();
+            let mut compacted = parts.next().unwrap_or_default().to_owned();
             for suffix in parts {
                 let length = suffix.bytes().take_while(u8::is_ascii_digit).count();
                 let original: i64 = suffix[..length].parse()?;
-                compact.push_str(&format!(
-                    "start_block = {}",
-                    (original - BLOCK_OFFSET).max(0)
-                ));
-                compact.push_str(&suffix[length..]);
+                compacted.push_str(&format!("start_block = {}", compact(original)));
+                compacted.push_str(&suffix[length..]);
             }
-            std::fs::write(path, compact)?;
+            std::fs::write(path, compacted)?;
         }
     }
     Ok(())
@@ -291,11 +175,11 @@ fn compact_profile(root: &std::path::Path) -> Result<()> {
 fn compact_facts() -> Result<Vec<(i64, &'static str, alloy_primitives::LogData)>> {
     Ok(both_generations()?
         .into_iter()
-        .map(|(number, emitter, data)| (number - BLOCK_OFFSET, emitter, data))
+        .map(|(number, emitter, data)| (compact(number), emitter, data))
         .collect())
 }
 
-/// The canonical chain from `FIRST` to `HEAD`, one transaction and log per fact at its block,
+/// The canonical chain from `FIRST` to `HEAD`, one transaction per block holding its facts' logs,
 /// and an intake cursor at `HEAD`.
 pub(super) async fn seed_raw_facts(
     pool: &PgPool,
@@ -355,7 +239,10 @@ async fn load_raw_facts(
     pool: &PgPool,
     facts: impl IntoIterator<Item = (i64, &'static str, alloy_primitives::LogData)>,
 ) -> Result<()> {
+    // Facts at one block are one transaction's logs, in order.
+    let mut log_indices = std::collections::HashMap::<i64, i64>::new();
     for (number, emitter, fact) in facts {
+        let log_index = log_indices.entry(number).or_default();
         let transaction = format!("{CHAIN}-transaction-{number}");
         sqlx::query(
             "INSERT INTO raw_transactions (
@@ -380,17 +267,19 @@ async fn load_raw_facts(
             "INSERT INTO raw_logs (
                  chain_id, block_hash, block_number, transaction_hash, transaction_index,
                  log_index, emitting_address, topics, data
-             ) VALUES ($1, $2, $3, $4, 0, 0, $5, $6, $7) ON CONFLICT DO NOTHING",
+             ) VALUES ($1, $2, $3, $4, 0, $5, $6, $7, $8) ON CONFLICT DO NOTHING",
         )
         .bind(CHAIN)
         .bind(block_hash(number))
         .bind(number)
         .bind(&transaction)
+        .bind(*log_index)
         .bind(emitter)
         .bind(topics)
         .bind(fact.data.as_ref())
         .execute(pool)
         .await?;
+        *log_index += 1;
     }
     Ok(())
 }
@@ -775,8 +664,16 @@ async fn sepolia_redeploy_serves_names_only_the_dropped_registry_named_as_never_
 
     let (status, nick) = get(&database, "/v1/names/nick.eth").await?;
     assert_eq!(status, StatusCode::OK, "{nick:#}");
-    assert_eq!(nick["data"]["created_at"], json!("11821474"), "{nick:#}");
-    assert_eq!(nick["data"]["expires_at"], json!("1803965433"), "{nick:#}");
+    assert_eq!(
+        nick["data"]["created_at"],
+        json!((compact(NEW_RESERVATION) + BLOCK_OFFSET).to_string()),
+        "{nick:#}"
+    );
+    assert_eq!(
+        nick["data"]["expires_at"],
+        json!(NEW_NICK_EXPIRY.to_string()),
+        "{nick:#}"
+    );
 
     for uri in [LISTING, "/v1/search?q=nick&namespace=ens"] {
         let (status, body) = get(&database, uri).await?;
@@ -785,7 +682,11 @@ async fn sepolia_redeploy_serves_names_only_the_dropped_registry_named_as_never_
             (StatusCode::OK, vec!["nick.eth".to_owned()]),
             "surviving reservation: {body:#}"
         );
-        assert_eq!(body["data"][0]["expires_at"], "1803965433", "{body:#}");
+        assert_eq!(
+            body["data"][0]["expires_at"],
+            json!(NEW_NICK_EXPIRY.to_string()),
+            "{body:#}"
+        );
     }
 
     let (never_status, never) = get(&database, "/v1/names/neverseen.eth").await?;
@@ -834,5 +735,164 @@ async fn sepolia_redeploy_serves_names_only_the_dropped_registry_named_as_never_
         );
     }
 
+    database.cleanup().await
+}
+
+/// After `LabelRegistered`, the 2026-12-07 ETHRegistry emits the pointer updates before the
+/// resource marker, role grant and mint. The 2026-10-01 registry emitted them last. This is the log
+/// order of `ETHRegistrar.register` in block 12287877, logs 209 to 214 of transaction
+/// 0x36979c7b8861a45da2b086da6c1fdb5843c45f866b658baa96dc0559e586dc57, with its owner, expiry,
+/// subregistry, resolver and role bits, under another label. `control.eth`, one block later on
+/// the same registry, is registered in the 2026-10-01 mint-first order as the control.
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L500-L518 @ ens_v2_sepolia_20261207@2d1a5f27)
+/// (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L500-L513 @ ens_v2_sepolia_20261001@07e55a05)
+#[tokio::test]
+async fn a_registration_in_the_redeploy_log_order_serves_its_owner_resolver_and_expiry()
+-> Result<()> {
+    const REGISTRAR: &str = "0xcb652d346b20cddeccae9083bcf4b3a0a7999e4c";
+    const OWNER: &str = "0x7e65be9732cb6623ebb832767c5f363486c63e9c";
+    const SUBREGISTRY: &str = "0xbb68d7f2041cc9baa105ad693b0d98fc281c9fc4";
+    const RESOLVER: &str = "0x742391c65d06e5d98e78164e34a573f8bc15572f";
+    const EXPIRY: u64 = 1_828_171_632;
+    const REGISTERED: i64 = 12_287_877;
+    const CONTROL: i64 = REGISTERED + 1;
+    let database = TestDatabase::new_migrated().await?;
+    let pool = &database.pool;
+    bigname_manifests::sync_schema_v2_repository(
+        pool,
+        &bigname_manifests::load_repository(checked_in_profile())?,
+    )
+    .await?;
+    let token_id = token("fresh");
+    let control_id = token("control");
+    let roles = [20_usize, 24, 148, 152, 156]
+        .iter()
+        .fold(U256::ZERO, |bitmap, bit| bitmap | (U256::from(1) << *bit));
+    let control = pointer_history::mint_first(
+        CONTROL,
+        control_id,
+        "control",
+        (OWNER, REGISTRAR, EXPIRY),
+        (SUBREGISTRY, RESOLVER, roles),
+    )?;
+    seed_raw_facts(
+        pool,
+        [
+            (
+                NEW_ANNOUNCEMENT,
+                NEW_REGISTRY,
+                RegistryCreated {}.encode_log_data(),
+            ),
+            (
+                REGISTERED,
+                NEW_REGISTRY,
+                LabelRegistered {
+                    tokenId: token_id,
+                    labelHash: keccak256(b"fresh"),
+                    label: "fresh".to_owned(),
+                    owner: OWNER.parse()?,
+                    expiry: EXPIRY,
+                    sender: REGISTRAR.parse()?,
+                }
+                .encode_log_data(),
+            ),
+            (
+                REGISTERED,
+                NEW_REGISTRY,
+                SubregistryUpdated {
+                    tokenId: token_id,
+                    subregistry: SUBREGISTRY.parse()?,
+                    sender: REGISTRAR.parse()?,
+                }
+                .encode_log_data(),
+            ),
+            (
+                REGISTERED,
+                NEW_REGISTRY,
+                ResolverUpdated {
+                    tokenId: token_id,
+                    resolver: RESOLVER.parse()?,
+                    sender: REGISTRAR.parse()?,
+                }
+                .encode_log_data(),
+            ),
+            (
+                REGISTERED,
+                NEW_REGISTRY,
+                TokenResource {
+                    tokenId: token_id,
+                    resource: token_id,
+                }
+                .encode_log_data(),
+            ),
+            (
+                REGISTERED,
+                NEW_REGISTRY,
+                EACRolesChanged {
+                    resource: token_id,
+                    account: OWNER.parse()?,
+                    oldRoleBitmap: U256::ZERO,
+                    newRoleBitmap: roles,
+                }
+                .encode_log_data(),
+            ),
+            (
+                REGISTERED,
+                NEW_REGISTRY,
+                TransferSingle {
+                    operator: REGISTRAR.parse()?,
+                    from: alloy_primitives::Address::ZERO,
+                    to: OWNER.parse()?,
+                    id: token_id,
+                    value: U256::from(1),
+                }
+                .encode_log_data(),
+            ),
+        ]
+        .into_iter()
+        .chain(control),
+    )
+    .await?;
+    complete_phases(pool).await?;
+    interpret_and_project(pool, RunMode::Normal).await?;
+
+    let (status, body) = get(&database, "/v1/names/fresh.eth").await?;
+    assert_eq!(status, StatusCode::OK, "{body:#}");
+    let lowercase = |value: &Value| value.as_str().map(str::to_ascii_lowercase);
+    assert_eq!(
+        lowercase(&body["data"]["owner"]).as_deref(),
+        Some(OWNER),
+        "{body:#}"
+    );
+    assert_eq!(
+        lowercase(&body["data"]["resolver"]["address"]).as_deref(),
+        Some(RESOLVER),
+        "{body:#}"
+    );
+    assert_eq!(
+        body["data"]["expires_at"],
+        json!(EXPIRY.to_string()),
+        "{body:#}"
+    );
+
+    // The pointer logs list each change once. Their restatement at TokenResource is left out.
+    let (status, history) = get(
+        &database,
+        "/v1/names/fresh.eth/history?include=raw&page_size=100",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{history:#}");
+    let rows = history["data"].as_array().cloned().unwrap_or_default();
+    for (kind, log_index) in [("ResolverChanged", 2), ("SubregistryChanged", 1)] {
+        let listed: Vec<_> = rows.iter().filter(|row| row["kind"] == kind).collect();
+        assert_eq!(listed.len(), 1, "{kind}: {history:#}");
+        assert_eq!(listed[0]["log_index"], log_index, "{kind}: {history:#}");
+    }
+    pointer_history::assert_each_scope_lists_each_pointer_change_once(
+        &database,
+        (REGISTERED, CONTROL),
+        (OWNER, RESOLVER),
+    )
+    .await?;
     database.cleanup().await
 }

@@ -477,7 +477,7 @@ async fn every_live_mount_path_serves_the_token() -> Result<()> {
 
 /// Mounts the ETHRegistry at the root registry's `eth`, as the deployment does, so the
 /// Universal Resolver's walk from the root reaches `.eth` names and their alias paths.
-/// (upstream: .refs/ens_v2_sepolia_20261001/contracts/deploy/01_ETHRegistry.ts:L39-L49 @ ens_v2_sepolia_20261001@07e55a05)
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deploy/01_ETHRegistry.ts:L50-L60 @ ens_v2_sepolia_20261207@2d1a5f27)
 async fn mount_eth_under_root(
     rpc: &crate::harness::rpc::RpcClient,
     deployment: &ens_v2::EnsV2Deployment,

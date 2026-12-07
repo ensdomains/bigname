@@ -16,12 +16,12 @@ const BASE_REGISTRAR: &str = "0x57f1887a8bf19b14fc0df6fd9b2acc9af147ea85";
 const NAME_WRAPPER: &str = "0x0635513f179d50a207757e05759cbd106d7dfce8";
 const PARENT_OWNER: &str = "0x0000000000000000000000000000000000000051";
 const CHILD_OWNER: &str = "0x0000000000000000000000000000000000000053";
-const BATCH_REGISTRAR: &str = "0x4a4c8b7cdab6b19dc2cdb417cdb53a2ccbaf5322";
-const ENS_V1_RESOLVER: &str = "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0";
+const BATCH_REGISTRAR: &str = "0xd8b9a9238df9b3624089dec79ddd2ebe43f668b9";
+const ENS_V1_RESOLVER: &str = "0x551480f1492c616526badad2c84ae3e13524c9f6";
 const LEASE: u64 = 2_000_000_000;
 const GRACE_PERIOD: u64 = 90 * 86_400;
 /// The default bonus `preMigration.ts` adds on top of the v1 expiry.
-/// (upstream: .refs/ens_v2_sepolia_20261001/contracts/script/preMigration.ts:L754 @ ens_v2_sepolia_20261001@07e55a05)
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/script/preMigration.ts:L789 @ ens_v2_sepolia_20261207@2d1a5f27)
 const BONUS_PERIOD: u64 = 62 * 86_400;
 /// PARENT_CANNOT_CONTROL | IS_DOT_ETH, which `_wrapETH2LD` ORs into every `.eth` wrap.
 /// (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L1009-L1015 @ ens_v1@91c966f)
@@ -61,7 +61,7 @@ fn token(node: B256) -> U256 {
 /// resolver, so the reservation emits `LabelReserved` and `ResolverUpdated` with the BatchRegistrar as
 /// sender, and no `SubregistryUpdated`.
 /// (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L147-L152 @ ens_v1@91c966f)
-/// (upstream: .refs/ens_v2_sepolia_20261001/contracts/script/preMigration.ts:L1761-L1762 @ ens_v2_sepolia_20261001@07e55a05)
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/script/preMigration.ts:L1880-L1881 @ ens_v2_sepolia_20261207@2d1a5f27)
 /// (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registrar/BatchRegistrar.sol:L61-L65 @ ens_v2_sepolia_20261001@07e55a05)
 /// (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L498-L513 @ ens_v2_sepolia_20261001@07e55a05)
 /// (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L264-L278 @ ens_v1@91c966f)

@@ -6,7 +6,7 @@ use alloy_primitives::{U256, keccak256};
 use alloy_sol_types::{SolEvent, sol};
 use bigname_adapters::schema_v2::{BatchOutput, RawLogInput};
 const CHAIN: &str = "ethereum-mainnet";
-const ROOT: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
+const ROOT: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
 const A: &str = "0x00000000000000000000000000000000000000a1";
 const B: &str = "0x00000000000000000000000000000000000000b1";
 const HOLDER: &str = "0x0000000000000000000000000000000000000061";

@@ -588,12 +588,12 @@ pub(super) mod tests {
     fn root_scope_value_names_its_registry() {
         let scope = EffectivePermissionScope::Direct(bigname_storage::PermissionScope::Root {
             chain_id: "ethereum-sepolia".to_owned(),
-            registry_address: "0xD4EBCBBDF463C9C45784603DB0DDD499BC44A8B4".to_owned(),
+            registry_address: "0x8883AD83D864B980E4E59616064435A3E4E13DA0".to_owned(),
         });
         assert_eq!(
             effective_permission_scope_value(&scope).unwrap(),
             json!({"kind":"root","detail":{"registry":{"chain_id":11155111,
-                "address":"0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4"}}})
+                "address":"0x8883ad83d864b980e4e59616064435a3e4e13da0"}}})
         );
     }
 }

@@ -1,10 +1,10 @@
-# Official 2026-10-01 Sepolia redeploy; replaces the 2026-09-15 deployment, which is not retained.
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/.deployment.json:L4 @ ens_v2_sepolia_20261001@07e55a05)
-manifest_version = 2
+# Official 2026-12-07 Sepolia redeploy. It replaces the 2026-10-01 deployment, which is not retained.
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/.deployment.json:L4 @ ens_v2_sepolia_20261207@2d1a5f27)
+manifest_version = 3
 namespace = "ens"
 source_family = "ens_v2_registrar_l1"
 chain = "ethereum-sepolia"
-deployment_epoch = "ens_v2_sepolia_20261001"
+deployment_epoch = "ens_v2_sepolia_20261207"
 rollout_status = "active"
 normalizer_version = "ensip15@ens-normalize-0.1.1"
 discovery_rules = []
@@ -13,28 +13,28 @@ discovery_rules = []
 exact_name_profile = { status = "supported", notes = "namespace capability declaration for /v1/namespaces; whether a name is served follows its authority decision, not this flag" }
 name_history = "supported"
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistrar.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistrar.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[roots]]
 name = "ETHRegistrar"
-address = "0xf633e7fc17e2bbe0d0965d18ec1821dcb754a3d3"
-start_block = 11820440
+address = "0xcb652d346b20cddeccae9083bcf4b3a0a7999e4c"
+start_block = 12287218
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistrar.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistrar.json:L1427 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistrar.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistrar.json:L1427 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[contracts]]
 role = "registrar"
-address = "0xf633e7fc17e2bbe0d0965d18ec1821dcb754a3d3"
+address = "0xcb652d346b20cddeccae9083bcf4b3a0a7999e4c"
 proxy_kind = "none"
-start_block = 11820440
+start_block = 12287218
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistrar.json:L261 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistrar.json:L261 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "NameRegistered"
 fragment = "event NameRegistered(uint256 indexed tokenId, string label, address owner, address subregistry, address resolver, uint64 duration, address paymentToken, bytes32 indexed referrer, uint256 base, uint256 premium)"
 emitter_roles = ["registrar"]
 normalized_events = ["RegistrarNameRegistered", "PreimageObserved"]
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistrar.json:L310 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistrar.json:L310 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "NameRenewed"
 fragment = "event NameRenewed(uint256 indexed tokenId, string label, uint64 duration, uint64 newExpiry, address paymentToken, bytes32 indexed referrer, uint256 amount)"

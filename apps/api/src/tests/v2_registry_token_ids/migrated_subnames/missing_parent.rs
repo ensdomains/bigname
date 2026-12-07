@@ -13,7 +13,7 @@ async fn migrated_subname_actual_producer_missing_parent_has_no_live_entry() -> 
     // reservation transaction (LabelReserved + mirror ResolverUpdated). The Sepolia profile
     // admits the root registry, so the chain is cut over before the Universal Resolver proxy
     // upgrades. That upgrade is replayed last and must move nothing.
-    // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deploy/01_ETHRegistry.ts:L39-L51 @ ens_v2_sepolia_20261001@07e55a05)
+    // (upstream: .refs/ens_v2_sepolia_20261207/contracts/deploy/01_ETHRegistry.ts:L50-L62 @ ens_v2_sepolia_20261207@2d1a5f27)
     let mut upgrade = logs
         .iter()
         .find(|log| log.block_number == BASE + 120 && log.transaction_index == 0)
@@ -71,7 +71,7 @@ async fn migrated_subname_actual_producer_missing_parent_has_no_live_entry() -> 
     assert_eq!(
         entries,
         vec![(
-            "0xb458d6a3a77919449d03e7a6903c26827c1ec43f".into(),
+            "0x256e2630f8d137066320be9c5cd8fa9766e428f0".into(),
             "registered".into()
         )],
         "only the deployed root eth entry exists; no parent reservation"
@@ -86,7 +86,7 @@ async fn migrated_subname_actual_producer_missing_parent_has_no_live_entry() -> 
     .await?;
     assert_eq!(
         root_subregistry,
-        "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4"
+        "0x8883ad83d864b980e4e59616064435a3e4e13da0"
     );
 
     seed_and_run(&database, &[upgrade], 122, 122).await?;

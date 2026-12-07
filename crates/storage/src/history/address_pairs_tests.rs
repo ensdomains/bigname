@@ -68,7 +68,7 @@ const GENERATIONS: [(&str, &str, &str, &str, bool); 8] = [
         "ethereum-sepolia",
         "ens_v2_resolver_l1",
         "public_resolver_v2",
-        "0xdc4a563d00f5c3012b699794eb9e13a561be386f",
+        "0x744da9061f3bfb2e4fbfbc76d312b590126b471c",
         true,
     ),
     (
@@ -372,7 +372,7 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
         sqlx::query("INSERT INTO contract_instances(contract_instance_id,chain_id,contract_kind) VALUES($1,$2,'contract')").bind(instance).bind(chain).execute(&mut *conn).await?;
         // An ENSv2 generation applies only under its chain's reviewed deployment label.
         let label = match (*chain, *family) {
-            ("ethereum-sepolia", "ens_v2_resolver_l1") => "ens_v2_sepolia_20261001".to_owned(),
+            ("ethereum-sepolia", "ens_v2_resolver_l1") => "ens_v2_sepolia_20261207".to_owned(),
             ("ethereum-mainnet", "ens_v2_resolver_l1") => "ens_v2_mainnet_20261002".to_owned(),
             _ => format!("generation-{id}"),
         };

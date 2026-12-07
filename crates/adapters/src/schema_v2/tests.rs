@@ -51,6 +51,9 @@ mod v1_resolver_after_reregistration;
 #[path = "tests/same_transaction_pointer.rs"]
 mod same_transaction_pointer;
 
+#[path = "tests/pointer_before_resource.rs"]
+mod pointer_before_resource;
+
 #[path = "tests/registry_reachability.rs"]
 mod registry_reachability;
 

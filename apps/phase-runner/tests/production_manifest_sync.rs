@@ -1034,7 +1034,7 @@ async fn raising_a_covered_implementation_start_stamps_no_ingest_redo() -> Resul
         ScratchDatabase::create("production_manifest_sepolia_implementation_start_raise").await?;
     let desired_root = checked_in_sepolia_root();
     let baseline_root = copy_profile_with_v2_resolver(&desired_root, |manifest| {
-        manifest.replacen("start_block = 11820406, ", "", 1)
+        manifest.replacen("start_block = 12287168, ", "", 1)
     })?;
     sync_schema_v2_repository(scratch.pool(), &load_repository(&baseline_root)?).await?;
     assert_eq!(
@@ -1046,7 +1046,7 @@ async fn raising_a_covered_implementation_start_stamps_no_ingest_redo() -> Resul
     sync_schema_v2_repository(scratch.pool(), &load_repository(&desired_root)?).await?;
     assert_eq!(
         compiled_implementation_starts(scratch.pool()).await?,
-        vec![(SEPOLIA_PERMISSIONED_RESOLVER_IMPL.to_owned(), 11_820_406)]
+        vec![(SEPOLIA_PERMISSIONED_RESOLVER_IMPL.to_owned(), 12_287_168)]
     );
     assert_eq!(
         required_ingest_redo(scratch.pool(), "ethereum-sepolia").await?,
@@ -1102,7 +1102,7 @@ fn copy_deployment_profile_with_ens_v2_registries(
     ));
     copy_dir(source, &target)?;
     for family in ["ens_v2_registry_l1", "ens_v2_root_l1"] {
-        let path = target.join(format!("ethereum/ens/{family}/v2.toml"));
+        let path = target.join(format!("ethereum/ens/{family}/v3.toml"));
         let original = fs::read_to_string(&path)?;
         fs::write(path, edit(original))?;
     }
@@ -1167,9 +1167,9 @@ async fn ens_v2_registry_approval_widening_redoes_ingest_from_the_event_start() 
         assert_eq!(
             compiled,
             vec![
-                ("ens_v2_registry_l1".into(), "address".into(), 11_820_399),
+                ("ens_v2_registry_l1".into(), "address".into(), 12_287_164),
                 ("ens_v2_registry_l1".into(), "family".into(), expected_from),
-                ("ens_v2_root_l1".into(), "address".into(), 11_820_291),
+                ("ens_v2_root_l1".into(), "address".into(), 12_287_094),
             ]
         );
         sync_schema_v2_repository(scratch.pool(), &load_repository(desired_root)?).await?;
@@ -5421,7 +5421,7 @@ fn checked_in_sepolia_root() -> std::path::PathBuf {
         .join("manifests/sepolia")
 }
 
-const SEPOLIA_PERMISSIONED_RESOLVER_IMPL: &str = "0x115eb53f0c60696633855f90b138178fb40b2b2c";
+const SEPOLIA_PERMISSIONED_RESOLVER_IMPL: &str = "0x2d686e0a740e7bae291e2ebb342f0222a1ccfe9c";
 
 fn copy_dir(source: &std::path::Path, target: &std::path::Path) -> Result<()> {
     fs::create_dir_all(target)?;
@@ -5447,7 +5447,7 @@ fn copy_profile_with_v2_resolver(
         Uuid::new_v4()
     ));
     copy_dir(source, &target)?;
-    let path = target.join("ethereum/ens/ens_v2_resolver_l1/v2.toml");
+    let path = target.join("ethereum/ens/ens_v2_resolver_l1/v3.toml");
     let original = fs::read_to_string(&path)?;
     let edited = edit(original.clone());
     anyhow::ensure!(
@@ -6180,10 +6180,10 @@ async fn official_sepolia_mirror_and_direct_resolver_sync_idempotently() -> Resu
     assert_eq!(
         mirrors,
         vec![(
-            "ensv1_mirror_resolver@0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0".into(),
+            "ensv1_mirror_resolver@0x551480f1492c616526badad2c84ae3e13524c9f6".into(),
             "ensv1_mirror_resolver".into(),
-            "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0".into(),
-            Some(11_820_288)
+            "0x551480f1492c616526badad2c84ae3e13524c9f6".into(),
+            Some(12_287_092)
         )]
     );
     // Singleton roles keep the role as their declaration name.

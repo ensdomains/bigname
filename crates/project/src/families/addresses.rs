@@ -44,8 +44,8 @@ const REGISTRAR_FAMILIES: [&str; 2] = ["ens_v1_registrar_l1", "basenames_base_re
 /// The ENSv2 registry families: the root registry and the registries below it. The official
 /// deployments are `PermissionedRegistry`, whose transfer moves the sender's roles on a name with
 /// its token.
-/// (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/RootRegistry.json:L1797 @ ens_v2_sepolia_20261001@07e55a05)
-/// (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L1797 @ ens_v2_sepolia_20261001@07e55a05)
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/RootRegistry.json:L1797 @ ens_v2_sepolia_20261207@2d1a5f27)
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L1797 @ ens_v2_sepolia_20261207@2d1a5f27)
 const ENS_V2_REGISTRIES: [&str; 2] = ["ens_v2_registry_l1", "ens_v2_root_l1"];
 
 /// The two controller actions, stored by their lower-cased names. The names are spelled through

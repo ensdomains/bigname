@@ -35,7 +35,7 @@ const SEPOLIA: u64 = 11_155_111;
 const FIRST: &str = "0xe99638b40e4fff0129d56f03b55b6bbc4bbe49b5";
 const NEXT: &str = "0x8948458626811dd0c23eb25cc74291247077cc51";
 /// The ENSv1 mirror resolver the Sepolia profile declares, premigration's ENSv2 resolver.
-const MIRROR: &str = "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0";
+const MIRROR: &str = "0x551480f1492c616526badad2c84ae3e13524c9f6";
 const ZERO: &str = "0x0000000000000000000000000000000000000000";
 /// An address no Sepolia resolver manifest declares.
 const UNDECLARED: &str = "0x00000000000000000000000000000000000000c3";

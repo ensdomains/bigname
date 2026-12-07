@@ -221,7 +221,7 @@ mod tests {
     use crate::families::control::position::Position;
 
     const HOLDER: &str = "0x0000000000000000000000000000000000c0ffee";
-    const GRAVEYARD: &str = "0xb58a90a39d13cce1d0e192b5da5c47640855b04d";
+    const GRAVEYARD: &str = "0x561645a7a1a12da2224fcafbce6f53ba12aa38d6";
     const ZERO: &str = "0x0000000000000000000000000000000000000000";
 
     fn owner_event(block: i64, getter: Option<&str>) -> OwnerEvent {

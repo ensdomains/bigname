@@ -1315,7 +1315,7 @@ paths, before paging and before counting. A change to either path is checked aga
 - the event kinds: `type`, `exclude_type`, `kind`, or the default product kinds;
 - `record_key`, with its record-version resets;
 - account kinds reached only through their own account arms, never through a name or resource;
-- the product duplicate rules for retained snapshots and token-state-only rows;
+- the product duplicate rules for retained snapshots, token-state-only rows and ENSv2 pointers restated at a `TokenResource`. A registration-keyed read (`registration_id`, a `Resources` selector, or the address walk's `scope=registration`) keeps the restated pointer, because it cannot admit the pointer log's own row, which has no resource;
 - one winner among registry handoff copies, chosen over the same filters;
 - the cursor position in the shared history order;
 - `at` and `finality`, refused before either path reads.

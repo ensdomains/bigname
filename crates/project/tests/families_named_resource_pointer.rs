@@ -206,3 +206,80 @@ async fn migration_matches_baseline_resets_old_publication_and_is_idempotent() -
     );
     fixture.cleanup().await
 }
+
+/// A pointer-first ENSv2 registration of a token with no name: the pointer log's row has
+/// neither a name nor a resource, and its restatement at `TokenResource` has the resource only.
+/// F5 serves the resource's resolver from the restatement, with no named key. A later mount
+/// restates the pointer with the name, which moves the resource's pointer to the mount log and
+/// gives the name its key.
+#[tokio::test]
+async fn a_nameless_restated_resolver_is_the_resources_pointer_until_a_mount_names_it() -> Result<()>
+{
+    let fixture = Fixture::new("families_nameless_restated_pointer", 11).await?;
+    let resource = uuid(1);
+    fixture.resource(&resource).await?;
+    let name = format!("ens:0x{:064x}", 1);
+    fixture
+        .surface(&name, name.strip_prefix("ens:").unwrap())
+        .await?;
+    fixture
+        .event(
+            Event::new(
+                "pointer-log",
+                10,
+                2,
+                "ResolverChanged",
+                "ens_v2_registry_l1",
+            )
+            .after(json!({"source_event": "ResolverUpdated", "resolver": R1})),
+        )
+        .await?;
+    fixture
+        .event(
+            Event::new(
+                "ResolverChanged:linked-restatement:0x01",
+                10,
+                3,
+                "ResolverChanged",
+                "ens_v2_registry_l1",
+            )
+            .resource(&resource)
+            .after(json!({"source_event": "TokenResource", "resolver": R1})),
+        )
+        .await?;
+    fixture
+        .event(
+            Event::new(
+                "ResolverChanged:topology:0x01",
+                11,
+                0,
+                "ResolverChanged",
+                "ens_v2_registry_l1",
+            )
+            .resource(&resource)
+            .name(&name)
+            .after(json!({"source_event": "SubregistryUpdated", "resolver": R1})),
+        )
+        .await?;
+
+    fixture.apply(10, FamilyMode::Normal).await?;
+    let pointers = fixture.rows("project_resource_pointer").await?;
+    assert_eq!(pointers.len(), 1, "{pointers:#?}");
+    assert_eq!(pointers[0]["resolver_address"], R1);
+    assert_eq!(pointers[0]["pointer_position"]["block_number"], 10);
+    assert_eq!(pointers[0]["pointer_position"]["log_index"], 3);
+    assert!(
+        fixture.rows(TABLE).await?.is_empty(),
+        "no name, no named key"
+    );
+
+    fixture.apply(11, FamilyMode::Normal).await?;
+    let pointers = fixture.rows("project_resource_pointer").await?;
+    assert_eq!(pointers.len(), 1, "{pointers:#?}");
+    assert_eq!(pointers[0]["resolver_address"], R1);
+    assert_eq!(pointers[0]["pointer_position"]["block_number"], 11);
+    let named = fixture.rows(TABLE).await?;
+    assert_eq!(named.len(), 1, "{named:#?}");
+    assert_eq!(named[0]["resolver_address"], R1);
+    fixture.cleanup().await
+}

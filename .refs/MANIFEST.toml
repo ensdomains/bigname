@@ -85,7 +85,16 @@ authoritative_for = [
 [refs.ens_v2_sepolia_20261001]
 repo = "https://github.com/ensdomains/contracts-v2"
 commit = "07e55a056f5b6a9c90119f501bdd05714e67dddd"
-purpose = "Official 2026-10-01 Sepolia redeploy artifacts, receipts, compiler inputs and matching ENSv2 source; current Sepolia manifest authority."
+purpose = "Official 2026-10-01 Sepolia redeploy artifacts and matching ENSv2 source. It is superseded by the 2026-12-07 redeploy and is no longer manifest authority."
+authoritative_for = [
+  "ENSv2 Solidity semantics cited by docs and code comments where the cited lines are unchanged in the 2026-12-07 redeploy",
+  "The dropped 2026-10-01 deployment's own addresses and receipts, as history only",
+]
+
+[refs.ens_v2_sepolia_20261207]
+repo = "https://github.com/ensdomains/contracts-v2"
+commit = "2d1a5f274e412234055768ee10aa4aeb09f380b9"
+purpose = "Official 2026-12-07 Sepolia redeploy artifacts, receipts, compiler inputs and matching ENSv2 source. It is the current Sepolia manifest authority."
 authoritative_for = [
   "Official Sepolia addresses, deployment starts, proxy wiring, event ABI and contract implementation evidence",
 ]

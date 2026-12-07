@@ -18,11 +18,11 @@ const PARENT_OWNER: &str = "0x0000000000000000000000000000000000000061";
 const FIRST_OWNER: &str = "0x0000000000000000000000000000000000000062";
 const SECOND_OWNER: &str = "0x0000000000000000000000000000000000000063";
 const RESOLVER: &str = "0x0000000000000000000000000000000000000064";
-const BATCH_REGISTRAR: &str = "0x4a4c8b7cdab6b19dc2cdb417cdb53a2ccbaf5322";
-const ENS_V1_RESOLVER: &str = "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0";
+const BATCH_REGISTRAR: &str = "0xd8b9a9238df9b3624089dec79ddd2ebe43f668b9";
+const ENS_V1_RESOLVER: &str = "0x551480f1492c616526badad2c84ae3e13524c9f6";
 const LEASE: u64 = 2_000_000_000;
 /// The default bonus `preMigration.ts` adds on top of the v1 expiry.
-/// (upstream: .refs/ens_v2_sepolia_20261001/contracts/script/preMigration.ts:L754 @ ens_v2_sepolia_20261001@07e55a05)
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/script/preMigration.ts:L789 @ ens_v2_sepolia_20261207@2d1a5f27)
 const BONUS_PERIOD: u64 = 62 * 86_400;
 
 sol! {
@@ -441,8 +441,8 @@ async fn registry_only_resource_reopened_after_a_parent_zero_write_serves_only_i
 }
 
 /// The Sepolia Graveyard, which the ENSv1→ENSv2 migration manifest admits.
-/// (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/Graveyard.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
-const GRAVEYARD: &str = "0xb58a90a39d13cce1d0e192b5da5c47640855b04d";
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/Graveyard.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+const GRAVEYARD: &str = "0x561645a7a1a12da2224fcafbce6f53ba12aa38d6";
 
 /// FIRST_OWNER's `unwrap` of the wrapped child into the admitted Graveyard, the ENSv1→ENSv2
 /// migration's burn address for ENSv1 names. The locked receiver makes the same unwrap when it

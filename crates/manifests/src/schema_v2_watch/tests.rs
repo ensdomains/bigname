@@ -26,9 +26,9 @@ fn declared_resolver_implementations_compile_topic1_narrowed_upgraded_watches() 
     }
     assert_eq!(
         resolver.resolver_implementations[0].start_block,
-        Some(11_820_406)
+        Some(12_287_168)
     );
-    assert_eq!(implementations[0].start, 11_820_406);
+    assert_eq!(implementations[0].start, 12_287_168);
     assert!(matches!(
         &implementations[0].emitter,
         WatchEmitter::Implementation { family, implementation }
@@ -65,12 +65,12 @@ fn declared_resolver_implementations_compile_topic1_narrowed_upgraded_watches() 
     previous.insert(key.clone(), 0);
     assert!(watch_is_covered(Some(&previous), &key, 0));
     assert!(
-        watch_is_covered(Some(&previous), &key, 11_820_406),
+        watch_is_covered(Some(&previous), &key, 12_287_168),
         "raising an implementation's start is covered by its earlier entry"
     );
-    previous.insert(key.clone(), 11_820_406);
+    previous.insert(key.clone(), 12_287_168);
     assert!(
-        !watch_is_covered(Some(&previous), &key, 11_820_405),
+        !watch_is_covered(Some(&previous), &key, 12_287_167),
         "lowering an implementation's start widens"
     );
     let all_only = BTreeMap::from([(
@@ -187,8 +187,8 @@ fn ens_v2_registry_approvals_compile_family_wide_from_their_declared_start() -> 
                 ENS_V2_APPROVAL_START,
             ),
             (
-                address("0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4"),
-                11_820_399
+                address("0x8883ad83d864b980e4e59616064435a3e4e13da0"),
+                12_287_164
             ),
         ]),
         "discovered registries are watched from the event start, the declared ETHRegistry from its own"
@@ -211,9 +211,9 @@ fn ens_v2_registry_approvals_compile_family_wide_from_their_declared_start() -> 
         BTreeSet::from([(
             WatchEmitter::Address {
                 family: crate::ENS_V2_ROOT_SOURCE_FAMILY.to_owned(),
-                address: "0xb458d6a3a77919449d03e7a6903c26827c1ec43f".to_owned(),
+                address: "0x256e2630f8d137066320be9c5cd8fa9766e428f0".to_owned(),
             },
-            11_820_291
+            12_287_094
         )])
     );
     Ok(())
@@ -271,10 +271,10 @@ fn an_event_start_is_refused_where_no_family_wide_or_all_emitter_entry_compiles(
             ));
             let directory = root.join("ethereum/ens").join(family);
             std::fs::create_dir_all(&directory)?;
-            let manifest = std::fs::read_to_string(source.join(family).join("v2.toml"))?;
+            let manifest = std::fs::read_to_string(source.join(family).join("v3.toml"))?;
             let edited = manifest.replacen(event, &format!("{event}\nstart_block = 5"), 1);
             assert_ne!(edited, manifest);
-            std::fs::write(directory.join("v2.toml"), edited)?;
+            std::fs::write(directory.join("v3.toml"), edited)?;
             let loaded = crate::load_repository(&root);
             std::fs::remove_dir_all(&root)?;
             Ok(loaded)
@@ -489,12 +489,12 @@ fn user_registry_origin_metadata_widens_only_its_declared_address() -> Result<()
     assert_eq!(after.len(), 18);
     assert_eq!(added.len(), 2);
     for entry in &added {
-        assert_eq!(entry.start, 11_820_439);
+        assert_eq!(entry.start, 12_287_217);
         assert_eq!(
             entry.emitter,
             WatchEmitter::Address {
                 family: "ens_v2_migration_l1".to_owned(),
-                address: "0x9bd8a88719068d09ecee662f36c0e3856708366a".to_owned(),
+                address: "0xfbf40d9eb1938c88609144c0307343a0ff42d1f1".to_owned(),
             }
         );
     }
@@ -520,12 +520,12 @@ fn user_registry_origin_metadata_widens_only_its_declared_address() -> Result<()
             &PersistedWatchCoverage::new(),
             false
         )?,
-        Some(11_820_439)
+        Some(12_287_217)
     );
     println!(
         "registry_origin_watch_plan={}",
         serde_json::json!({
-            "before": before, "after": after, "added": added, "widening_start": 11_820_439
+            "before": before, "after": after, "added": added, "widening_start": 12_287_217
         })
     );
     Ok(())
