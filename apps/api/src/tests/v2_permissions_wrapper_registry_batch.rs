@@ -36,8 +36,10 @@ fn mixed_logs(nonempty: bool) -> Logs {
     }
     // Ordinary PARENT token grants provide visible cursor rows between the two root ids.
     // The conservative candidate bound below proves page_size=200 composes both roots
-    // together; page_size=1 reads at most two candidates at once.
-    for index in 0..24 {
+    // together; page_size=1 reads at most two candidates at once. The root ids derive from
+    // the registry addresses, and with the 2026-12-07 ETHRegistry 56 labels put five rows
+    // between them.
+    for index in 0..56 {
         logs.register(
             1,
             PARENT,

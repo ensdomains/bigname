@@ -13,6 +13,10 @@ const LEASE: &str = "850cba17-9ad5-5308-ac30-f6320ead6deb";
 const TRANSIENT_BINDING: &str = "a72322fd-2dbe-52d8-87cd-f492bcdb2e0c";
 /// The Sepolia `VerifiableFactory`, admitted through the migration family.
 const FACTORY: &str = "0xda70306c98e97ece36f997a21368e53298572991";
+/// The recorded history is the 2026-10-01 deployment's, replayed under its rebuilt profile, so
+/// its migration contracts are that deployment's. These shadow the parent's current addresses.
+const UNLOCKED_CONTROLLER: &str = "0x2a35b94df22cc7354570be2284655e2cdc0e64a2";
+const GRAVEYARD: &str = "0xb58a90a39d13cce1d0e192b5da5c47640855b04d";
 
 /// The recorded transaction's logs no manifest selects: the resolver proxy's `Initialized` and
 /// another contract's event captured with the receipt.

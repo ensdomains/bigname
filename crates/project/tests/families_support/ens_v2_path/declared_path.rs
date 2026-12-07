@@ -5,13 +5,15 @@ use super::{CHAIN, Fixture, OWNER, hash, json, uuid};
 use alloy_primitives::{U256, keccak256};
 use anyhow::Result;
 
-// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/RootRegistry.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
-const ROOT: &str = "0x256e2630f8d137066320be9c5cd8fa9766e428f0";
-// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
-pub const ETH: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
+// The path is the 2026-10-01 deployment's, kept as a test fixture. Storage still reviews that
+// deployment's rows, and `families_recorded_rows` holds the rows projected from this path.
+// (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/RootRegistry.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+const ROOT: &str = "0xb458d6a3a77919449d03e7a6903c26827c1ec43f";
+// (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+pub const ETH: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
 /// The deployment label of the reviewed Sepolia ETHRegistry (`lifecycle/policy.rs`,
 /// `DEPLOYMENTS`).
-const REVIEWED: &str = "ens_v2_sepolia_20261207";
+const REVIEWED: &str = "ens_v2_sepolia_20261001";
 
 pub async fn root_eth_entry(fixture: &Fixture) -> Result<()> {
     labelled_root_eth_entry(fixture, "fixture").await?;
@@ -59,7 +61,7 @@ async fn labelled_root_eth_entry(fixture: &Fixture, label: &str) -> Result<i64> 
     ] {
         let payload = json!({
             "manifest_version": 1, "namespace": "ens", "source_family": family,
-            "chain": CHAIN, "deployment_epoch": "ens_v2_sepolia_20261207",
+            "chain": CHAIN, "deployment_epoch": "ens_v2_sepolia_20261001",
             "rollout_status": "active", "contracts": [{
                 "role": role, "address": address, "proxy_kind": "none", "start_block": 0
             }]
@@ -100,7 +102,7 @@ async fn labelled_root_eth_entry(fixture: &Fixture, label: &str) -> Result<i64> 
 
     // Deployment registers eth with a zero resolver, ETHRegistry subregistry and max expiry.
     // No bob entry is created in ETHRegistry: that is the intended point of absence.
-    // (upstream: .refs/ens_v2_sepolia_20261207/contracts/deploy/01_ETHRegistry.ts:L50-L62 @ ens_v2_sepolia_20261207@2d1a5f27)
+    // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deploy/01_ETHRegistry.ts:L39-L51 @ ens_v2_sepolia_20261001@07e55a05)
     let token = format!(
         "{:#066x}",
         U256::from_be_bytes(*keccak256("eth")) >> 32 << 32
