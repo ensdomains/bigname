@@ -10,6 +10,9 @@ use bigname_interpret::{BatchRequest, Engine, RunMode};
 pub(super) use bigname_test_support::sepolia_profiles::checked_in_profile;
 use bigname_test_support::sepolia_profiles::{copy_dir, previous_profile};
 
+#[path = "v2_sepolia_redeploy_pointer_reads.rs"]
+mod pointer_reads;
+
 sol! {
     event Upgraded(address indexed implementation);
     event RegistryCreated();
@@ -739,8 +742,10 @@ async fn sepolia_redeploy_serves_names_only_the_dropped_registry_named_as_never_
 /// role grant and mint, unlike the 2026-10-01 registry, which minted first. This is the log
 /// order of `ETHRegistrar.register` in block 12287877, logs 209 to 214 of transaction
 /// 0x36979c7b8861a45da2b086da6c1fdb5843c45f866b658baa96dc0559e586dc57, with its owner, expiry,
-/// subregistry, resolver and role bits, under another label.
+/// subregistry, resolver and role bits, under another label. `control.eth`, one block later on
+/// the same registry, is registered in the 2026-10-01 mint-first order as the control.
 /// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L500-L518 @ ens_v2_sepolia_20261207@2d1a5f27)
+/// (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L500-L513 @ ens_v2_sepolia_20261001@07e55a05)
 #[tokio::test]
 async fn a_registration_in_the_redeploy_log_order_serves_its_owner_resolver_and_expiry()
 -> Result<()> {
@@ -750,6 +755,7 @@ async fn a_registration_in_the_redeploy_log_order_serves_its_owner_resolver_and_
     const RESOLVER: &str = "0x742391c65d06e5d98e78164e34a573f8bc15572f";
     const EXPIRY: u64 = 1_828_171_632;
     const REGISTERED: i64 = 12_287_877;
+    const CONTROL: i64 = REGISTERED + 1;
     let database = TestDatabase::new_migrated().await?;
     let pool = &database.pool;
     bigname_manifests::sync_schema_v2_repository(
@@ -758,9 +764,17 @@ async fn a_registration_in_the_redeploy_log_order_serves_its_owner_resolver_and_
     )
     .await?;
     let token_id = token("fresh");
+    let control_id = token("control");
     let roles = [20_usize, 24, 148, 152, 156]
         .iter()
         .fold(U256::ZERO, |bitmap, bit| bitmap | (U256::from(1) << *bit));
+    let control = pointer_reads::mint_first(
+        CONTROL,
+        control_id,
+        "control",
+        (OWNER, REGISTRAR, EXPIRY),
+        (SUBREGISTRY, RESOLVER, roles),
+    )?;
     seed_raw_facts(
         pool,
         [
@@ -834,7 +848,9 @@ async fn a_registration_in_the_redeploy_log_order_serves_its_owner_resolver_and_
                 }
                 .encode_log_data(),
             ),
-        ],
+        ]
+        .into_iter()
+        .chain(control),
     )
     .await?;
     complete_phases(pool).await?;
@@ -872,5 +888,11 @@ async fn a_registration_in_the_redeploy_log_order_serves_its_owner_resolver_and_
         assert_eq!(listed.len(), 1, "{kind}: {history:#}");
         assert_eq!(listed[0]["log_index"], log_index, "{kind}: {history:#}");
     }
+    pointer_reads::assert_each_scope_lists_each_pointer_change_once(
+        &database,
+        (REGISTERED, CONTROL),
+        RESOLVER,
+    )
+    .await?;
     database.cleanup().await
 }

@@ -277,3 +277,91 @@ async fn registrar_snapshots_are_omitted_before_product_paging_but_remain_in_dia
     database.cleanup().await?;
     result
 }
+
+/// The SQL of a history read built from `filter`, as the product page builds it.
+fn product_read_sql(filter: &EventHistoryReadFilter) -> String {
+    let mut query = QueryBuilder::<Postgres>::new("SELECT count(*)::bigint");
+    push_history_source_for_filter(&mut query, filter, true, false, false);
+    push_history_filters(&mut query, filter, true, ResolverSource::Condition);
+    push_product_history_duplicate_filter(&mut query, filter, true);
+    query.sql().to_owned()
+}
+
+/// A pointer-first ENSv2 registration's pointer rows have no resource, so registration-keyed
+/// reads cannot list them. Those reads keep the restatement at `TokenResource` instead. Every
+/// other read, the address walk and the stored event counts list the pointer log's row and leave
+/// the restatement out.
+#[test]
+fn only_registration_keyed_reads_keep_the_pointer_restatement() {
+    use super::super::{
+        EventHistoryResolverFilter, count_contract::block_event_counts_sql,
+        duplicates::push_fixed_product_history_duplicate_filter,
+        selectors::product_registration_history_selector,
+    };
+    const MARKER: &str = "Changed:linked-restatement:";
+    let resource = uuid::Uuid::from_u128(0x560);
+    let name = "ens:fresh.eth".to_owned();
+    let registration = EventHistoryReadFilter {
+        registration_id: Some(resource),
+        registration_id_is_public: true,
+        selectors: vec![product_registration_history_selector(
+            vec![resource],
+            vec![name.clone()],
+        )],
+        ..Default::default()
+    };
+    let registration_scope = EventHistoryReadFilter {
+        selectors: vec![HistorySelector::resources(vec![resource])],
+        ..Default::default()
+    };
+    for (read, filter) in [
+        ("registration_id", &registration),
+        ("name scope=registration", &registration_scope),
+    ] {
+        assert!(!product_read_sql(filter).contains(MARKER), "{read}");
+    }
+    let others = [
+        (
+            "name scope=name",
+            EventHistoryReadFilter {
+                selectors: vec![HistorySelector::logical_names(vec![name.clone()])],
+                ..Default::default()
+            },
+        ),
+        (
+            "name scope=both and ?name=",
+            EventHistoryReadFilter {
+                selectors: vec![HistorySelector::logical_names_or_resources(
+                    vec![name.clone()],
+                    vec![resource],
+                )],
+                ..Default::default()
+            },
+        ),
+        (
+            "contract_address",
+            EventHistoryReadFilter {
+                contract_address: Some("0x8883ad83d864b980e4e59616064435a3e4e13da0".to_owned()),
+                ..Default::default()
+            },
+        ),
+        (
+            "resolver",
+            EventHistoryReadFilter {
+                resolver: Some(EventHistoryResolverFilter {
+                    chain_id: "ethereum-sepolia".to_owned(),
+                    address: "0x742391c65d06e5d98e78164e34a573f8bc15572f".to_owned(),
+                }),
+                ..Default::default()
+            },
+        ),
+        ("unanchored", EventHistoryReadFilter::default()),
+    ];
+    for (read, filter) in &others {
+        assert!(product_read_sql(filter).contains(MARKER), "{read}");
+    }
+    let mut walk = QueryBuilder::<Postgres>::new("SELECT 1 FROM normalized_events ne WHERE TRUE");
+    push_fixed_product_history_duplicate_filter(&mut walk);
+    assert!(walk.sql().contains(MARKER), "address walk");
+    assert!(block_event_counts_sql().contains(MARKER), "stored counts");
+}
