@@ -3231,8 +3231,9 @@ async fn registration_history_excludes_record_writes_attributed_to_another_lease
 
 /// A later registration's resource-less rows that precede its own binding, under an older
 /// registration whose binding of the name is still open. An ENSv2 registration of a name whose
-/// ENSv1 lease binding is open, as a migration leaves it, opens its binding at `TokenResource`
-/// and closes the lease's there. The pending `RegistrationGranted` of its `LabelRegistered` sits
+/// ENSv1 lease binding is open, as a migration leaves it, opens its own binding at
+/// `TokenResource`. That closure is scoped to the ENSv2 arm, so the lease's binding stays open
+/// past it until the ENSv1 side closes it. The pending `RegistrationGranted` of its `LabelRegistered` sits
 /// before `TokenResource` in both registry orders, and a 2026-12-07 registration's pointer rows
 /// do too. A resource-less row belongs to a registration while one of its bindings is active at
 /// the row's time, so the lease's registration read lists both. This records that behaviour,
