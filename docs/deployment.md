@@ -7654,8 +7654,11 @@ What the build changes:
   but no resource. Interpret now restates each pointer the token holds, with the resource, at
   the `TokenResource` log that links the registration. Project serves the name's resolver from
   the restated row. The subregistry, which Project keys by name, is already written by the early
-  row, and the restated row writes the same value. Product history and its stored event counts leave the
-  restated rows out, so each change is listed once, at its own log. A registry that mints
+  row, and the restated row writes the same value. Name, contract, resolver and address history
+  and the stored event counts leave the restated rows out, so each lists a change once, at its
+  own log. Registration-keyed history (`registration_id` and a name's `scope=registration`)
+  cannot admit the pointer log's row, which has no resource, and lists the restated row
+  instead, once, at the `TokenResource` log. A registry that mints
   first, as every mainnet registry does, gets no restated row, and its rows are unchanged.
 - It rotates the [interpreter content hash](glossary.md#interpreter-content-hash) and the
   [projection content hash](glossary.md#projection-content-hash) for every chain. The manifest
@@ -7691,8 +7694,8 @@ Checks after the redo:
 - `nick.eth` serves `expires_at` `1804458182`.
 - No normalized event from the dropped ETHRegistry `0xd4ebcbbd…` carries a logical name.
 - A `.eth` name registered through the new ETHRegistrar serves its owner, its resolver and its
-  subregistry from the restated pointer rows, and its history lists each pointer change once,
-  at the pointer log.
+  subregistry from the restated pointer rows. Its name history lists each pointer change once,
+  at the pointer log, and its registration history once, at the `TokenResource` log.
 - An `eth_call` of `ROOT_REGISTRY()` on the entrypoint proxy
   `0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe` returns `0x256e2630…`.
 

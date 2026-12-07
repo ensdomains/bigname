@@ -76,9 +76,18 @@ pub(super) fn push_fixed_duplicate_filter(
         " AND @ROW@.event_identity NOT LIKE '%:ResolverChanged:registry-read:%'",
         row_alias,
     ));
-    // An ENSv2 registration's resolver or subregistry restated at its `TokenResource` repeats
-    // the pointer log that set it (adapters `v2_registry/transfer/pointer_link.rs`). The marker
-    // matches both kinds and nothing else.
+}
+
+/// Leaves out an ENSv2 registration's resolver or subregistry restated at its `TokenResource`,
+/// for a row aliased `row_alias`. The restatement repeats the pointer log that set it (adapters
+/// `v2_registry/transfer/pointer_link.rs`), so a read that lists the pointer log's row, and every
+/// stored count, leaves it out. A registration-keyed read cannot list the pointer log's row,
+/// which has no resource, and keeps the restatement instead (`duplicates.rs`). The marker matches
+/// both kinds and nothing else.
+pub(super) fn push_pointer_restatement_filter(
+    builder: &mut QueryBuilder<'_, Postgres>,
+    row_alias: &str,
+) {
     builder.push(aliased(
         " AND @ROW@.event_identity NOT LIKE '%Changed:linked-restatement:%'",
         row_alias,
@@ -169,6 +178,7 @@ pub fn block_event_counts_sql() -> String {
     ));
     push_history_canonicality_filter(&mut builder, true);
     push_fixed_duplicate_filter(&mut builder, "ne");
+    push_pointer_restatement_filter(&mut builder, "ne");
     push_handoff_head(
         &mut builder,
         "ne",

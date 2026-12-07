@@ -1000,9 +1000,12 @@ product-visible. An ENSv2 registry that emits a registration's `SubregistryUpdat
 `ResolverUpdated` before its `TokenResource`, as the 2026-12-07 Sepolia registries do, leaves
 those pointer rows without a resource. Interpret restates each pointer, with the resource, at
 the `TokenResource` log. Project keys the resolver by that row. It keys the subregistry by
-name, so the early row already writes it, and the restated row writes the same value. Product history suppresses
-the restated row, so the change is listed once, at the pointer log. Raw diagnostics returns
-both. Consumer visibility is applied before candidate evidence can
+name, so the early row already writes it, and the restated row writes the same value. Name,
+contract, resolver and address history leave the restated row out, so each lists the change
+once, at the pointer log. Registration-keyed history, `GET /v1/events?registration_id=` and a
+name's `scope=registration`, cannot admit the pointer log's row, which has no resource, so it
+lists the restated row instead: once, at the `TokenResource` log, with the registration. Raw
+diagnostics returns both. Consumer visibility is applied before candidate evidence can
 contribute an address anchor and again when rows are selected. Name and resource
 anchors are constructed from readable bindings before row selection. Product
 duplicate suppression then runs before cursor validation, summary calculation,

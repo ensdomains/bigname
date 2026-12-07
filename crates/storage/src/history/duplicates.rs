@@ -2,7 +2,7 @@ use sqlx::{Postgres, QueryBuilder};
 
 use super::{
     EventHistoryReadFilter, count_contract, paging::push_history_filters,
-    resolver_source::push_history_source_for_filter,
+    resolver_source::push_history_source_for_filter, selectors::HistorySelector,
 };
 
 pub(super) fn push_product_history_duplicate_filter<'a>(
@@ -21,7 +21,10 @@ pub(super) fn push_product_history_duplicate_filter_for_alias<'a>(
     canonical_only: bool,
     row_alias: &str,
 ) {
-    push_fixed_product_history_duplicate_filter_for_alias(builder, row_alias);
+    count_contract::push_fixed_duplicate_filter(builder, row_alias);
+    if !reads_by_registration(filter) {
+        count_contract::push_pointer_restatement_filter(builder, row_alias);
+    }
     // Retain the sole clear in a resource-scoped request and keep selection before paging.
     count_contract::push_handoff_head(builder, row_alias, "");
     let resolver_source =
@@ -44,6 +47,18 @@ pub(super) fn push_fixed_product_history_duplicate_filter_for_alias(
     row_alias: &str,
 ) {
     count_contract::push_fixed_duplicate_filter(builder, row_alias);
+    count_contract::push_pointer_restatement_filter(builder, row_alias);
+}
+
+/// Whether the read selects rows by registration: a `registration_id` read, or a name's
+/// `scope=registration` history. A pointer-first ENSv2 registration's pointer log rows have no
+/// resource, so such a read lists each change through its restatement at `TokenResource`.
+fn reads_by_registration(filter: &EventHistoryReadFilter) -> bool {
+    filter.registration_id.is_some()
+        || filter
+            .selectors
+            .iter()
+            .any(|selector| matches!(selector, HistorySelector::Resources(_)))
 }
 
 #[cfg(test)]
