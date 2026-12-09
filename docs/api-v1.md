@@ -1399,8 +1399,9 @@ input is.
 
 When the reverse resolver returns a name over either bound to a verified read, the verified answer is the one an
 unnormalizable name gets: `not_found` with `failure_reason`
-`claim_name_not_normalizable`. When the stored name is over 4,096 bytes, the
-indexed answer is `invalid_name` with no `raw_claim_name`.
+`claim_name_not_normalizable`. When the stored primary name, the claimed name or
+the name its resolver returned, is over 4,096 bytes, the indexed answer is
+`invalid_name` with no `raw_claim_name`.
 
 The bracketed spelling is another way to name the node, not a separate name:
 every route reads the node exactly as it reads the node's plain spelling, with
