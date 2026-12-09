@@ -5,6 +5,7 @@
 //! stored normalization. The result is the pre-hydration claim; the primary-name reader applies
 //! the hydration overlay (`primary.rs`).
 use anyhow::{Context, Result};
+use bigname_domain::name_input::MAX_NAME_INPUT_BYTES;
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, Row};
 
@@ -187,8 +188,17 @@ fn assemble_claim(
         .and_then(|claim| claim.after_state.get("raw_name"))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // A claim over the name input bound is served as an invalid name with no raw spelling.
+    let over_bound = raw_name
+        .as_ref()
+        .is_some_and(|name| name.len() > MAX_NAME_INPUT_BYTES);
+    let status = if over_bound && status == "success" {
+        "invalid_name".to_owned()
+    } else {
+        status
+    };
     let raw_claim_name = match status.as_str() {
-        "success" | "invalid_name" => raw_name.clone(),
+        "success" | "invalid_name" if !over_bound => raw_name.clone(),
         _ => None,
     };
     let claim_name_is_normalized = status == "success"

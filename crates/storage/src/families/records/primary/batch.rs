@@ -5,7 +5,10 @@ use anyhow::Result;
 use serde_json::json;
 use sqlx::{PgConnection, Row};
 
-use super::{DEFAULT_COIN_TYPE, addr_reverse_has_resolver, apply_hydration, has_resolver, stamp};
+use super::{
+    DEFAULT_COIN_TYPE, MAX_HYDRATED_NAME_BYTES, addr_reverse_has_resolver, apply_hydration,
+    has_resolver, stamp,
+};
 use crate::{
     PrimaryNameCurrentSnapshot, ReverseIdentityStorageInput,
     families::{
@@ -74,7 +77,10 @@ pub(crate) async fn load(
     let hydrated = sqlx::query(
         "/* storage:families.records.primary_hydration_batch */
          SELECT tuple.chain_id, tuple.address, tuple.namespace, tuple.coin_type,
-                tuple.hydrated_name, tuple.attempt_block, tuple.attempt_hash, tuple.baseline
+                CASE WHEN octet_length(tuple.hydrated_name) <= $2 THEN tuple.hydrated_name END
+                    AS hydrated_name,
+                octet_length(tuple.hydrated_name) > $2 AS hydrated_name_over_bound,
+                tuple.attempt_block, tuple.attempt_hash, tuple.baseline
          FROM jsonb_to_recordset($1::jsonb) AS request(
              chain_id text, address text, namespace text, coin_type text,
              reverse_node text, resolver_address text)
@@ -87,7 +93,7 @@ pub(crate) async fn load(
                          AND lineage.block_number = tuple.attempt_block
                          AND lineage.block_hash = tuple.attempt_hash
                          AND lineage.canonicality_state IN ('canonical', 'safe', 'finalized'))",
-    ).bind(json!(requests)).fetch_all(&mut *conn).await?;
+    ).bind(json!(requests)).bind(MAX_HYDRATED_NAME_BYTES).fetch_all(&mut *conn).await?;
     for (key, claim) in &mut claims {
         stamp(&mut claim.snapshot, &publications[&key.0]);
     }
