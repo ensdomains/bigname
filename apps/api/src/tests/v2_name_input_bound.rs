@@ -422,3 +422,76 @@ async fn v2_byte_bound_on_stored_primary_names() -> Result<()> {
 
     database.cleanup().await
 }
+
+// An event-backed claim over the bound, with no hydration, is served as an invalid claim with no
+// raw spelling echoed, whether its spelling is its own normalized form or not.
+#[tokio::test]
+async fn v2_byte_bound_on_event_backed_primary_names() -> Result<()> {
+    let database = TestDatabase::new_migrated().await?;
+    database
+        .seed_snapshot_selector_chain_positions(&json!({
+            "ethereum": {
+                "chain_id": "ethereum-mainnet",
+                "block_number": 21_000_005,
+                "block_hash": "0xprimary-claim-bound",
+                "timestamp": "2026-04-17T00:00:05Z"
+            }
+        }))
+        .await?;
+    let address = V2_ON_DEMAND_PRIMARY_NAME_ADDRESS;
+    publish_primary_claim(&database.lookup_pool, "ens", address, b"taytems.eth").await?;
+    let claim: String = sqlx::query_scalar(
+        "SELECT claim_event_identity FROM bigname_phase.project_claim_normalization
+         WHERE normalized_name = 'taytems.eth'",
+    )
+    .fetch_one(&database.lookup_pool)
+    .await?;
+    let at_bound = byte_bound_ascii_name(MAX_NAME_INPUT_BYTES);
+    let over_bound = byte_bound_ascii_name(MAX_NAME_INPUT_BYTES + 1);
+    let mut uppercase = over_bound.clone();
+    uppercase.replace_range(0..1, "A");
+    let uri = format!("/v1/addresses/{address}/primary-name?source=indexed");
+
+    let mut answers = Vec::new();
+    // (the claim event's spelling, its stored normalized form)
+    for (raw, normalized) in [
+        (at_bound.as_str(), at_bound.as_str()),
+        (over_bound.as_str(), over_bound.as_str()),
+        (uppercase.as_str(), over_bound.as_str()),
+    ] {
+        let updated = sqlx::query(
+            "UPDATE bigname_phase.normalized_events
+             SET after_state = jsonb_set(after_state, '{raw_name}', to_jsonb($1::text))
+             WHERE event_identity = $2",
+        )
+        .bind(raw)
+        .bind(&claim)
+        .execute(&database.lookup_pool)
+        .await?
+        .rows_affected();
+        assert_eq!(updated, 1, "the claim has one event");
+        sqlx::query(
+            "UPDATE bigname_phase.project_claim_normalization
+             SET status = 'success', normalized_name = $1
+             WHERE claim_event_identity = $2",
+        )
+        .bind(normalized)
+        .bind(&claim)
+        .execute(&database.lookup_pool)
+        .await?;
+        let (status, body) = read_family_response(&database, &uri).await?;
+        assert_eq!(status, StatusCode::OK, "{body:#}");
+        answers.push(body["data"]["answers"].clone());
+    }
+
+    assert_eq!(
+        answers,
+        [
+            json!([{"source": "indexed", "status": "ok", "name": at_bound}]),
+            json!([{"source": "indexed", "status": "invalid_name"}]),
+            json!([{"source": "indexed", "status": "invalid_name"}]),
+        ]
+    );
+
+    database.cleanup().await
+}
