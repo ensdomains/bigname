@@ -1,4 +1,5 @@
 use anyhow::Result;
+use bigname_domain::name_input::MAX_NAME_INPUT_BYTES;
 use serde_json::json;
 
 use crate::{
@@ -244,6 +245,119 @@ async fn primary_batch_matches_individual_across_reverse_node_resolvers() -> Res
                 addr(5, "not_found", None),
                 default("default6.eth"),
                 default("default7.eth"),
+            ]
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// A valid ASCII name of exactly `len` bytes: 63-letter labels under `eth`.
+fn ascii_name_of_len(len: usize) -> String {
+    let mut name = (0..len - ".eth".len())
+        .map(|index| if index % 64 == 63 { '.' } else { 'a' })
+        .collect::<String>();
+    name.push_str(".eth");
+    assert_eq!(name.len(), len);
+    name
+}
+
+// A stored hydrated name over the bound is served as an invalid claim with no raw name, as one the
+// normalizer refuses is, but without normalizing it: the over-bound name is valid, so only the
+// bound can make it invalid. Both readers, single and batched, agree.
+#[tokio::test]
+async fn byte_bound_on_stored_hydrated_names() -> Result<()> {
+    with_fixture("primary_hydrated_bound", async |pool, _| {
+        let (block, hash): (i64, String) = sqlx::query_as(
+            "SELECT block_number, block_hash FROM bigname_phase.chain_lineage
+             WHERE chain_id = $1 AND canonicality_state IN ('canonical', 'safe', 'finalized')
+             ORDER BY block_number LIMIT 1",
+        )
+        .bind(CHAIN)
+        .fetch_one(pool)
+        .await?;
+        let at_bound = ascii_name_of_len(MAX_NAME_INPUT_BYTES);
+        let over_bound = ascii_name_of_len(MAX_NAME_INPUT_BYTES + 1);
+        let hydrated = [at_bound.as_str(), "bad name.eth", over_bound.as_str()];
+        let addresses = (1..=hydrated.len())
+            .map(|n| format!("0x{n:040x}"))
+            .collect::<Vec<_>>();
+        for (index, name) in hydrated.into_iter().enumerate() {
+            let address = &addresses[index];
+            let node = addr_reverse_node(address);
+            sqlx::query(
+                "INSERT INTO bigname_phase.project_registry_pointer
+                 (chain_id, namespace, node, block_number, event_identity, resolver_address,
+                  source_family)
+                 VALUES ($1, 'ens', $2, $3, $4, $5, 'ens_v1_registry_l1')",
+            )
+            .bind(CHAIN)
+            .bind(&node)
+            .bind(block)
+            .bind(format!("primary-bound-pointer:{index}"))
+            .bind(RESOLVER)
+            .execute(pool)
+            .await?;
+            let identity = format!("primary-bound-claim:{index}");
+            sqlx::query(
+                "INSERT INTO bigname_phase.project_reverse_tuple
+                 (address, coin_type, namespace, chain_id, block_number, event_identity,
+                  reverse_position, reverse_node, source_event, hydrated_name, attempt_block,
+                  attempt_hash, baseline)
+                 VALUES ($1, '60', 'ens', $2, $3, $4, $5, $6, 'ReverseClaimed', $7, $3, $8, $9)",
+            )
+            .bind(address)
+            .bind(CHAIN)
+            .bind(block)
+            .bind(&identity)
+            .bind(json!({"block_number": block, "event_identity": identity}))
+            .bind(&node)
+            .bind(name)
+            .bind(&hash)
+            .bind(json!({"reverse_node": node, "resolver_address": RESOLVER}))
+            .execute(pool)
+            .await?;
+        }
+        let inputs = addresses
+            .iter()
+            .map(|address| ReverseIdentityStorageInput {
+                address: address.clone(),
+                coin_type: "60".to_owned(),
+                roles: ReverseIdentityRoles::Both,
+                page_size: 10,
+                cursor: None,
+            })
+            .collect::<Vec<_>>();
+        let namespaces = vec!["ens".to_owned()];
+        let chains = vec![CHAIN.to_owned()];
+        let mut snapshot = crate::families::read_snapshot(pool).await?;
+        let batched =
+            super::batch::load(&mut snapshot, &inputs, &namespaces, Some(&chains)).await?;
+        let mut served = Vec::new();
+        for (input, actual) in inputs.iter().zip(batched) {
+            let expected = super::load_family_primary_name_snapshots_on(
+                &mut snapshot,
+                &input.address,
+                &[("ens".to_owned(), "60".to_owned())],
+                Some(&chains),
+            )
+            .await?;
+            assert_eq!(actual, expected, "{}", input.address);
+            served.push(actual.into_values().next().map(|claim| {
+                (
+                    claim.row.claim_status.as_str(),
+                    claim.row.raw_claim_name,
+                    claim.normalized_claim_name,
+                )
+            }));
+        }
+        snapshot.commit().await?;
+        assert_eq!(
+            served,
+            vec![
+                Some(("success", Some(at_bound.clone()), Some(at_bound))),
+                Some(("invalid_name", Some("bad name.eth".to_owned()), None)),
+                Some(("invalid_name", None, None)),
             ]
         );
         Ok(())
