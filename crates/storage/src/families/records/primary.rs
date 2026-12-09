@@ -220,7 +220,10 @@ async fn hydrate(
 ) -> Result<()> {
     let row = sqlx::query(
         "/* storage:families.records.primary_hydration */
-         SELECT tuple.hydrated_name, tuple.attempt_block, tuple.attempt_hash, tuple.baseline
+         SELECT CASE WHEN octet_length(tuple.hydrated_name) <= $7 THEN tuple.hydrated_name END
+                    AS hydrated_name,
+                octet_length(tuple.hydrated_name) > $7 AS hydrated_name_over_bound,
+                tuple.attempt_block, tuple.attempt_hash, tuple.baseline
          FROM bigname_phase.project_reverse_tuple tuple
          WHERE tuple.address = $1 AND tuple.namespace = $2 AND tuple.coin_type = $3
            AND tuple.chain_id = $4 AND tuple.hydrated_name IS NOT NULL
@@ -253,6 +256,7 @@ async fn hydrate(
             .get("resolver_address")
             .and_then(Value::as_str),
     )
+    .bind(MAX_HYDRATED_NAME_BYTES)
     .fetch_optional(&mut *conn)
     .await
     .context("failed to load the reverse tuple hydration")?;
@@ -262,12 +266,22 @@ async fn hydrate(
     }
 }
 
+/// A hydrated name over the name input bound is not loaded: both hydration statements select it as
+/// null and flag it, and it is served as an invalid claim with no raw name.
+pub(super) const MAX_HYDRATED_NAME_BYTES: i32 =
+    bigname_domain::name_input::MAX_NAME_INPUT_BYTES as i32;
+
 fn apply_hydration(
     chain_id: &str,
     claim: &mut PrimaryNameCurrentSnapshot,
     row: &sqlx::postgres::PgRow,
 ) -> Result<()> {
-    let name: String = row.try_get("hydrated_name")?;
+    let over_bound: bool = row.try_get("hydrated_name_over_bound")?;
+    let name: Option<String> = if over_bound {
+        None
+    } else {
+        Some(row.try_get("hydrated_name")?)
+    };
     let block: i64 = row.try_get("attempt_block")?;
     let hash: String = row.try_get("attempt_hash")?;
     let prepared_baseline: Value = row.try_get("baseline")?;
@@ -278,16 +292,16 @@ fn apply_hydration(
         "unsupported_reason": prepared_baseline.get("unsupported_reason").cloned().unwrap_or(Value::Null),
     });
     // The served classification of a hydrated name.
-    let (status, raw, normalized) = if name.trim().is_empty() {
-        (PrimaryNameClaimStatus::NotFound, None, false)
-    } else {
-        match bigname_domain::normalization::normalize_name(&name) {
+    let (status, raw, normalized) = match name {
+        None => (PrimaryNameClaimStatus::InvalidName, None, false),
+        Some(name) if name.trim().is_empty() => (PrimaryNameClaimStatus::NotFound, None, false),
+        Some(name) => match bigname_domain::normalization::normalize_name(&name) {
             Ok(normalized) => {
                 let exact = normalized.normalized_name.as_bytes() == name.as_bytes();
                 (PrimaryNameClaimStatus::Success, Some(name), exact)
             }
             Err(_) => (PrimaryNameClaimStatus::InvalidName, Some(name), false),
-        }
+        },
     };
     claim.row.claim_status = status;
     claim.row.raw_claim_name = raw;

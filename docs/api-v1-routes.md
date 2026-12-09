@@ -4656,7 +4656,10 @@ introduces it rebuilds Project from full history before serving the option; see
 - Request parameters: query `q`, `match=prefix|contains` default `prefix`,
   `namespace`, `cursor`, `page_size`, and optional `finality=latest`. `at` and
   historical `finality` values are rejected by the shared latest-state
-  collection rule.
+  collection rule. `q` is held to the byte bounds of
+  [name inputs](api-v1.md#name-inputs) before it is normalized: over 4,096
+  bytes, or with a label over 1,024 bytes, it is refused with
+  `400 invalid_input`.
 - Response shape: `data` is an array of record-shaped name search results in
   dictionary vocabulary. Each result is built only from the selected current
   registration: a migrated name uses its ENSv2 owner, manager, status, and

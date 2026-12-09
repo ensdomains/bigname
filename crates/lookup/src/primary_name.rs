@@ -2,7 +2,7 @@ use std::future::Future;
 
 use serde_json::{Value, json};
 
-use bigname_domain::normalization::normalize_name;
+use bigname_domain::{name_input::exceeded_name_input_bound, normalization::normalize_name};
 
 use crate::{
     ChainRpcUrls, LookupError, LookupPosition, LookupRecordStatus, RecordSelector, Result,
@@ -223,6 +223,12 @@ enum ReverseClaimNormalization {
 fn normalized_reverse_claim(raw_name: &str) -> ReverseClaimNormalization {
     if raw_name.trim().is_empty() {
         return ReverseClaimNormalization::NotFound;
+    }
+    if exceeded_name_input_bound(raw_name).is_some() {
+        return ReverseClaimNormalization::Invalid {
+            normalized_name: None,
+            failure_reason: "claim_name_not_normalizable",
+        };
     }
     let normalized = match normalize_name(raw_name) {
         Ok(normalized) => normalized.normalized_name,
@@ -525,3 +531,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "primary_name_bound_tests.rs"]
+mod bound_tests;
