@@ -240,6 +240,16 @@ pub(super) async fn assert_each_scope_lists_each_pointer_change_once(
 /// A registry nothing mounts until `parent.eth` points at it, so its token has no name when it
 /// registers, pointer first.
 const CHILD: &str = "0x00000000000000000000000000000000000000d7";
+/// The registrant of every registration in the unnamed-token test.
+const OWNER: &str = "0x00000000000000000000000000000000000000a7";
+/// A registry nothing ever mounts, so its token never has a name.
+const NEVER_MOUNTED: &str = "0x00000000000000000000000000000000000000d8";
+/// The holder `b` is transferred to. The transfer is its only anchor, and that anchor has a
+/// resource and no name.
+const RECEIVER: &str = "0x00000000000000000000000000000000000000b7";
+/// A registry `alpha.eth` mounts when `x` registers in it, and `beta.eth` mounts after
+/// `alpha.eth` lets it go, so the registration is read today under a name other than its first.
+const REMOUNTED: &str = "0x00000000000000000000000000000000000000d9";
 const UNNAMED_RESOLVER: &str = "0x00000000000000000000000000000000000000e7";
 
 /// A pointer-first registration of `label` in `registry` at `block`, without roles or mint:
@@ -289,10 +299,15 @@ fn pointer_first(
 /// Codex 4830646574 through the routes. `a` registers pointer first in `CHILD` while nothing
 /// mounts it, so it has no name, and `Fresh` registers pointer first in the ETHRegistry, where
 /// its label does not normalize, so it has a shadow name only. Each pointer change of `a` is
-/// listed once by every read: registration-keyed reads list the restatement at `TokenResource`
-/// (log 2) and the mount's row, and name, contract and resolver reads list the pointer log's
-/// row (log 1) or the mount's. The shadow-named change is listed once by the contract and
-/// resolver reads, which leave its restatement out.
+/// listed once by every read that lists it. The pointer log's row (log 1) has no name and no
+/// resource, so only contract and resolver reads list it. Its restatement at `TokenResource`
+/// (log 2) has the resource only, so registration-keyed reads and every read of the name or its
+/// resources list it, with the mount's row. The name's `scope=name` history lists the mount's
+/// row only. The shadow-named change is listed once by the contract and resolver reads and by
+/// the owner's walk, which leave its restatement out. `b` registers pointer first in a registry
+/// nothing ever mounts and moves to `RECEIVER`, whose address read lists its change once. `x`
+/// registers under `alpha.eth`, and its registry moves to `beta.eth`: every read of
+/// `x.beta.eth` but `scope=name` lists its change once.
 #[tokio::test]
 async fn an_unnamed_pointer_first_registration_lists_each_pointer_change_once() -> Result<()> {
     const ANNOUNCED: i64 = 12_287_870;
@@ -300,6 +315,12 @@ async fn an_unnamed_pointer_first_registration_lists_each_pointer_change_once() 
     const SHADOWED: i64 = ANNOUNCED + 2;
     const PARENT: i64 = ANNOUNCED + 3;
     const MOUNTED: i64 = ANNOUNCED + 4;
+    const UNMOUNTED: i64 = ANNOUNCED + 5;
+    const MOVED: i64 = ANNOUNCED + 6;
+    const MOUNTED_A: i64 = ANNOUNCED + 7;
+    const RENAMED: i64 = ANNOUNCED + 8;
+    const UNMOUNTED_A: i64 = ANNOUNCED + 9;
+    const MOUNTED_B: i64 = ANNOUNCED + 10;
     let database = TestDatabase::new_migrated().await?;
     let pool = &database.pool;
     bigname_manifests::sync_schema_v2_repository(
@@ -315,6 +336,12 @@ async fn an_unnamed_pointer_first_registration_lists_each_pointer_change_once() 
             RegistryCreated {}.encode_log_data(),
         ),
         (ANNOUNCED, CHILD, RegistryCreated {}.encode_log_data()),
+        (
+            ANNOUNCED,
+            NEVER_MOUNTED,
+            RegistryCreated {}.encode_log_data(),
+        ),
+        (ANNOUNCED, REMOUNTED, RegistryCreated {}.encode_log_data()),
     ];
     facts.extend(pointer_first(CHILD, "a", REGISTERED)?);
     facts.extend(pointer_first(NEW_REGISTRY, "Fresh", SHADOWED)?);
@@ -341,6 +368,50 @@ async fn an_unnamed_pointer_first_registration_lists_each_pointer_change_once() 
         }
         .encode_log_data(),
     ));
+    facts.extend(pointer_first(NEVER_MOUNTED, "b", UNMOUNTED)?);
+    facts.push((
+        MOVED,
+        NEVER_MOUNTED,
+        TransferSingle {
+            operator: owner,
+            from: owner,
+            to: RECEIVER.parse()?,
+            id: token("b"),
+            value: U256::from(1),
+        }
+        .encode_log_data(),
+    ));
+    let mount = |parent: &str, subregistry: &str| -> Result<alloy_primitives::LogData> {
+        Ok(SubregistryUpdated {
+            tokenId: token(parent),
+            subregistry: subregistry.parse()?,
+            sender: owner,
+        }
+        .encode_log_data())
+    };
+    for parent in ["alpha", "beta"] {
+        facts.push((
+            MOUNTED_A,
+            NEW_REGISTRY,
+            LabelRegistered {
+                tokenId: token(parent),
+                labelHash: keccak256(parent.as_bytes()),
+                label: parent.to_owned(),
+                owner,
+                expiry: u64::MAX,
+                sender: owner,
+            }
+            .encode_log_data(),
+        ));
+    }
+    facts.push((MOUNTED_A, NEW_REGISTRY, mount("alpha", REMOUNTED)?));
+    facts.extend(pointer_first(REMOUNTED, "x", RENAMED)?);
+    facts.push((
+        UNMOUNTED_A,
+        NEW_REGISTRY,
+        mount("alpha", "0x0000000000000000000000000000000000000000")?,
+    ));
+    facts.push((MOUNTED_B, NEW_REGISTRY, mount("beta", REMOUNTED)?));
     seed_raw_facts(pool, facts).await?;
     complete_phases(pool).await?;
     interpret_and_project(pool, RunMode::Normal).await?;
@@ -362,14 +433,109 @@ async fn an_unnamed_pointer_first_registration_lists_each_pointer_change_once() 
         let rows = page["data"].as_array().map_or(0, Vec::len);
         assert_eq!(page["page"]["total_count"], json!(rows), "{uri}: {page:#}");
     }
+    let uri = "/v1/names/a.parent.eth/history?scope=name&include=raw&page_size=200";
+    let page = read(&database, uri).await?;
+    expect(&page, uri, REGISTERED, &[], None);
+    expect(&page, uri, MOUNTED, &[("ResolverChanged", 0)], None);
+    // A read of the name or its resources contains the registration's rows: no copy of the
+    // change at REGISTERED has the name, so the read keeps the nameless restatement.
     for uri in [
-        "/v1/names/a.parent.eth/history?scope=name&include=raw&page_size=200",
-        "/v1/names/a.parent.eth/history?scope=both&include=raw&page_size=200",
+        "/v1/names/a.parent.eth/history?scope=both&include=raw,total_count&page_size=200",
+        "/v1/events?name=a.parent.eth&include=raw,total_count&page_size=200",
     ] {
         let page = read(&database, uri).await?;
-        expect(&page, uri, REGISTERED, &[], None);
+        expect(&page, uri, REGISTERED, &[("ResolverChanged", 2)], None);
         expect(&page, uri, MOUNTED, &[("ResolverChanged", 0)], None);
+        let rows = page["data"].as_array().map_or(0, Vec::len);
+        assert_eq!(page["page"]["total_count"], json!(rows), "{uri}: {page:#}");
     }
+    // The owner's address history, and `/v1/events?address=`, which pages through the same walk
+    // in `scope=both`, reach `a` through its resource, which the mount's grant names the owner
+    // of. The owner's other names have rows at MOUNTED too, so only `a`'s kind is read there.
+    for uri in [
+        format!("/v1/addresses/{OWNER}/history?scope=registration&include=raw&page_size=200"),
+        format!("/v1/addresses/{OWNER}/history?scope=both&include=raw&page_size=200"),
+        format!("/v1/events?address={OWNER}&include=raw&page_size=200"),
+    ] {
+        let page = read(&database, &uri).await?;
+        expect(&page, &uri, REGISTERED, &[("ResolverChanged", 2)], None);
+        assert_eq!(
+            kind_logs(&page, MOUNTED, "ResolverChanged"),
+            [0_i64],
+            "{uri}: {page:#}"
+        );
+    }
+    // `Fresh`'s pointer log row has its shadow name, which its registration's grant gives the owner
+    // as an anchor. The owner's walk lists that row and leaves out the restatement, which
+    // carries the same shadow name: one copy.
+    for uri in [
+        format!("/v1/addresses/{OWNER}/history?scope=both&include=raw&page_size=200"),
+        format!("/v1/events?address={OWNER}&include=raw&page_size=200"),
+    ] {
+        let page = read(&database, &uri).await?;
+        expect(&page, &uri, SHADOWED, &[("ResolverChanged", 1)], None);
+    }
+    // `RECEIVER`'s only anchor is `b`'s resource, with no name. A resolver keeps
+    // `/v1/events?address=` off the walk, so the address anchors alone decide. No pointer log
+    // row has a resource, so they list the restatement: the change, once.
+    let uri = format!(
+        "/v1/events?address={RECEIVER}&resolver=11155111:{UNNAMED_RESOLVER}\
+         &include=raw,total_count&page_size=200"
+    );
+    let page = read(&database, &uri).await?;
+    expect(&page, &uri, UNMOUNTED, &[("ResolverChanged", 2)], None);
+    let rows = page["data"].as_array().map_or(0, Vec::len);
+    assert_eq!(rows, 1, "{uri}: {page:#}");
+    assert_eq!(page["page"]["total_count"], json!(rows), "{uri}: {page:#}");
+    // `x` registered as `x.alpha.eth` and is read today as `x.beta.eth`. Its pointer log row
+    // (log 1) carries `x.alpha.eth` and no resource, and its restatement (log 2) carries
+    // `x.alpha.eth` and the resource. A read of `x.beta.eth` or its resource cannot list the
+    // pointer log row, so it keeps the restatement, as the registration reads do. The second
+    // mount restates the pointer under `x.beta.eth` at MOUNTED_B.
+    let (status, detail) = get(&database, "/v1/names/x.beta.eth").await?;
+    assert_eq!(status, StatusCode::OK, "{detail:#}");
+    let id = detail["data"]["registration_id"]
+        .as_str()
+        .with_context(|| format!("x.beta.eth has no registration_id: {detail:#}"))?;
+    for uri in [
+        format!("/v1/events?registration_id={id}&include=raw,total_count&page_size=200"),
+        "/v1/names/x.beta.eth/history?scope=registration&include=raw,total_count&page_size=200"
+            .to_owned(),
+        "/v1/names/x.beta.eth/history?scope=both&include=raw,total_count&page_size=200".to_owned(),
+        "/v1/events?name=x.beta.eth&include=raw,total_count&page_size=200".to_owned(),
+    ] {
+        let page = read(&database, &uri).await?;
+        expect(&page, &uri, RENAMED, &[("ResolverChanged", 2)], None);
+        expect(&page, &uri, MOUNTED_B, &[("ResolverChanged", 0)], None);
+        let rows = page["data"].as_array().map_or(0, Vec::len);
+        assert_eq!(page["page"]["total_count"], json!(rows), "{uri}: {page:#}");
+    }
+    let uri = "/v1/names/x.beta.eth/history?scope=name&include=raw&page_size=200";
+    let page = read(&database, uri).await?;
+    expect(&page, uri, RENAMED, &[], None);
+    expect(&page, uri, MOUNTED_B, &[("ResolverChanged", 0)], None);
+    // The owner holds `x.alpha.eth` from the registration's grant, so its walk lists the pointer
+    // log row by that name and leaves the restatement out: one copy.
+    let uri = format!("/v1/addresses/{OWNER}/history?scope=both&include=raw&page_size=200");
+    let page = read(&database, &uri).await?;
+    expect(&page, &uri, RENAMED, &[("ResolverChanged", 1)], None);
+    // Diagnostics audit the rows as stored. A read by name reaches the restatement through the
+    // resource, and no read by name reaches the pointer log's row, which has neither.
+    let uri = "/v1/diagnostics/events?name=a.parent.eth&page_size=200";
+    let page = read(&database, uri).await?;
+    let identities: Vec<&str> = page["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["event_kind"] == "ResolverChanged")
+        .filter(|row| row["chain_position"]["block_number"] == REGISTERED)
+        .filter_map(|row| row["event_identity"].as_str())
+        .collect();
+    assert_eq!(identities.len(), 1, "{uri}: {page:#}");
+    assert!(
+        identities[0].contains(":ResolverChanged:linked-restatement:"),
+        "{uri}: {page:#}"
+    );
     for (registry, block) in [(CHILD, REGISTERED), (NEW_REGISTRY, SHADOWED)] {
         for uri in [
             format!("/v1/events?contract_address={registry}&include=raw&page_size=200"),
