@@ -81,7 +81,7 @@ const ETH_REGISTRY: Registry = Registry {
 };
 
 /// The root registry, where the label registers the top-level name alice.
-/// (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/RootRegistry.json:L1797 @ ens_v2_sepolia_20261001@07e55a05)
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/RootRegistry.json:L1797 @ ens_v2_sepolia_20261207@2d1a5f27)
 const ROOT_REGISTRY: Registry = Registry {
     family: "ens_v2_root_l1",
     role: "root_registry",

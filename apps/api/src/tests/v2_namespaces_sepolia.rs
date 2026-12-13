@@ -73,8 +73,8 @@ async fn v2_namespace_ens_reports_verified_capabilities_under_the_official_sepol
 
 const RESOLUTION_TOP: &str = "0xeeeeeeee14d718c2b47d9923deab1335e144eeee";
 const RESOLUTION_MANAGED: &str = "0x6d80f2172cfdec5730fe683860c33d26fc42e6f1";
-const RESOLUTION_ADMITTED: &str = "0x24e1d8e068620b647ca097f961a61055f4f42d72";
-const RESOLUTION_UNLISTED: &str = "0x5d25c1d6acbb71b7a28aa7899618a3412a8303e3";
+const RESOLUTION_ADMITTED: &str = "0x9dbc433205fb8611bd8a31d1b7d851e29a3e02ee";
+const RESOLUTION_UNLISTED: &str = "0x24e1d8e068620b647ca097f961a61055f4f42d72";
 
 async fn sync_checked_in_manifests(database: &TestDatabase, profile: &str) -> Result<()> {
     let manifest_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -94,7 +94,7 @@ async fn publish_resolution_block(
     upgrade: Option<(&str, &str)>,
 ) -> Result<()> {
     let hash = format!("0xresolution{block}");
-    seed_schema_v2_lookup_head(pool, chain, block, &hash, "2026-10-01T00:00:00Z").await?;
+    seed_schema_v2_lookup_head(pool, chain, block, &hash, "2026-12-07T00:00:00Z").await?;
     if let Some((proxy, implementation)) = upgrade {
         let mut event = history_event(
             &format!("resolution-upgraded-{block}"),
@@ -181,14 +181,14 @@ async fn v2_namespace_ens_reports_the_resolution_protocol_across_sepolia_upgrade
     );
 
     // The root registry's declared start block in the checked-in Sepolia profile.
-    let admitted = json!({ "protocol": "ens_v2", "since_block": 11820291 });
+    let admitted = json!({ "protocol": "ens_v2", "since_block": 12287094 });
     for (block, upgrade) in [
-        (11821678, None),
-        (11821679, Some((RESOLUTION_TOP, RESOLUTION_MANAGED))),
-        (11821680, Some((RESOLUTION_MANAGED, RESOLUTION_ADMITTED))),
-        (11821681, Some((RESOLUTION_MANAGED, RESOLUTION_UNLISTED))),
-        (11821682, Some((RESOLUTION_MANAGED, RESOLUTION_ADMITTED))),
-        (11821683, Some((RESOLUTION_TOP, RESOLUTION_MANAGED))),
+        (12287623, None),
+        (12287624, Some((RESOLUTION_TOP, RESOLUTION_MANAGED))),
+        (12287625, Some((RESOLUTION_MANAGED, RESOLUTION_ADMITTED))),
+        (12287626, Some((RESOLUTION_MANAGED, RESOLUTION_UNLISTED))),
+        (12287627, Some((RESOLUTION_MANAGED, RESOLUTION_ADMITTED))),
+        (12287628, Some((RESOLUTION_TOP, RESOLUTION_MANAGED))),
     ] {
         publish_resolution_block(&database.pool, CHAIN, block, upgrade).await?;
         let (status, payload) = read_family_response(&database, "/v1/namespaces/ens").await?;
@@ -202,12 +202,12 @@ async fn v2_namespace_ens_reports_the_resolution_protocol_across_sepolia_upgrade
     }
 
     // Interpret moves one block past the publication, still within the lag tolerance.
-    seed_schema_v2_lookup_head(&database.pool, CHAIN, 11821684, "0xresolution11821684", "2026-10-01T00:00:00Z")
+    seed_schema_v2_lookup_head(&database.pool, CHAIN, 12287629, "0xresolution12287629", "2026-12-07T00:00:00Z")
         .await?;
     sqlx::query(
-        "UPDATE chain_phase_state SET current_block_number = 11821684,
-             current_block_hash = '0xresolution11821684', target_block_number = 11821684,
-             target_block_hash = '0xresolution11821684'
+        "UPDATE chain_phase_state SET current_block_number = 12287629,
+             current_block_hash = '0xresolution12287629', target_block_number = 12287629,
+             target_block_hash = '0xresolution12287629'
          WHERE chain_id = $1 AND phase_name = 'interpret'",
     )
     .bind(CHAIN)
@@ -222,7 +222,7 @@ async fn v2_namespace_ens_reports_the_resolution_protocol_across_sepolia_upgrade
     // Lookup and collection reads refuse during any Interpret redo, including one past the
     // publication, and during a Project redo over it; the field is withheld with them while the
     // rest of the answer is served.
-    for (phase, from) in [("interpret", 11821684), ("project", 11821683)] {
+    for (phase, from) in [("interpret", 12287629), ("project", 12287628)] {
         start_resolution_redo(&database.pool, CHAIN, phase, from).await?;
         let (status, payload) = read_family_response(&database, "/v1/namespaces/ens").await?;
         assert_eq!(status, StatusCode::OK, "{payload:#}");

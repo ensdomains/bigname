@@ -9,9 +9,12 @@ use crate::{families::name::FamilyPublication, identity::ens_v2_registry_root_re
 // The reviewed deployment epochs. A manifest of any other epoch is not read, so its
 // declarations prove no code. The epoch carries no address: the supported registry
 // implementations are the active migration manifest's declarations under the two
-// implementation roles (docs/manifests.md § Registry implementation declarations).
-const REVIEWED_EPOCHS: [(&str, &str); 2] = [
+// implementation roles (docs/manifests.md § Registry implementation declarations). Only an
+// active manifest is read, so the dropped 2026-10-01 Sepolia epoch proves nothing once the
+// 2026-12-07 redeploy's manifests replace it.
+const REVIEWED_EPOCHS: [(&str, &str); 3] = [
     ("ethereum-sepolia", "ens_v2_sepolia_20261001"),
+    ("ethereum-sepolia", "ens_v2_sepolia_20261207"),
     ("ethereum-mainnet", "ens_v2_mainnet_20261002"),
 ];
 
@@ -125,7 +128,7 @@ impl Declarations {
     /// The ENSv1 mirror resolver the publication's active ENSv2 resolver manifest declares for
     /// a reviewed deployment, as a non-proxy contract started by the publication's block.
     /// `None` unless exactly one is declared.
-    /// (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ENSV1Resolver.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+    /// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ENSV1Resolver.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
     /// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ENSV1Resolver.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
     pub(crate) fn mirror_resolver(&self, publication: &FamilyPublication) -> Option<String> {
         let declared: Vec<String> = self
@@ -175,8 +178,8 @@ impl Declarations {
     ) -> Option<SupportedRegistry> {
         // RootRegistry does not emit a watched RegistryCreated. Its actual instance comes
         // from the current Project entry fact; the retained manifest proves the exact code.
-        // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/RootRegistry.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
-        // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+        // (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/RootRegistry.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+        // (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
         // The registry is whichever address the active root or registry manifest declares in its
         // root role. `declares` matches the address, so no other registry passes as either.
         // For these walk roles the reviewed deployment epoch and the active manifest's declaration
@@ -224,7 +227,7 @@ struct Origin {
 
 // At most two physical origins: ambiguous history is not proof. The initial Upgraded and
 // RegistryCreated can precede the factory log in its transaction, or initialization can be later.
-// (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L1561 @ ens_v2_sepolia_20261001@07e55a05)
+// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-9efa2d6f9d31a9371ea4edfabfe974d14ae7425f.json:L196 @ ens_v2_sepolia_20261207@2d1a5f27)
 const ORIGINS: &str = "/* storage:families.control.permissions.registry_support_origins */
 SELECT namespace, source_manifest_id, manifest_version, block_number,
        lower(after_state ->> 'implementation') AS implementation,

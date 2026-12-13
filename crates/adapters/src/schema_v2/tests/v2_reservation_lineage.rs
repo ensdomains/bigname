@@ -9,7 +9,7 @@
 use super::*;
 
 const REGISTRY_MANIFEST: i64 = 7602;
-const ETH_REGISTRY: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
+const ETH_REGISTRY: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
 /// A contract no manifest declares. It admits itself with `RegistryCreated()`.
 const ANNOUNCED_REGISTRY: &str = "0x00000000000000000000000000000000000000a9";
 const OWNER: &str = "0x00000000000000000000000000000000000000a1";

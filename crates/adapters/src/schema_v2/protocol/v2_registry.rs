@@ -221,7 +221,7 @@ fn registry(
             reachability::push_resolver_edge(&mut output, selected, state, raw, &e);
             Ok(output)
         }
-        "TokenResource" => transfer::token_resource(selected, raw, state),
+        "TokenResource" => transfer::pointer_link::token_resource(selected, raw, state),
         "TransferSingle" => transfer::transfer_single(selected, raw, state),
         "TransferBatch" => transfer::transfer_batch(selected, raw, state),
         "EACRolesChanged" => transfer::permission(selected, raw, state),

@@ -42,10 +42,10 @@ mod wrapper;
 use super::compatibility::role_address;
 use super::*;
 const PATH_CHAIN: &str = "ethereum-sepolia";
-const BATCH_REGISTRAR: &str = "0x4a4c8b7cdab6b19dc2cdb417cdb53a2ccbaf5322";
+const BATCH_REGISTRAR: &str = "0xd8b9a9238df9b3624089dec79ddd2ebe43f668b9";
 const DEPLOYER: &str = "0x84d3a426d4e12e955d1df95db0b24fe26afe39d3";
 const RESERVATION_EXPIRY: u64 = 1_905_356_800;
-const BASE: i64 = 11_822_000;
+const BASE: i64 = 12_288_000;
 const CHILD: &str = "child.envoy1084.eth";
 sol! {
     event NameRegistered(uint256 indexed id, address indexed owner, uint256 expires);
@@ -84,7 +84,7 @@ async fn setup() -> Result<(TestDatabase, Vec<RawLogInput>, Address)> {
 /// `setup`, with the Sepolia profile's root registry declared at `root` instead of its
 /// deployed address when one is given. Every root log follows the declaration.
 async fn setup_at(root: Option<&str>) -> Result<(TestDatabase, Vec<RawLogInput>, Address)> {
-    const DEPLOYED_ROOT: &str = "0xb458d6a3a77919449d03e7a6903c26827c1ec43f";
+    const DEPLOYED_ROOT: &str = "0x256e2630f8d137066320be9c5cd8fa9766e428f0";
     let database = TestDatabase::new_migrated().await?;
     let checked_in =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests/sepolia");
@@ -832,8 +832,8 @@ async fn migrated_subname_parent_only_changes_restore_and_withhold_all_consumers
         "{answer:#?}"
     );
     assert_eq!(join_primary_name_mock_rpc_requests(handle).await?.len(), 1);
-    let v2 = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4".parse()?;
-    let mirror = "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0".parse()?;
+    let v2 = "0x8883ad83d864b980e4e59616064435a3e4e13da0".parse()?;
+    let mirror = "0x551480f1492c616526badad2c84ae3e13524c9f6".parse()?;
     let restore = emitted(
         ResolverUpdated {
             tokenId: token(0),

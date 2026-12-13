@@ -1,29 +1,29 @@
-# Official 2026-10-01 Sepolia redeploy; replaces the 2026-09-15 deployment, which is not retained.
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/.deployment.json:L4 @ ens_v2_sepolia_20261001@07e55a05)
-manifest_version = 2
+# Official 2026-12-07 Sepolia redeploy. It replaces the 2026-10-01 deployment, which is not retained.
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/.deployment.json:L4 @ ens_v2_sepolia_20261207@2d1a5f27)
+manifest_version = 3
 namespace = "ens"
 source_family = "ens_v2_registry_l1"
 chain = "ethereum-sepolia"
-deployment_epoch = "ens_v2_sepolia_20261001"
+deployment_epoch = "ens_v2_sepolia_20261207"
 rollout_status = "active"
 normalizer_version = "ensip15@ens-normalize-0.1.1"
 
 [capability_flags]
 declared_children = { status = "supported", notes = "selected official Sepolia ETHRegistry and discovered user registries are authoritative declared child inputs" }
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[roots]]
 name = "ETHRegistry"
-address = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4"
-start_block = 11820399
+address = "0x8883ad83d864b980e4e59616064435a3e4e13da0"
+start_block = 12287164
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L2995 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L2995 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[contracts]]
 role = "registry"
-address = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4"
+address = "0x8883ad83d864b980e4e59616064435a3e4e13da0"
 proxy_kind = "none"
-start_block = 11820399
+start_block = 12287164
 
 [[discovery_rules]]
 edge_kind = "subregistry"
@@ -40,97 +40,97 @@ edge_kind = "registry_announcement"
 from_role = "registry"
 admission = "reachable_from_root"
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L548 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L548 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "RegistryCreated"
 fragment = "event RegistryCreated()"
 normalized_events = ["SurfaceUnbound", "RegistrationReleased", "RegistryCreated"]
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L461 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L461 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "LabelRegistered"
 fragment = "event LabelRegistered(uint256 indexed tokenId, bytes32 indexed labelHash, string label, address owner, uint64 expiry, address indexed sender)"
 emitter_roles = ["registry"]
 normalized_events = ["SurfaceUnbound", "RegistrationReleased", "RegistrationGranted", "PreimageObserved", "ResolverChanged", "SubregistryChanged"]
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L498 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L498 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "LabelReserved"
 fragment = "event LabelReserved(uint256 indexed tokenId, bytes32 indexed labelHash, string label, uint64 expiry, address indexed sender)"
 emitter_roles = ["registry"]
 normalized_events = ["SurfaceUnbound", "RegistrationReleased", "RegistrationReserved", "PreimageObserved", "ResolverChanged", "SubregistryChanged"]
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L517 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L517 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "LabelUnregistered"
 fragment = "event LabelUnregistered(uint256 indexed tokenId, address indexed sender)"
 emitter_roles = ["registry"]
 normalized_events = ["RegistrationReleased", "SurfaceUnbound", "ResolverChanged", "SubregistryChanged"]
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L418 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L418 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "ExpiryUpdated"
 fragment = "event ExpiryUpdated(uint256 indexed tokenId, uint64 indexed newExpiry, address indexed sender)"
 emitter_roles = ["registry"]
 normalized_events = ["SurfaceUnbound", "RegistrationReleased", "ExpiryChanged", "RegistrationRenewed", "PreimageObserved", "SurfaceBound", "RegistrationGranted", "AuthorityTransferred", "ResolverChanged", "SubregistryChanged"]
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L598 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L598 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "SubregistryUpdated"
 fragment = "event SubregistryUpdated(uint256 indexed tokenId, address indexed subregistry, address indexed sender)"
 emitter_roles = ["registry"]
 normalized_events = ["SurfaceUnbound", "RegistrationReleased", "SubregistryChanged", "PreimageObserved", "SurfaceBound", "RegistrationGranted", "AuthorityTransferred", "ExpiryChanged", "ResolverChanged"]
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L573 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L573 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "ResolverUpdated"
 fragment = "event ResolverUpdated(uint256 indexed tokenId, address indexed resolver, address indexed sender)"
 emitter_roles = ["registry"]
 normalized_events = ["SurfaceUnbound", "RegistrationReleased", "ResolverChanged"]
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L636 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L636 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "TokenResource"
 fragment = "event TokenResource(uint256 indexed tokenId, uint256 indexed resource)"
 emitter_roles = ["registry"]
 normalized_events = ["SurfaceUnbound", "RegistrationReleased", "TokenResourceLinked", "PreimageObserved", "SurfaceBound", "RegistrationGranted", "AuthorityTransferred", "ExpiryChanged"]
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L710 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L710 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "TransferSingle"
 fragment = "event TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 value)"
 emitter_roles = ["registry"]
 normalized_events = ["SurfaceUnbound", "RegistrationReleased", "TokenControlTransferred"]
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L673 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L673 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "TransferBatch"
 fragment = "event TransferBatch(address indexed operator, address indexed from, address indexed to, uint256[] ids, uint256[] values)"
 emitter_roles = ["registry"]
 normalized_events = ["SurfaceUnbound", "RegistrationReleased", "TokenControlTransferred"]
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L393 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L393 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "EACRolesChanged"
 fragment = "event EACRolesChanged(uint256 indexed resource, address indexed account, uint256 oldRoleBitmap, uint256 newRoleBitmap)"
 emitter_roles = ["registry"]
 normalized_events = ["SurfaceUnbound", "RegistrationReleased", "PermissionChanged", "RootPermissionChanged"]
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L617 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L617 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "TokenRegenerated"
 fragment = "event TokenRegenerated(uint256 indexed oldTokenId, uint256 indexed newTokenId)"
 emitter_roles = ["registry"]
 normalized_events = ["SurfaceUnbound", "RegistrationReleased", "TokenRegenerated", "PreimageObserved", "SurfaceBound", "RegistrationGranted", "AuthorityTransferred", "ExpiryChanged", "ResolverChanged", "SubregistryChanged"]
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L542 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L542 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "ParentUpdated"
 fragment = "event ParentUpdated(address indexed parent, string label, address indexed sender)"
 emitter_roles = ["registry"]
 normalized_events = ["SurfaceUnbound", "RegistrationReleased", "ParentChanged", "PreimageObserved", "SurfaceBound", "RegistrationGranted", "AuthorityTransferred", "ExpiryChanged", "ResolverChanged", "SubregistryChanged"]
 
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/UserRegistryImpl.json:L843 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UserRegistryImpl.json:L869 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "Upgraded"
 fragment = "event Upgraded(address indexed implementation)"
@@ -139,8 +139,8 @@ normalized_events = ["SurfaceUnbound", "RegistrationReleased", "Upgraded"]
 
 # Each registry keeps its own ERC-1155 owner-to-operator approvals, and an approved operator
 # gets the roles the current token owner holds on a token's own resource.
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/erc1155/ERC1155Singleton.sol:L73-L75 @ ens_v2_sepolia_20261001@07e55a05)
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L622-L636 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/erc1155/ERC1155Singleton.sol:L73-L75 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L634-L648 @ ens_v2_sepolia_20261207@2d1a5f27)
 # A standard approval declaration: the list stays empty and the adapter maps the event to
 # AccountPermissionChanged. It is an ordinary family-wide event, so discovered user and
 # ENSv1→ENSv2 migration-created registries are watched as well as the declared ETHRegistry.
@@ -150,9 +150,9 @@ normalized_events = ["SurfaceUnbound", "RegistrationReleased", "Upgraded"]
 # on the retained Sepolia database, where discovery admits registries created before this
 # deployment's own contracts (docs/manifests.md, "Watch-plan expansion", says how to
 # re-derive it).
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L362 @ ens_v2_sepolia_20261001@07e55a05)
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/UserRegistryImpl.json:L425 @ ens_v2_sepolia_20261001@07e55a05)
-# (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/WrapperRegistryImpl.json:L520 @ ens_v2_sepolia_20261001@07e55a05)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L362 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UserRegistryImpl.json:L451 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/WrapperRegistryImpl.json:L553 @ ens_v2_sepolia_20261207@2d1a5f27)
 [[abi.events]]
 name = "ApprovalForAll"
 fragment = "event ApprovalForAll(address indexed account, address indexed operator, bool approved)"

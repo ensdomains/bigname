@@ -24,6 +24,6 @@ Current policy:
 - manifest changes must stay within the schema frozen in `docs/manifests.md`
 - a runtime selects exactly one manifest profile root; `manifests/mainnet/` and `manifests/sepolia/` must not be loaded into the same canonical corpus, watch plan, discovery graph, or projection set
 
-The Sepolia profile now selects the [official 2026-10-01 redeploy](../docs/sepolia-deployment.md). The 2026-09-15 deployment and the earlier Sepolia and hackathon manifests are removed.
+The Sepolia profile now selects the [official 2026-12-07 redeploy](../docs/sepolia-deployment.md). The 2026-10-01 and 2026-09-15 deployments and the earlier Sepolia and hackathon manifests are removed.
 
 The mainnet profile selects the [official 2026-10-02 mainnet ENSv2 deployment](../docs/mainnet-deployment.md). No manifest declares the contracts the 2026-10-13 and 2026-10-18 redeploys replaced.

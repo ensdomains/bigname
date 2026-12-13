@@ -408,7 +408,7 @@ never merged; `mode`/`source` selects which a route returns.
 
 the manifest label naming which
 protocol deployment generation a source family belongs to (for example
-`ens_v2_sepolia_20261001`), so facts from different deployments of the same
+`ens_v2_sepolia_20261207`), so facts from different deployments of the same
 protocol never mix silently.
 
 ## Deployment profile
@@ -2699,7 +2699,7 @@ composes every name again
 reference lists the other
 [manifest reads](api-v1.md#manifest-reads-and-the-publication) the set bounds.
 An admitted chain therefore reads as cut over for its whole retained history. On Sepolia that includes the blocks before the managed
-proxy moved to UniversalResolverV2 at `11821680`
+proxy moved to the 2026-12-07 redeploy's UniversalResolverV2 at `12287625`
 ([known divergence](upstream.md#known-divergences)). Mainnet is cut over
 because its profile admits the official 2026-10-02 ENSv2 deployment, including
 the blocks before the DAO proposal points the client-facing proxy at ENSv2

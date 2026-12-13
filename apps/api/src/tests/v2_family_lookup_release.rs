@@ -11,10 +11,10 @@ use bigname_adapters::schema_v2::{
 use bigname_test_support::fixture_logs::prepare_checked;
 
 const PROXY: &str = "0xeeeeeeee14d718c2b47d9923deab1335e144eeee";
-const ROOT: &str = "0xb458d6a3a77919449d03e7a6903c26827c1ec43f";
-const REGISTRY: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
-const MIRROR: &str = "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0";
-const BATCH_REGISTRAR: &str = "0x4a4c8b7cdab6b19dc2cdb417cdb53a2ccbaf5322";
+const ROOT: &str = "0x256e2630f8d137066320be9c5cd8fa9766e428f0";
+const REGISTRY: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
+const MIRROR: &str = "0x551480f1492c616526badad2c84ae3e13524c9f6";
+const BATCH_REGISTRAR: &str = "0xd8b9a9238df9b3624089dec79ddd2ebe43f668b9";
 const RESOLVER: &str = "0x1000000000000000000000000000000000000001";
 const START: i64 = 1_800_000_000;
 sol! {

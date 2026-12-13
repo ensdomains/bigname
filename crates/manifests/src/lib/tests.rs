@@ -1268,14 +1268,14 @@ fn checked_in_adapter_owned_approval_inventory_is_exact() -> Result<()> {
         ),
         (
             "sepolia",
-            "ethereum/ens/ens_v2_registry_l1/v2.toml",
+            "ethereum/ens/ens_v2_registry_l1/v3.toml",
             "ApprovalForAll",
             ens_v2_approval_for_all,
             &['a'][..],
         ),
         (
             "sepolia",
-            "ethereum/ens/ens_v2_root_l1/v2.toml",
+            "ethereum/ens/ens_v2_root_l1/v3.toml",
             "ApprovalForAll",
             ens_v2_approval_for_all,
             &['i'][..],

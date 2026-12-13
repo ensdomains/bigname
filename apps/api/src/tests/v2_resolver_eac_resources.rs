@@ -177,8 +177,8 @@ async fn seed(
     seed_v2_history_blocks(database, 119..=last).await?;
     let payload: Value = serde_json::from_str(&manifest.payload_json)?;
     sqlx::query("INSERT INTO manifest_versions (manifest_id,manifest_version,namespace,source_family,chain_id,deployment_label,rollout_status,normalizer_version,file_path,manifest_payload)
-        OVERRIDING SYSTEM VALUE VALUES ($1,2,'ens','ens_v2_resolver_l1',$2,'fixture','active','fixture','fixture/eac-resource.toml',$3)")
-        .bind(MANIFEST).bind(CHAIN).bind(&payload).execute(&database.pool).await?;
+        OVERRIDING SYSTEM VALUE VALUES ($1,$4,'ens','ens_v2_resolver_l1',$2,'fixture','active','fixture','fixture/eac-resource.toml',$3)")
+        .bind(MANIFEST).bind(CHAIN).bind(&payload).bind(manifest.manifest_version).execute(&database.pool).await?;
     seed_fixture_manifest_update(
         &database.pool,
         MANIFEST,

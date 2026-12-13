@@ -1,6 +1,46 @@
 use super::*;
 
-const ROOT: &str = "0xb458d6a3a77919449d03e7a6903c26827c1ec43f";
+const ROOT: &str = "0x256e2630f8d137066320be9c5cd8fa9766e428f0";
+/// The permissions reader's candidate batch: `page.rs` in the storage permissions control
+/// module reads at most 64 candidate keys at a time.
+const FIRST_BATCH: i64 = 64;
+/// The visible PARENT token rows the page_size=1 walk needs between the two root ids.
+const BETWEEN: usize = 2;
+
+/// A contract instance id as the adapters derive it from the address (`stable_uuid` over
+/// `contract:{chain}:{address}` in `schema_v2/common.rs`).
+fn instance(address: &str) -> Uuid {
+    let hash = keccak256(format!("contract:{CHAIN}:{}", address.to_ascii_lowercase()));
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+fn registry_root(registry: &str) -> Uuid {
+    bigname_storage::ens_v2_registry_root_resource_id(CHAIN, instance(registry))
+}
+
+/// The fewest `padding{index}` labels whose PARENT tokens put `BETWEEN` rows between the ETH
+/// and Wrapper root ids. The ids derive from the registry addresses, so the count follows them.
+fn padding() -> usize {
+    let (eth, wrapper) = (registry_root(ETH), registry_root(WRAPPER));
+    let (low, high) = (eth.min(wrapper), eth.max(wrapper));
+    let parent = instance(PARENT);
+    let (mut labels, mut between) = (0, 0);
+    while between < BETWEEN {
+        assert!(
+            labels < usize::try_from(FIRST_BATCH).unwrap(),
+            "no padding within the first batch separates the root ids"
+        );
+        let token = format!("{:#066x}", id(&format!("padding{labels}")));
+        let resource = bigname_storage::ens_v2_registry_resource_id(CHAIN, parent, &token);
+        between += usize::from(low < resource && resource < high);
+        labels += 1;
+    }
+    labels
+}
 
 // Ordinary ETH root grants and real parent metadata cause ETH to be visited as a selected
 // registry and as Wrapper's parent in one address batch. Only the latter lookup has an
@@ -37,7 +77,7 @@ fn mixed_logs(nonempty: bool) -> Logs {
     // Ordinary PARENT token grants provide visible cursor rows between the two root ids.
     // The conservative candidate bound below proves page_size=200 composes both roots
     // together; page_size=1 reads at most two candidates at once.
-    for index in 0..24 {
+    for index in 0..padding() {
         logs.register(
             1,
             PARENT,
@@ -94,7 +134,7 @@ async fn assert_shared_candidate_batch(database: &TestDatabase, subject: &str) -
     );
     let bound = direct + entries + parents * (1 + approvals);
     assert!(
-        bound <= 64,
+        bound <= FIRST_BATCH,
         "all candidate keys must fit the first batch: {bound}"
     );
     Ok(())
@@ -115,6 +155,11 @@ async fn mixed_eth_and_wrapper_address_batches_match_registry_reads_and_cursors(
         publish(&database, 5).await?;
         let eth_root = root_id(&database, ETH).await?;
         let wrapper_root = root_id(&database, WRAPPER).await?;
+        assert_eq!(
+            (eth_root, wrapper_root),
+            (registry_root(ETH), registry_root(WRAPPER)),
+            "padding() derives the root ids the rows carry"
+        );
         let parent_rows: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM project_ens_v2_registry_parent parent
              JOIN project_ens_v2_entry_owner entry ON entry.chain_id = parent.chain_id

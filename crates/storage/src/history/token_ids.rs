@@ -123,7 +123,9 @@ fn decimal_token(word: &str) -> Result<String> {
 // (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L577-L587 @ ens_v2_sepolia_20261001@07e55a05)
 // (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registry/PermissionedRegistry.sol:L529-L538 @ ens_v2_sepolia_20260629@ccaeb58b)
 // The rule holds per reviewed deployment, a (chain, deployment label) row each. The October 2
-// mainnet registries have the same order.
+// mainnet registries and the 2026-12-07 Sepolia registries have the same order.
+// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/access-control/EnhancedAccessControl.sol:L280-L287 @ ens_v2_sepolia_20261207@2d1a5f27)
+// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L587-L599 @ ens_v2_sepolia_20261207@2d1a5f27)
 // (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/access-control/EnhancedAccessControl.sol:L280-L287 @ ens_v2_mainnet_20261002@b1f97b91)
 // (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L580-L590 @ ens_v2_mainnet_20261002@4f47cbcc)
 const TOKEN_IDS_SQL: &str = "/* storage:history.token_ids */
@@ -140,6 +142,7 @@ const TOKEN_IDS_SQL: &str = "/* storage:history.token_ids */
       AND manifest.manifest_version = target.manifest_version
       AND (manifest.chain_id, manifest.deployment_label) IN (
           ('ethereum-sepolia', 'ens_v2_sepolia_20261001'),
+          ('ethereum-sepolia', 'ens_v2_sepolia_20261207'),
           ('ethereum-sepolia', 'ens_v2_sepolia_post_audit'),
           ('ethereum-mainnet', 'ens_v2_mainnet_20261002'))
     JOIN bigname_phase.chain_lineage target_lineage

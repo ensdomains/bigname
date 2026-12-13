@@ -539,7 +539,8 @@ async fn assert_lifecycle(historical: bool) -> Result<()> {
         .fetch_one(&database.pool).await?;
     assert_eq!(ambiguous, 0);
     let versions:Vec<i64>=sqlx::query_scalar("SELECT DISTINCT manifest_version FROM normalized_events WHERE event_kind IN ('TokenResourceLinked','TokenRegenerated')").fetch_all(&database.pool).await?;
-    assert_eq!(versions, vec![if historical { 1 } else { 2 }]);
+    // The current rows carry the checked-in Sepolia registry manifest's version.
+    assert_eq!(versions, vec![if historical { 1 } else { 3 }]);
     database.cleanup().await
 }
 

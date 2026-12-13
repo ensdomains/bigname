@@ -32,6 +32,8 @@ const REGISTRY: &str = "0x00000000000000000000000000000000000000e2";
 const RESOLVER_1: &str = "0x00000000000000000000000000000000000000c1";
 const RESOLVER_2: &str = "0x00000000000000000000000000000000000000c2";
 const RESOLVER_3: &str = "0x00000000000000000000000000000000000000c3";
+/// The resolver only the nameless restatement sets, so no read or count of it may see a row.
+const RESOLVER_4: &str = "0x00000000000000000000000000000000000000c4";
 const ZERO: &str = "0x0000000000000000000000000000000000000000";
 /// The Sepolia PublicResolver, a proven address-pair generation (`count_contract.rs`).
 const PUBLIC_RESOLVER: &str = "0xe99638b40e4fff0129d56f03b55b6bbc4bbe49b5";
@@ -254,7 +256,8 @@ async fn seed(conn: &mut PgConnection) -> Result<()> {
     )
     .await?;
     // The fixed duplicate rules: a registrar snapshot, a token-state-absent expiry, a derived
-    // wrapper mint transfer, a registry-read copy and the second row of a proven address pair.
+    // wrapper mint transfer, a registry-read copy, an ENSv2 pointer restated at its token's
+    // resource link and the second row of a proven address pair.
     let mut snapshot = Row::new("snapshot", 50, "AliasChanged", EMITTER_A);
     snapshot.after = json!({"state_derived": true, "registrar_surface_snapshot": true});
     insert(conn, snapshot).await?;
@@ -276,6 +279,57 @@ async fn seed(conn: &mut PgConnection) -> Result<()> {
             RESOLVER_3,
         ),
     )
+    .await?;
+    insert(
+        conn,
+        resolver_changed(
+            "link:ResolverChanged:linked-restatement:1",
+            50,
+            REGISTRY,
+            None,
+            RESOLVER_3,
+        ),
+    )
+    .await?;
+    insert(
+        conn,
+        Row::new(
+            "link:SubregistryChanged:linked-restatement:1",
+            50,
+            "SubregistryChanged",
+            REGISTRY,
+        ),
+    )
+    .await?;
+    // A restatement for a token with no name: the resource and no name, setting a resolver no
+    // other row of the seed sets.
+    let nameless = Uuid::from_u128(0x560);
+    sqlx::query(
+        "INSERT INTO resources (resource_id, chain_id, block_hash, block_number,
+             canonicality_state)
+         VALUES ($1, $2, 'b50', 50, 'canonical')",
+    )
+    .bind(nameless)
+    .bind(CHAIN)
+    .execute(&mut *conn)
+    .await?;
+    insert(
+        conn,
+        resolver_changed(
+            "nameless:ResolverChanged:linked-restatement:2",
+            50,
+            REGISTRY,
+            None,
+            RESOLVER_4,
+        ),
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE normalized_events SET resource_id = $1
+         WHERE event_identity = 'nameless:ResolverChanged:linked-restatement:2'",
+    )
+    .bind(nameless)
+    .execute(&mut *conn)
     .await?;
     let manifest = declare_public_resolver(conn).await?;
     insert(conn, address_write(55, 1, "AddressChanged", manifest)).await?;
@@ -477,6 +531,7 @@ async fn stored_counts_equal_the_reads_they_count() -> Result<()> {
             RESOLVER_1,
             RESOLVER_2,
             RESOLVER_3,
+            RESOLVER_4,
             ZERO,
             PUBLIC_RESOLVER,
         ];

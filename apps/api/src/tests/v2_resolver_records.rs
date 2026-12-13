@@ -25,7 +25,7 @@ const SEPOLIA: u64 = 11_155_111;
 const PUBLIC_RESOLVER: &str = "0xe99638b40e4fff0129d56f03b55b6bbc4bbe49b5";
 const OTHER_RESOLVER: &str = "0x8948458626811dd0c23eb25cc74291247077cc51";
 /// The ENSv1 mirror resolver the checked-in Sepolia profile declares.
-const MIRROR_RESOLVER: &str = "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0";
+const MIRROR_RESOLVER: &str = "0x551480f1492c616526badad2c84ae3e13524c9f6";
 const ZERO: &str = "0x0000000000000000000000000000000000000000";
 const DAY: u64 = 86_400;
 const KEYS: &str = "keys=addr:60,text:avatar,text:description";
@@ -105,7 +105,7 @@ fn reservation_resolver(resolver: &str) -> Result<Logs> {
 /// (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/testnet/TestnetV1PremigrationRegistrar.sol:L217-L229 @ ens_v2_sepolia_20261001@07e55a05)
 /// (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/testnet/TestnetV1PremigrationRegistrar.sol:L249-L266 @ ens_v2_sepolia_20261001@07e55a05)
 /// (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L498-L513 @ ens_v2_sepolia_20261001@07e55a05)
-/// (upstream: .refs/ens_v2_sepolia_20261001/contracts/deploy/testnet/01_TestnetV1PremigrationRegistrar.ts:L55 @ ens_v2_sepolia_20261001@07e55a05)
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deploy/testnet/01_TestnetV1PremigrationRegistrar.ts:L55 @ ens_v2_sepolia_20261207@2d1a5f27)
 fn premigrated(avatar: &str) -> Result<Logs> {
     logs(vec![
         registered_with(

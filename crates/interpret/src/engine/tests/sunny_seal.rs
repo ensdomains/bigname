@@ -13,6 +13,10 @@ const LEASE: &str = "850cba17-9ad5-5308-ac30-f6320ead6deb";
 const TRANSIENT_BINDING: &str = "a72322fd-2dbe-52d8-87cd-f492bcdb2e0c";
 /// The Sepolia `VerifiableFactory`, admitted through the migration family.
 const FACTORY: &str = "0xda70306c98e97ece36f997a21368e53298572991";
+/// The recorded history is the 2026-10-01 deployment's, replayed under its rebuilt profile, so
+/// its migration contracts are that deployment's. These shadow the parent's current addresses.
+const UNLOCKED_CONTROLLER: &str = "0x2a35b94df22cc7354570be2284655e2cdc0e64a2";
+const GRAVEYARD: &str = "0xb58a90a39d13cce1d0e192b5da5c47640855b04d";
 
 /// The recorded transaction's logs no manifest selects: the resolver proxy's `Initialized` and
 /// another contract's event captured with the receipt.
@@ -714,11 +718,12 @@ async fn seed_renewal_at(
 }
 
 async fn seed_recorded_state(pool: &PgPool, fixture: &Value) -> TestResult {
-    let repository = load_repository(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests/sepolia"),
-    )?;
+    // The recorded state is the 2026-10-01 deployment's, which the checked-in profile dropped.
+    let profile = bigname_test_support::sepolia_profiles::previous_profile()?;
+    let repository = load_repository(&profile)?;
+    std::fs::remove_dir_all(&profile)?;
     // Retained state contains database-local manifest IDs. Seed only those recorded IDs,
-    // then let the normal sync install the checked-in declarations and compiled watch plan.
+    // then let the normal sync install that profile's declarations and compiled watch plan.
     for (family, id) in [
         ("ens_v1_registrar_l1", 2_i64),
         ("ens_v1_registry_l1", 3),

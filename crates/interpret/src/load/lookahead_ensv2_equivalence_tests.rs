@@ -25,14 +25,14 @@ pub(super) const CHAIN: &str = "ethereum-sepolia";
 const ENS_REGISTRY: &str = "0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e";
 const BASE_REGISTRAR: &str = "0x57f1887a8bf19b14fc0df6fd9b2acc9af147ea85";
 const WRAPPED_CONTROLLER: &str = "0xfed6a969aaa60e4961fcd3ebf1a2e8913ac65b72";
-const ETH_REGISTRY: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
-const PUBLIC_RESOLVER: &str = "0xdc4a563d00f5c3012b699794eb9e13a561be386f";
-const UNLOCKED_CONTROLLER: &str = "0x2a35b94df22cc7354570be2284655e2cdc0e64a2";
-const LOCKED_CONTROLLER: &str = "0x6029a063d69b09d23c52a754a90e4fe43adac3a8";
-const GRAVEYARD: &str = "0xb58a90a39d13cce1d0e192b5da5c47640855b04d";
-const VERIFIABLE_FACTORY: &str = "0xda70306c98e97ece36f997a21368e53298572991";
-const WRAPPER_REGISTRY_IMPLEMENTATION: &str = "0xbe768b63e5fbbfbb0ae97e9064e0002df8001880";
-const ROOT_REGISTRY: &str = "0xb458d6a3a77919449d03e7a6903c26827c1ec43f";
+const ETH_REGISTRY: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
+const PUBLIC_RESOLVER: &str = "0x744da9061f3bfb2e4fbfbc76d312b590126b471c";
+const UNLOCKED_CONTROLLER: &str = "0x2ef97622168416501795149d14ca7c7ae9f5bd47";
+const LOCKED_CONTROLLER: &str = "0x9d922711a70a824c56aeebf23cee08b016779d7f";
+const GRAVEYARD: &str = "0x561645a7a1a12da2224fcafbce6f53ba12aa38d6";
+const VERIFIABLE_FACTORY: &str = "0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e";
+const WRAPPER_REGISTRY_IMPLEMENTATION: &str = "0x5e3f47539c2f3792a8ebf71e420f957ddf07f5dc";
+const ROOT_REGISTRY: &str = "0x256e2630f8d137066320be9c5cd8fa9766e428f0";
 const MIGRATION_REGISTRY: &str = "0x0000000000000000000000000000000000000771";
 /// A user registry the ETH registry's `mount` token points at from block 6.
 const MOUNTED_REGISTRY: &str = "0x0000000000000000000000000000000000000773";
@@ -281,7 +281,7 @@ pub(super) async fn seed_history(pool: &PgPool, lineage: &[i64]) -> TestResult {
 
     seed.block(FIRST_BLOCK).await?;
     // The deployment points the ETH registry at the root registry
-    // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deploy/01_ETHRegistry.ts:L59-L69 @ ens_v2_sepolia_20261001@07e55a05).
+    // (upstream: .refs/ens_v2_sepolia_20261207/contracts/deploy/01_ETHRegistry.ts:L80-L91 @ ens_v2_sepolia_20261207@2d1a5f27).
     let parent = v2::ParentUpdated {
         parent: ROOT_REGISTRY.parse()?,
         label: "eth".to_owned(),

@@ -11,7 +11,7 @@ use super::*;
 use alloy_primitives::B256;
 
 const V1: &str = "0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e";
-const PUBLIC_RESOLVER_V2: &str = "0xdc4a563d00f5c3012b699794eb9e13a561be386f";
+const PUBLIC_RESOLVER_V2: &str = "0x744da9061f3bfb2e4fbfbc76d312b590126b471c";
 const DEEP: &str = "deep.child.envoy1084.eth";
 
 /// The child's owner points its ENSv1 registry entry at `resolver`.

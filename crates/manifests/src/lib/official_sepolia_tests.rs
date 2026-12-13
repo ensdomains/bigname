@@ -7,8 +7,10 @@ use serde_json::Value;
 
 use crate::{ResolverReadFeature, load_repository, normalize_address};
 
-const ARTIFACTS: &str = ".refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia";
-const EPOCH: &str = "ens_v2_sepolia_20261001";
+const ARTIFACTS: &str = ".refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia";
+/// The dropped 2026-10-01 deployment, read only to prove none of its addresses is declared.
+const DROPPED_ARTIFACTS: &str = ".refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia";
+const EPOCH: &str = "ens_v2_sepolia_20261207";
 
 fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -40,7 +42,11 @@ fn official_sepolia_addresses_receipts_and_abi_match_the_pinned_deployment() -> 
             "unlocked_migration_controller",
             "UnlockedMigrationController",
         ),
-        ("locked_migration_controller", "LockedMigrationController"),
+        // The declared address is the EIP173 proxy, from the proxy's own receipt.
+        (
+            "locked_migration_controller",
+            "LockedMigrationController_Proxy",
+        ),
         ("graveyard", "Graveyard"),
         ("batch_registrar", "BatchRegistrar"),
         ("ens_v1_renewal_bridge", "ETHRenewerV1"),
@@ -219,6 +225,58 @@ fn official_sepolia_keeps_canonical_v1_dependencies_and_both_execution_arms() ->
         )]
     );
     assert!(!workspace().join("manifests/sepolia-hackathon").exists());
+    Ok(())
+}
+
+fn artifact_addresses(directory: &str) -> Result<BTreeSet<String>> {
+    let mut addresses = BTreeSet::new();
+    for entry in std::fs::read_dir(workspace().join(directory))? {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            let deployed: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+            if let Some(address) = deployed["address"].as_str() {
+                addresses.insert(normalize_address(address));
+            }
+        }
+    }
+    Ok(addresses)
+}
+
+/// The profile admits neither 2026-12-07 helper that has no admitted role, and no address of
+/// the dropped 2026-10-01 deployment except the two Universal Resolver proxies both share.
+#[test]
+fn official_sepolia_admits_no_helper_and_no_dropped_deployment_address() -> Result<()> {
+    let repository = load_repository(workspace().join("manifests/sepolia"))?;
+    let declared = repository
+        .manifests()
+        .iter()
+        .map(|loaded| Ok(serde_json::to_string(&loaded.manifest)?.to_ascii_lowercase()))
+        .collect::<Result<Vec<_>>>()?;
+    let unadmitted = ["TemporaryDNSRegistrar", "UniversalResolverV1"]
+        .into_iter()
+        .map(|name| {
+            Ok(normalize_address(
+                artifact(name)?["address"].as_str().context("address")?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let current = artifact_addresses(ARTIFACTS)?;
+    let dropped: Vec<_> = artifact_addresses(DROPPED_ARTIFACTS)?
+        .difference(&current)
+        .cloned()
+        .collect();
+    assert!(dropped.len() > 30, "{dropped:?}");
+    for address in unadmitted.iter().chain(&dropped) {
+        assert!(
+            declared
+                .iter()
+                .all(|manifest| !manifest.contains(address.as_str())),
+            "{address} is declared"
+        );
+    }
     Ok(())
 }
 

@@ -2,9 +2,9 @@
 //! Constructed admitted ABI logs exercise Interpret, Project, persisted core and public readers.
 use super::*;
 
-const ETH: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
-const FACTORY: &str = "0xda70306c98e97ece36f997a21368e53298572991";
-const USER: &str = "0x9bd8a88719068d09ecee662f36c0e3856708366a";
+const ETH: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
+const FACTORY: &str = "0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e";
+const USER: &str = "0xfbf40d9eb1938c88609144c0307343a0ff42d1f1";
 const REGISTRY: &str = "0x0000000000000000000000000000000000025901";
 const UNMOUNTED: &str = "0x0000000000000000000000000000000000025903";
 const UNRELATED: &str = "unrelated259.eth";
@@ -61,7 +61,7 @@ fn initializer(registry: Address, block: i64) -> Result<Vec<RawLogInput>> {
     // No ParentUpdated, child registration or pointer event accompanies UserRegistry.initialize.
     // A nonempty root grant is mandatory; URIUpdated is the initializer's final log.
     // (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/UserRegistry.sol:L57-L69 @ ens_v2_sepolia_20261001@07e55a05)
-    // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/BoxedENSURIRenderer.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+    // (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/BoxedENSURIRenderer.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
     Ok(transaction(
         block,
         0,
@@ -81,7 +81,7 @@ fn initializer(registry: Address, block: i64) -> Result<Vec<RawLogInput>> {
                 registry,
                 URIUpdated {
                     uri: String::new(),
-                    renderer: "0x0f5b101b6fc626b9b210bb5e70f60f3dd9ca0d96".parse()?,
+                    renderer: "0x22f0e42acc9e5348c7029bb2b43ddddd9bee16f6".parse()?,
                     sender: Address::ZERO,
                 }
                 .encode_log_data(),
@@ -168,8 +168,8 @@ async fn lookup_precomputation_late_registry_initialization_refreshes_stored_unk
     let implementation: Address = USER.parse()?;
     // VerifiableFactory.deployProxy with empty initialization bytes emits origin and upgrade,
     // but not RegistryCreated. No entry can be registered before roles are initialized.
-    // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L1561 @ ens_v2_sepolia_20261001@07e55a05)
-    // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L1564 @ ens_v2_sepolia_20261001@07e55a05)
+    // (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-9efa2d6f9d31a9371ea4edfabfe974d14ae7425f.json:L196 @ ens_v2_sepolia_20261207@2d1a5f27)
+    // (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-9efa2d6f9d31a9371ea4edfabfe974d14ae7425f.json:L199 @ ens_v2_sepolia_20261207@2d1a5f27)
     let mut initial = transaction(
         119,
         0,
@@ -205,7 +205,7 @@ async fn lookup_precomputation_late_registry_initialization_refreshes_stored_unk
             ),
         ],
     ));
-    let mirror = "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0".parse()?;
+    let mirror = "0x551480f1492c616526badad2c84ae3e13524c9f6".parse()?;
     logs.retain(|log| {
         log.block_number <= BASE + 121
             && !(log.block_number == BASE + 120 && log.transaction_index == 4)

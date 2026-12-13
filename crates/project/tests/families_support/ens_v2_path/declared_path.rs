@@ -5,6 +5,8 @@ use super::{CHAIN, Fixture, OWNER, hash, json, uuid};
 use alloy_primitives::{U256, keccak256};
 use anyhow::Result;
 
+// The path is the 2026-10-01 deployment's, kept as a test fixture. Storage still reviews that
+// deployment's rows, and `families_recorded_rows` holds the rows projected from this path.
 // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/RootRegistry.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
 const ROOT: &str = "0xb458d6a3a77919449d03e7a6903c26827c1ec43f";
 // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261001@07e55a05)

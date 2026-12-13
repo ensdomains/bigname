@@ -26,7 +26,7 @@
         name: 'cognify.eth',
         address: '0x5a0f5acccdc09d1e8eb567c40391cc410c0fd695',
         resolver: { chain_id: '11155111', address: '0x8fade66b79cc9f707ab26799354482eb93a5b7dd' },
-        registry: { chain_id: '11155111', address: '0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4' },
+        registry: { chain_id: '11155111', address: '0x8883ad83d864b980e4e59616064435a3e4e13da0' },
       },
     },
     {
