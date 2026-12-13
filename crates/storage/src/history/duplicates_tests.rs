@@ -506,7 +506,7 @@ fn only_registration_keyed_reads_keep_the_pointer_restatement() {
     ] {
         let mut walk =
             QueryBuilder::<Postgres>::new("SELECT 1 FROM normalized_events ne WHERE TRUE");
-        push_fixed_product_history_duplicate_filter(&mut walk, scope == HistoryScope::Resource);
+        push_fixed_product_history_duplicate_filter(&mut walk, scope);
         assert_eq!(
             restatement_clause(walk.sql(), "ne"),
             clause,
