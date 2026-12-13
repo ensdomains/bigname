@@ -15,14 +15,10 @@
 //! no `sender`, so a restore treats it as a restatement, not as a write of the resolver link.
 //! It is scoped like the pointer log it restates, so a later write of that pointer on the
 //! resource reads it as its before-state, as it reads the pointer log in the mint-first order.
-//! History read by registration (`registration_id`, or a name's or an address's
-//! `scope=registration`) cannot admit the pointer log's row, which has no resource, and lists
-//! this row instead. History read by a name or its resources (`scope=both`, `/v1/events?name=`
-//! and `?address=`) lists the pointer log's row only by its name, so it lists this row when it
-//! does not read that name: for a token with no name, or for a registration read under a later
-//! name once its registry is mounted somewhere else. An address walk's `scope=both` keeps this row
-//! for a token with no name only. History read by contract or resolver lists the pointer log's
-//! row and leaves this row out, as do a name's `scope=name` history and the stored event counts.
+//! History read by name, contract, resolver or an address's other scopes, and the stored event
+//! counts, leave it out, since the pointer log already lists the change there. History read by
+//! registration (`registration_id`, or a name's or an address's `scope=registration`) cannot
+//! admit the pointer log's row, which has no resource, and lists this row instead.
 use serde_json::json;
 
 use crate::{
