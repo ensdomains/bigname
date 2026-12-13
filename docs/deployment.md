@@ -7657,11 +7657,14 @@ What the build changes:
   registration. A token with a shadow name, or with no name in a registry nothing mounts yet,
   is restated too, as the mint-first order gave its pointer rows the resource. Project serves the name's resolver from
   the restated row. The subregistry, which Project keys by name, is already written by the early
-  row, and the restated row writes the same value. Name, contract, resolver and address history
-  and the stored event counts leave the restated rows out, so each lists a change once, at its
-  own log. Registration-keyed history (`registration_id`, and a name's or an address's
+  row, and the restated row writes the same value. Contract, resolver and a name's `scope=name`
+  history and the stored event counts leave the restated rows out, so each lists a change once,
+  at its own log. Registration-keyed history (`registration_id`, and a name's or an address's
   `scope=registration`) cannot admit the pointer log's row, which has no resource, and lists the restated row
-  instead, once, at the `TokenResource` log. A registry that mints
+  instead, once, at the `TokenResource` log. History of a name or its resources (`scope=both`,
+  `/v1/events?name=` and `?address=`) lists the pointer log's row only by its name, so it lists
+  the restated row when it does not read that name: a token with no name, or a registration read
+  under a later name after its registry is mounted somewhere else. A registry that mints
   first, as every mainnet registry does, gets no restated row, and its rows are unchanged.
 - It rotates the [interpreter content hash](glossary.md#interpreter-content-hash) and the
   [projection content hash](glossary.md#projection-content-hash) for every chain. The manifest

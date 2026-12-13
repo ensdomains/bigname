@@ -1002,12 +1002,18 @@ those pointer rows without a resource. Interpret restates each pointer, with the
 the `TokenResource` log. The restated row takes the pointer row's name: the token's name, its
 shadow name, or none for a token in a registry nothing mounts yet. Project keys the resolver
 by that row. It keys the subregistry by
-name, so the early row already writes it, and the restated row writes the same value. Name,
-contract, resolver and address history leave the restated row out, so each lists the change
-once, at the pointer log. Registration-keyed history, `GET /v1/events?registration_id=` and a
-name's or an address's `scope=registration`, cannot admit the pointer log's row, which has no
-resource, so it lists the restated row instead: once, at the `TokenResource` log, with the
-registration. Raw diagnostics returns both. Consumer visibility is applied before candidate evidence can
+name, so the early row already writes it, and the restated row writes the same value.
+Contract, resolver and a name's `scope=name` history leave the restated row out, so each lists
+the change once, at the pointer log. Registration-keyed history, `GET /v1/events?registration_id=`
+and a name's or an address's `scope=registration`, cannot admit the pointer log's row, which has
+no resource, so it lists the restated row instead: once, at the `TokenResource` log, with the
+registration. History of a name or its resources, a name's or an address's `scope=both`,
+`GET /v1/events?name=` and `?address=`, lists the pointer log's row only by its name, so it
+leaves the restated row out only when it reads that name. It lists the restated row of a token
+with no name, whose pointer log row has neither a name nor a resource, and of a registration
+read under a later name once its registry is mounted somewhere else, as registration-keyed
+history does. An address's `scope=both` history keeps it for a token with no name only. Raw
+diagnostics returns both. Consumer visibility is applied before candidate evidence can
 contribute an address anchor and again when rows are selected. Name and resource
 anchors are constructed from readable bindings before row selection. Product
 duplicate suppression then runs before cursor validation, summary calculation,
