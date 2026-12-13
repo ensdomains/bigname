@@ -1385,6 +1385,24 @@ whose labelhash is that of `eth` or `base` is read as that label, so
 `alice.[<labelhash of base>].eth` infers the `basenames` namespace as
 `alice.base.eth` does.
 
+Every name input is checked on its UTF-8 bytes before it is normalized. The
+whole name may have at most 4,096 bytes, so at most 4,096 code points. Each
+label, split on `.` only, may have at most 1,024 bytes. The same bounds apply to
+the `parent` filter of `GET /v1/names` and `GET /v1/addresses/{address}/names`
+and to `q` on `GET /v1/search`, `GET /v1/names/{name}/subnames` and
+`GET /v1/addresses/{address}/names`. A route refuses a longer name with
+`400 invalid_input` and a message containing `name must be at most 4096 bytes`,
+and a longer label with one containing `name label must be at most 1024 bytes`. A `POST /v1/lookup`
+name input over a bound is answered in band as `invalid_name` with
+`normalization.reason` `invalid_normalized_name`, as any other unnormalizable
+input is.
+
+When the reverse resolver returns a name over either bound to a verified read, the verified answer is the one an
+unnormalizable name gets: `not_found` with `failure_reason`
+`claim_name_not_normalizable`. When the stored primary name, the claimed name or
+the name its resolver returned, is over 4,096 bytes, the indexed answer is
+`invalid_name` with no `raw_claim_name`.
+
 The bracketed spelling is another way to name the node, not a separate name:
 every route reads the node exactly as it reads the node's plain spelling, with
 the same snapshot selection, cursor binding, and `404 not_found` or

@@ -614,6 +614,7 @@ include!("tests/v2_child_count_cap.rs");
 include!("tests/v2_family_registry_children.rs");
 include!("tests/v2_address_names_parent.rs");
 include!("tests/v2_bracketed_labelhash_names.rs");
+include!("tests/v2_name_input_bound.rs");
 include!("tests/v2_textless_surface.rs");
 include!("tests/v2_textless_surface_lookup.rs");
 include!("tests/v2_label_heal.rs");
