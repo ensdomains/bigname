@@ -1006,6 +1006,62 @@ fn a_role_grant_to_another_account_is_refused() -> anyhow::Result<()> {
     )
 }
 
+/// debut.eth's registration with its pointer update second and its mint last, the order the
+/// 2026-12-07 registry emits.
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L503-L516 @ ens_v2_sepolia_20261207@2d1a5f27)
+fn mint_last(mut input: BatchInput) -> BatchInput {
+    let block = migration_block(&input);
+    let position = |input: &BatchInput, log_index: i64| {
+        input
+            .raw_logs
+            .iter()
+            .position(|raw| raw.block_number == block && raw.log_index == log_index)
+            .expect("captured log")
+    };
+    let (mint, pointer) = (position(&input, 476), position(&input, 479));
+    let (topics, data) = (
+        input.raw_logs[mint].topics.clone(),
+        input.raw_logs[mint].data.clone(),
+    );
+    input.raw_logs[mint].topics = input.raw_logs[pointer].topics.clone();
+    input.raw_logs[mint].data = input.raw_logs[pointer].data.clone();
+    input.raw_logs[pointer].topics = topics;
+    input.raw_logs[pointer].data = data;
+    input
+}
+
+#[test]
+fn a_registration_that_mints_after_its_role_grant_migrates() -> anyhow::Result<()> {
+    for input in [real::input(&["debut"])?, real::registered(&["debut"])?] {
+        let input = mint_last(input);
+        let block = migration_block(&input);
+        let debut = eth_name("debut");
+        let (output, warnings) = interpret_with_warnings(input)?;
+        assert_reconciled(&output, &warnings, block, &debut);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_role_grant_to_another_account_before_the_mint_is_refused() -> anyhow::Result<()> {
+    let stranger = format!("{:#x}", B256::left_padding_from(&STRANGER));
+    assert_refused(
+        mint_last(debut_with(|raw| raw.topics[2] = stranger, 478)?),
+        &eth_name("debut"),
+        SUCCESSOR_CLAUSE,
+    )
+}
+
+#[test]
+fn a_mint_to_another_account_after_the_role_grant_is_refused() -> anyhow::Result<()> {
+    let stranger = format!("{:#x}", B256::left_padding_from(&STRANGER));
+    assert_refused(
+        mint_last(debut_with(|raw| raw.topics[3] = stranger, 476)?),
+        &eth_name("debut"),
+        SUCCESSOR_CLAUSE,
+    )
+}
+
 /// The registry owner moved the record to another address, which then set the zero owner,
 /// before the holder migrated the lease. A lease with no recorded holder leaves the name with no
 /// ENSv1 predecessor and is refused. A lease with a recorded holder is the predecessor again and

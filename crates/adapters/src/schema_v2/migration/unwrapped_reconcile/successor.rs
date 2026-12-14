@@ -62,7 +62,8 @@ pub(super) fn complete_successor(
                     }
                     mints.push(raw.log_index);
                 }
-            } else if let Some(grant) = decode::<EACRolesChanged>(raw).ok()?
+            } else if grants.is_empty()
+                && let Some(grant) = decode::<EACRolesChanged>(raw).ok()?
                 && grant.resource == token
             {
                 if grant.account != owner
@@ -80,11 +81,22 @@ pub(super) fn complete_successor(
                     return None;
                 }
                 grants.push(raw.log_index);
+            }
+            if !mints.is_empty() && !grants.is_empty() {
                 break;
             }
         }
         let ([mint], [grant]) = (mints.as_slice(), grants.as_slice()) else {
             return None;
+        };
+        // A registration mints before it links the token to its resource
+        // (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L501-L506 @ ens_v2_mainnet_20261002@4f47cbcc)
+        // or after the role grant
+        // (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L503-L516 @ ens_v2_sepolia_20261207@2d1a5f27).
+        let after = if mint < grant {
+            Some(*mint)
+        } else {
+            registration.log_index
         };
         let links = output
             .normalized_events
@@ -97,7 +109,7 @@ pub(super) fn complete_successor(
                     && event.transaction_hash == boundary.transaction_hash
                     && event
                         .log_index
-                        .is_some_and(|log| *mint < log && log < *grant)
+                        .is_some_and(|log| after.is_some_and(|after| after < log) && log < *grant)
             })
             .collect::<Vec<_>>();
         let [link] = links.as_slice() else {

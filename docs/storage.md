@@ -2094,10 +2094,14 @@ The declared addresses are in
 `manifests/mainnet/ethereum/ens/ens_v2_registry_l1/v1.toml` and
 `manifests/sepolia/ethereum/ens/ens_v2_registry_l1/v3.toml`.
 
-A redeploy of the ENSv2 `.eth` registry must keep the old address declared as a
-closed range in the manifest. A full redo checks each registration against the
-declarations at its own block. An address no longer declared would start no
-boundary for any earlier ENSv1→ENSv2 migration.
+A redeploy of the ENSv2 `.eth` registry keeps the earlier ENSv1→ENSv2 migrations
+only while the old address stays declared as a closed range in the manifest. A
+full redo checks each registration against the declarations at its own block,
+so an address no longer declared starts no boundary for any earlier
+ENSv1→ENSv2 migration. The
+[2026-12-07 Sepolia redeploy](deployment.md#sepolia-ensv2-redeploy-of-2026-12-07)
+drops the previous set whole, so no ENSv1→ENSv2 migration made on that set
+starts a boundary.
 
 A `.eth` second-level registration that no declared ENSv2 `.eth` registry
 emitted starts no `.eth` second-level boundary. It stays ordinary ENSv2 state
@@ -2199,6 +2203,13 @@ proof requires the admitted BaseRegistrar holder-to-controller transfer,
 registry reclaim to that controller, registry transfer to Graveyard, any
 emitted resolver/TTL clears, the matching registrar transfer to Graveyard,
 and exactly one complete ENSv2 successor for the same name and transaction.
+A complete successor is the registry's registration with one mint to the
+registrant by the controller, one link of the token to its resource, and the
+first role grant on that resource, to the registrant. The link precedes the
+grant. The mint precedes the link or follows the grant, the two orders the
+declared registries emit.
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L501-L506 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L503-L516 @ ens_v2_sepolia_20261207@2d1a5f27)
 The controller entry and selected cleanup must be the unique terminal pair
 of same-label registrar transfers, in strict log order. Earlier ordinary
 transfers remain outside the reconciliation window: their token control,
