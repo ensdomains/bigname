@@ -299,7 +299,9 @@ jobs:
   test_shard:
     name: test (${{ matrix.name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Raised on this evidence branch for the full-registry child replays, which run as their own
+    # steps below.
+    timeout-minutes: 200
     strategy:
       fail-fast: false
       matrix:
@@ -313,7 +315,7 @@ jobs:
               -p bigname-manifests
               -p bigname-adapters
               -p bigname-test-support
-            test_args: "-- --skip history::paging::tests::resolver_arm_equivalence_tests::"
+            test_args: "-- --skip history::paging::tests::resolver_arm_equivalence_tests:: --skip locked_controller_replays::replays_every_ --skip locked_controller_replays::reports_the_unlocked_controller_migrations"
             postgres_initdb_args: "--set=jit=off --set=log_lock_waits=on"
           - name: core-arms
             packages: >-
@@ -379,17 +381,40 @@ jobs:
       # test run, so the step fails unless some binary passed a test.
       - name: cargo test
         if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
-        timeout-minutes: 20
+        timeout-minutes: 30
         shell: bash
         run: |
           cargo test ${{ matrix.packages }} --features bigname-adapters/test-activation,bigname-storage/test-support ${{ matrix.test_args }} | tee "$RUNNER_TEMP/cargo-test.log"
           grep -Eq '^test result: .* [1-9][0-9]* passed;' "$RUNNER_TEMP/cargo-test.log" || { echo "::error::cargo test passed no test. Check the entry's test_args filter."; exit 1; }
 
+      # The full-registry child replays and the unlocked-controller table each run as their own
+      # step, with their own limit, so each gets a verdict and a wall time in the log. The core
+      # step above skips them.
+      - name: Replay every email-emoji child migration
+        if: always() && matrix.name == 'core' && (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/'))
+        timeout-minutes: 40
+        shell: bash
+        run: time cargo test ${{ matrix.packages }} --features bigname-adapters/test-activation,bigname-storage/test-support -- locked_controller_replays::replays_every_email_emoji_eth_child_migration --nocapture
+
+      - name: Replay every liberty-emoji child migration
+        if: always() && matrix.name == 'core' && (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/'))
+        timeout-minutes: 40
+        shell: bash
+        run: time cargo test ${{ matrix.packages }} --features bigname-adapters/test-activation,bigname-storage/test-support -- locked_controller_replays::replays_every_liberty_emoji_eth_child_migration --nocapture
+
+      - name: Replay every payflick.eth child migration
+        if: always() && matrix.name == 'core' && (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/'))
+        timeout-minutes: 40
+        shell: bash
+        run: time cargo test ${{ matrix.packages }} --features bigname-adapters/test-activation,bigname-storage/test-support -- locked_controller_replays::replays_every_payflick_eth_child_migration --nocapture
+
       # Prints what each unlocked-controller migration in the locked-controller replays ended as,
       # one line per name, so the table shows in the log of a passing run, and after a failed one.
       - name: Report the unlocked-controller migrations in the locked replays
         if: always() && matrix.name == 'core' && (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/'))
-        run: cargo test ${{ matrix.packages }} --features bigname-adapters/test-activation,bigname-storage/test-support -- locked_controller_replays::reports_the_unlocked_controller_migrations --nocapture
+        timeout-minutes: 40
+        shell: bash
+        run: time cargo test ${{ matrix.packages }} --features bigname-adapters/test-activation,bigname-storage/test-support -- locked_controller_replays::reports_the_unlocked_controller_migrations --nocapture
 
       - name: Report stalled test databases
         if: always() && (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/'))
