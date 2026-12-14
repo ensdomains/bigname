@@ -142,6 +142,7 @@ fn listed_pointer_rows(selector: &HistorySelector) -> PointerRows<'_> {
     }
 }
 
+// The address walk's tests read statements' clauses with this module's parser.
 #[cfg(test)]
 #[path = "duplicates_tests.rs"]
-mod tests;
+pub(super) mod tests;
