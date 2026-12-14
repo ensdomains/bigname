@@ -2,7 +2,10 @@
 //! is never held by the filesystem, then synchronized into the database.
 
 use anyhow::{Context, Result, bail, ensure};
-use phase_runner::config::{COMPILED_CHAIN_NAMESPACES, validate_deployment_table_set};
+use phase_runner::config::{
+    COMPILED_CHAIN_NAMESPACES, DEV_ALLOW_SEPOLIA_START_ENV, dev_sepolia_start_allowed,
+    validate_deployment_table_set,
+};
 
 /// Hash the manifest tree on a detached OS thread and await the result.
 ///
@@ -59,12 +62,19 @@ pub(super) fn bind_runtime_manifests(
     _profile: &'static str,
     chains: &mut [phase_runner::config::ChainConfig],
 ) -> Result<()> {
+    if dev_sepolia_start_allowed() {
+        tracing::warn!(
+            event = "dev_sepolia_start_allowed",
+            setting = DEV_ALLOW_SEPOLIA_START_ENV,
+            "dev-only switch is on: a Sepolia source may start at a block other than zero"
+        );
+    }
     if chains.iter().any(|chain| {
         chain.chain_id == "ethereum-sepolia"
             && chain
                 .sources
                 .iter()
-                .any(|source| source.start_block_number != 0)
+                .any(|source| !source.sepolia_start_is_admitted())
     }) {
         bail!("Sepolia intake must start at block zero");
     }
