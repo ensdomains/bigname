@@ -295,20 +295,21 @@ pub(super) fn push_arm_filters<'a>(
 
 /// The names the walk lists pointer log rows by, in the read's mode: the authoritative
 /// statement's own CTEs, or the catalogue's name anchors, from `catalogue_anchors` when the
-/// statement holds it.
+/// statement holds it. The exact recount of a catalogue page is an authoritative walk that reads
+/// the catalogue's names, so its count and the page leave out the same restatements.
 fn walk_names<'a>(read: &AddressRead<'a>, catalogue_anchors: bool) -> WalkNames<'a> {
-    if !read.catalogue {
-        WalkNames::Ctes {
-            canonical_only: read.canonical_only,
-            published: read.published,
-        }
-    } else if catalogue_anchors {
+    if read.catalogue && catalogue_anchors {
         WalkNames::CatalogueAnchors
-    } else {
+    } else if read.catalogue || read.catalogue_names {
         WalkNames::Catalogue {
             address: read.address,
             namespace: read.namespace,
             relation_mask: super::catalogue_source::relation_mask(read),
+        }
+    } else {
+        WalkNames::Ctes {
+            canonical_only: read.canonical_only,
+            published: read.published,
         }
     }
 }

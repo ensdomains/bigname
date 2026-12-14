@@ -41,6 +41,7 @@ async fn address_history_catalogue_layout_screen() -> Result<()> {
             canonical_only: true,
             published: Some(&published),
             catalogue: true,
+            catalogue_names: false,
         };
         for order in [HistoryOrder::Asc, HistoryOrder::Desc] {
             let filter = retained_filter(block, order);

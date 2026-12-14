@@ -162,10 +162,7 @@ fn reserved_resource() -> Uuid {
 /// The read the walk recounts a catalogue page's exact `total_count` with
 /// (`address_walk.rs` `load_page_on`).
 fn recount<'a>(read: &AddressRead<'a>) -> AddressRead<'a> {
-    AddressRead {
-        catalogue: false,
-        ..*read
-    }
+    read.exact_recount()
 }
 
 /// The walk's statements pick the form of the listed-name set by the read's mode and by whether
@@ -199,6 +196,7 @@ fn each_walk_statement_reads_the_names_of_its_own_mode() {
             canonical_only,
             published,
             catalogue: false,
+            catalogue_names: false,
         };
         let catalogue = AddressRead {
             catalogue: true,
@@ -399,6 +397,7 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
                 canonical_only: true,
                 published: Some(&bounds),
                 catalogue: false,
+                catalogue_names: false,
             };
             both_modes(&mut conn, label, &authoritative, &filter, expected, *page).await?;
         }
@@ -417,6 +416,7 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
             canonical_only: true,
             published: Some(&unpublished),
             catalogue: false,
+            catalogue_names: false,
         };
         let to_publication = EventHistoryReadFilter {
             to_block: Some(2),
@@ -459,6 +459,7 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
             canonical_only: true,
             published: Some(&bounds),
             catalogue: false,
+            catalogue_names: false,
         };
         let expected: BTreeSet<&str> = with(&X_REST, &restated).into_iter().collect();
         assert_eq!(
@@ -490,6 +491,7 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
             canonical_only: true,
             published: Some(&bounds),
             catalogue: true,
+            catalogue_names: false,
         };
         let expected = BTreeSet::from([RESTATED_SUBREGISTRY, REMOUNT_SUBREGISTRY]);
         assert_eq!(

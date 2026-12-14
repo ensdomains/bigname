@@ -57,6 +57,7 @@ async fn address_history_retained_profile_plan() -> Result<()> {
         canonical_only: true,
         published: Some(&published),
         catalogue: false,
+        catalogue_names: false,
     };
     let filter = EventHistoryReadFilter {
         order: HistoryOrder::Asc,
@@ -128,7 +129,7 @@ async fn candidate_plans(target: usize, unrelated: usize) -> Result<()> {
             ("empty", EMPTY_ADDRESS, None, HistoryOrder::Desc, false, 0),
             ("root", ROOT_ADDRESS, None, HistoryOrder::Desc, false, 1),
         ] {
-            let read = AddressRead { address, namespace: Some("ens"), relations: None, scope: HistoryScope::Both, canonical_only: true, published: Some(&published), catalogue: false };
+            let read = AddressRead { address, namespace: Some("ens"), relations: None, scope: HistoryScope::Both, canonical_only: true, published: Some(&published), catalogue: false, catalogue_names: false };
             let filter = EventHistoryReadFilter {
                 block_window: Some(HistoryBlockWindow { ranges: vec![ChainBlockRange { chain_id: "ethereum-mainnet".to_owned(), from_block: None, to_block: Some((target + unrelated + 1) as i64) }] }),
                 record_key: record_key.map(str::to_owned), order,

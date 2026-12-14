@@ -7726,7 +7726,8 @@ else, the token takes a new name, and the stored rows keep the old one.
   by a role counts only while it is open to that role's resource, not when another
   registration has taken it. Such an address lists the
   change once, at the `TokenResource` log. An address that held the old name still lists the
-  pointer log's row, once. `total_count` follows the rows.
+  pointer log's row, once. `total_count` follows the rows: on a catalogue page, the exact
+  recount reads the page's own names.
 - A name with events on two chains is matched without its chain, as the walk's name reads
   already are.
 - Neither content hash rotates. The change is in the address walk's reader, which is an input of

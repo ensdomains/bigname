@@ -1016,7 +1016,8 @@ history does. An address's `scope=both` history reads the pointer log's row by t
 names: the names it held, and its current names whose binding is open at the publication,
 to the role's resource for a name it holds by a role, under the read's relations. It keeps the restated row when the row's name is not one of them,
 so an address that took the token after its registry was mounted somewhere else lists the
-change once. Raw
+change once. A catalogue page's exact `total_count` reads the catalogue's names, so it counts
+the rows the page lists. Raw
 diagnostics returns both. Consumer visibility is applied before candidate evidence can
 contribute an address anchor and again when rows are selected. Name and resource
 anchors are constructed from readable bindings before row selection. Product

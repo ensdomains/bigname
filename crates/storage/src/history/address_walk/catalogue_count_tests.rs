@@ -23,6 +23,7 @@ fn read() -> AddressRead<'static> {
         canonical_only: true,
         published: None,
         catalogue: true,
+        catalogue_names: false,
     }
 }
 

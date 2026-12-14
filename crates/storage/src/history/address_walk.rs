@@ -51,6 +51,22 @@ struct AddressRead<'a> {
     canonical_only: bool,
     published: Option<&'a BTreeMap<String, i64>>,
     catalogue: bool,
+    /// An authoritative walk whose restatement rule reads the catalogue's name set
+    /// (`duplicates.rs` `WalkNames::Catalogue`): the exact recount of a catalogue page.
+    catalogue_names: bool,
+}
+
+impl AddressRead<'_> {
+    /// The read that recounts a catalogue page's exact `total_count`: the authoritative walk,
+    /// whose events and validation are exact, with the page's own name set, so the count leaves
+    /// out exactly the restatements the page leaves out.
+    fn exact_recount(self) -> Self {
+        Self {
+            catalogue: false,
+            catalogue_names: true,
+            ..self
+        }
+    }
 }
 
 /// A single possible reason an event belongs to an address. This carries no event payload,
@@ -155,6 +171,7 @@ pub(super) async fn load_page_on(
         canonical_only: true,
         published: options.publication_block_bounds.as_ref(),
         catalogue,
+        catalogue_names: false,
     };
     let filter = EventHistoryReadFilter::default().with_page_options(options);
     let mut membership = matches::Membership::new();
@@ -261,12 +278,10 @@ pub(super) async fn load_page_on(
     } else if authoritative_count {
         // Mixed exact counts must exhaust eligibility. The existing authoritative cursor
         // enumerates it once, avoiding a new planned portal for every catalogue prefix.
-        // Its filters, publication bounds and validation share this repeatable-read snapshot.
+        // Its filters, publication bounds and validation share this repeatable-read snapshot,
+        // and it reads the page's name set, so it leaves out the restatements the page does.
         let _timer = seams::Timer::new("address_history_exact_cursor_micros");
-        let authoritative = AddressRead {
-            catalogue: false,
-            ..read
-        };
+        let authoritative = read.exact_recount();
         let mut count = walk::Accumulator::new(0, None);
         walk::collect(
             transaction,
