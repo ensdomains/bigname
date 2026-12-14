@@ -2501,6 +2501,344 @@ mod zero_owner_migration_connected {
         result
     }
 
+    /// Writes every block of `input` before its migration block, then the migration block, and
+    /// returns debut.eth's bindings, the visibility of its stored boundaries and the clauses of
+    /// the migration block's activation refusals. The migration block must write. The writer
+    /// helper leaves out migration diagnostics, so the refusals are read from the batch.
+    async fn migrate_unproven(
+        input: BatchInput,
+    ) -> Result<(Vec<Binding>, Vec<String>, Vec<String>)> {
+        let migration = fixture::migration_block(&input);
+        let first = input
+            .blocks
+            .iter()
+            .map(|block| block.block_number)
+            .min()
+            .expect("history block");
+        let logical = format!("ens:{:#x}", fixture::debut_node());
+        let database = database(&input).await?;
+        let result = async {
+            let pool = database.pool();
+            let history = range(&input, first, migration - 1);
+            let (output, session) = bigname_test_support::fixture_logs::prepare_checked(
+                history.clone(),
+                None,
+                StateCacheCapacity::Unlimited,
+            )?
+            .finish(Vec::new())?;
+            write(pool, &history, &output).await?;
+            let part = range(&input, migration, migration);
+            let (output, _) = bigname_test_support::fixture_logs::prepare_checked(
+                part.clone(),
+                Some(session),
+                StateCacheCapacity::Unlimited,
+            )?
+            .finish(Vec::new())?;
+            write(pool, &part, &output).await?;
+            assert!(output.migration_authority_transitions.is_empty());
+            let refusals = output
+                .migration_candidate_identity_effects
+                .iter()
+                .filter(|effect| {
+                    effect.effect_kind == "activation_refusal"
+                        && effect.proposed_effect["logical_name_id"] == logical.as_str()
+                })
+                .map(|effect| {
+                    effect.proposed_effect["clause"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+                .collect::<Vec<_>>();
+            let bindings: Vec<Binding> = sqlx::query_as(
+                "SELECT authority_arm, resource_id, binding_kind, active_from, active_to
+                 FROM surface_bindings WHERE logical_name_id = $1
+                 ORDER BY authority_arm, active_from, resource_id",
+            )
+            .bind(&logical)
+            .fetch_all(pool)
+            .await?;
+            let boundaries: Vec<String> = sqlx::query_scalar(
+                "SELECT consumer_visibility FROM normalized_events
+                 WHERE logical_name_id = $1 AND event_kind = 'MigrationApplied'",
+            )
+            .bind(&logical)
+            .fetch_all(pool)
+            .await?;
+            Ok((bindings, boundaries, refusals))
+        }
+        .await;
+        database.cleanup().await?;
+        result
+    }
+
+    /// The migration block of `input` writes, its boundary is stored as a candidate with one
+    /// refusal naming `clause`, and the ENSv2 binding is open.
+    async fn assert_unproven_commits(input: BatchInput, clause: &str) -> Result<()> {
+        let (bindings, boundaries, refusals) = migrate_unproven(input).await?;
+        assert_eq!(boundaries, ["candidate"]);
+        assert_eq!(refusals, [clause]);
+        assert!(open(&bindings).contains(&"ens_v2"), "{bindings:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unproven_migration_of_a_lease_with_no_known_holder_commits() -> Result<()> {
+        assert_unproven_commits(
+            fixture::resolver_left_set(false)?,
+            "ENSv1 registry reclaim, transfer to the Graveyard and record clears",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn an_unproven_migration_of_a_lease_with_a_known_holder_commits() -> Result<()> {
+        assert_unproven_commits(
+            fixture::registered_to(fixture::STRANGER)?,
+            "incoming transfer from the registrar owner",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_migration_of_a_name_whose_registry_owner_was_cleared_commits() -> Result<()> {
+        assert_unproven_commits(
+            fixture::registry_owner_cleared(false)?,
+            "ENSv1 predecessor and registrar lease of the name",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_migration_of_a_lease_with_no_known_label_commits() -> Result<()> {
+        assert_unproven_commits(
+            fixture::unknown_label()?,
+            "ENSv1 predecessor and registrar lease of the name",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_migration_of_an_unnamed_lease_under_a_named_registry_binding_commits() -> Result<()>
+    {
+        assert_unproven_commits(
+            fixture::unnamed_lease_under_named_registry_binding()?,
+            "registrar transfers of the lease carry the name and token id",
+        )
+        .await
+    }
+
+    /// Writes `input`'s history and then its migration block, which must write, and returns
+    /// the visibility of every stored boundary of each name in `names`.
+    async fn stored_boundaries(input: BatchInput, names: &[String]) -> Result<Vec<Vec<String>>> {
+        let migration = fixture::migration_block(&input);
+        let first = input
+            .blocks
+            .iter()
+            .map(|block| block.block_number)
+            .min()
+            .expect("history block");
+        let database = database(&input).await?;
+        let result = async {
+            let pool = database.pool();
+            let history = range(&input, first, migration - 1);
+            let (output, session) = bigname_test_support::fixture_logs::prepare_checked(
+                history.clone(),
+                None,
+                StateCacheCapacity::Unlimited,
+            )?
+            .finish(Vec::new())?;
+            write(pool, &history, &output).await?;
+            let part = range(&input, migration, migration);
+            let (output, _) = bigname_test_support::fixture_logs::prepare_checked(
+                part.clone(),
+                Some(session),
+                StateCacheCapacity::Unlimited,
+            )?
+            .finish(Vec::new())?;
+            write(pool, &part, &output).await?;
+            let mut stored = Vec::new();
+            for name in names {
+                let boundaries: Vec<String> = sqlx::query_scalar(
+                    "SELECT consumer_visibility FROM normalized_events
+                     WHERE logical_name_id = $1 AND event_kind = 'MigrationApplied'",
+                )
+                .bind(name)
+                .fetch_all(pool)
+                .await?;
+                stored.push(boundaries);
+            }
+            Ok(stored)
+        }
+        .await;
+        database.cleanup().await?;
+        result
+    }
+
+    async fn assert_mounted_registration_commits(
+        transfer: fixture::GraveyardTransfer,
+    ) -> Result<()> {
+        assert_mounted_sender_commits(transfer, fixture::ReportedSender::UnlockedController).await
+    }
+
+    async fn assert_mounted_sender_commits(
+        transfer: fixture::GraveyardTransfer,
+        sender: fixture::ReportedSender,
+    ) -> Result<()> {
+        let input = fixture::mounted_registration(transfer, sender)?;
+        let stored = stored_boundaries(input, &[fixture::mounted_debut_name()]).await?;
+        assert_eq!(stored, [Vec::<String>::new()]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_mounted_registry_registration_beside_a_holder_transfer_commits() -> Result<()> {
+        assert_mounted_registration_commits(fixture::GraveyardTransfer::Holder).await
+    }
+
+    #[tokio::test]
+    async fn a_mounted_registry_registration_beside_a_name_wrapper_transfer_commits() -> Result<()>
+    {
+        assert_mounted_registration_commits(fixture::GraveyardTransfer::NameWrapper).await
+    }
+
+    #[tokio::test]
+    async fn a_mounted_registry_registration_beside_an_unlocked_controller_transfer_commits()
+    -> Result<()> {
+        assert_mounted_registration_commits(fixture::GraveyardTransfer::UnlockedController).await
+    }
+
+    #[tokio::test]
+    async fn a_mounted_registry_registration_reporting_the_locked_controller_commits() -> Result<()>
+    {
+        assert_mounted_sender_commits(
+            fixture::GraveyardTransfer::NameWrapper,
+            fixture::ReportedSender::LockedController,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_mounted_registry_registering_into_itself_commits() -> Result<()> {
+        assert_mounted_sender_commits(
+            fixture::GraveyardTransfer::NameWrapper,
+            fixture::ReportedSender::MountedRegistry,
+        )
+        .await
+    }
+
+    /// Writes `input` and runs Project to its migration block, and returns the ENSv1 subnames of
+    /// debut.eth the stored child listing holds.
+    async fn listed_children(input: BatchInput) -> Result<Vec<String>> {
+        let migration = fixture::migration_block(&input);
+        let first = input
+            .blocks
+            .iter()
+            .map(|block| block.block_number)
+            .min()
+            .expect("history block");
+        let logical = format!("ens:{:#x}", fixture::debut_node());
+        let database = database(&input).await?;
+        let result = async {
+            let pool = database.pool();
+            let history = range(&input, first, migration - 1);
+            let (output, session) = bigname_test_support::fixture_logs::prepare_checked(
+                history.clone(),
+                None,
+                StateCacheCapacity::Unlimited,
+            )?
+            .finish(Vec::new())?;
+            write(pool, &history, &output).await?;
+            let part = range(&input, migration, migration);
+            let (output, _) = bigname_test_support::fixture_logs::prepare_checked(
+                part.clone(),
+                Some(session),
+                StateCacheCapacity::Unlimited,
+            )?
+            .finish(Vec::new())?;
+            write(pool, &part, &output).await?;
+            let marker = bigname_project::Marker {
+                number: migration,
+                hash: input
+                    .blocks
+                    .iter()
+                    .find(|block| block.block_number == migration)
+                    .expect("migration block")
+                    .block_hash
+                    .clone(),
+            };
+            let token = bigname_project::families::input_token(pool, &input.chain_id).await?;
+            let outcome = bigname_project::families::apply(
+                pool,
+                &input.chain_id,
+                &marker,
+                bigname_project::families::FamilyMode::Rebuild,
+                &token,
+                &bigname_project::families::FamilyOptions::new(
+                    bigname_test_support::PROJECTION_CONTENT_HASH,
+                ),
+            )
+            .await?;
+            assert_eq!(outcome.marker, Some(marker));
+            let children: Vec<String> = sqlx::query_scalar(
+                "SELECT child_logical_name_id FROM project_child_listing
+                 WHERE parent_logical_name_id = $1 ORDER BY child_logical_name_id",
+            )
+            .bind(&logical)
+            .fetch_all(pool)
+            .await?;
+            Ok(children)
+        }
+        .await;
+        database.cleanup().await?;
+        result
+    }
+
+    /// An ENSv1 subname of a name whose ENSv1→ENSv2 migration is refused stays listed. The same
+    /// subname under the proven migration of the same name is not.
+    #[tokio::test]
+    async fn a_refused_migration_keeps_its_v1_subname_listed() -> Result<()> {
+        let refused = listed_children(fixture::with_v1_subname(fixture::resolver_left_set(
+            false,
+        )?)?)
+        .await?;
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        let proven =
+            listed_children(fixture::with_v1_subname(fixture::input(&["debut"])?)?).await?;
+        assert_eq!(proven, Vec::<String>::new());
+        Ok(())
+    }
+
+    /// A resolver only the 2017 registry holds needs no clear: the migration activates and the
+    /// block writes.
+    #[tokio::test]
+    async fn a_migration_of_a_name_whose_resolver_only_the_2017_registry_holds_commits()
+    -> Result<()> {
+        let stored = stored_boundaries(
+            fixture::resolver_only_in_2017_registry()?,
+            &[format!("ens:{:#x}", fixture::debut_node())],
+        )
+        .await?;
+        assert_eq!(stored, [["activated"]]);
+        Ok(())
+    }
+
+    /// Seven migrations in one transaction, one of them unproven: the block writes, the unproven
+    /// boundary is stored as a candidate and the six proven ones as activated.
+    #[tokio::test]
+    async fn one_unproven_and_six_proven_migrations_in_one_transaction_commit() -> Result<()> {
+        let names = fixture::batch_names()?;
+        let stored = stored_boundaries(fixture::batch_with_one_unproven()?, &names).await?;
+        assert_eq!(stored[0], ["candidate"]);
+        assert!(
+            stored[1..]
+                .iter()
+                .all(|boundaries| boundaries == &["activated"]),
+            "{stored:?}"
+        );
+        Ok(())
+    }
+
     fn open(bindings: &[Binding]) -> Vec<&str> {
         bindings
             .iter()
@@ -2510,8 +2848,7 @@ mod zero_owner_migration_connected {
     }
 
     /// The migration block writes, and only the ENSv2 binding is left open. A refused proof would
-    /// stop the boundary with "leaves 1 ENSv1 bindings open at its predecessor cleanup", because
-    /// the cleanup transfer reopens the lease binding.
+    /// keep the boundary a candidate, and the cleanup transfer would reopen the lease binding.
     #[tokio::test]
     async fn a_lease_with_no_known_holder_closes_at_its_migration() -> Result<()> {
         let bindings = migrate(fixture::input(&["debut"])?).await?;
