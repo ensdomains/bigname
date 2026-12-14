@@ -594,9 +594,9 @@ async fn walked(database: &TestDatabase, uri: &str) -> Result<Value> {
 /// role came before or after the move, also once another registration has taken `x.alpha.eth`,
 /// and one whose role was revoked before the move lists neither row. The registrant, and a holder
 /// that took `z` before the move, hold the first name and list the pointer log's row: still
-/// once. `w`'s registrant, read as a manager after another registrant takes `w.alpha.eth`, lists
-/// the restatement. Each page comes from the catalogue, and its
-/// `total_count`, recounted authoritatively, equals its rows.
+/// once. `w`'s registrant, read as a manager after another registrant takes `w.alpha.eth`, also
+/// manages that first name historically and lists the pointer log's row. Each page comes from the
+/// catalogue, and its `total_count`, recounted authoritatively, equals its rows.
 #[tokio::test]
 async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Result<()> {
     const ANNOUNCED: i64 = 12_287_870;
@@ -828,16 +828,22 @@ async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Resul
             expect(&page, &uri, RENAMED, rows, None);
         }
     }
-    // `W_REGISTRANT` registered `w` and still holds it, so it manages `w.beta.eth`. Its
-    // `w.alpha.eth` is another registrant's now. Read as a manager, the registration grant names
-    // it only as registrant, which no manager relation reads, so no read lists the pointer log
-    // row by `w.alpha.eth`: the page and its count both keep the restatement.
+    // A pin, not a red-then-green row: a read under a relation filter of an address whose first
+    // name another registrant has taken, with a `total_count` equal to its rows. It passes
+    // before and after the change. `W_REGISTRANT` registered `w` and still holds it, so it
+    // manages `w.beta.eth`. It also managed `w.alpha.eth`: linking the registration at
+    // `TokenResource` writes an `AuthorityTransferred` that names the registrant as owner
+    // (`crates/adapters/src/schema_v2/protocol/v2_registry/transfer.rs:153-171`), and the
+    // manager relation's registry-owner arm reads that owner
+    // (`crates/storage/src/history/address_evidence.rs:346-395`).
+    // So the read lists the pointer log's own row by `w.alpha.eth` and leaves the restatement
+    // out: the change once, at log 4.
     let uri = format!(
         "/v1/addresses/{W_REGISTRANT}/history?relation=manager&scope=both\
          &include=raw,total_count&page_size=200"
     );
     let page = walked(&database, &uri).await?;
-    expect(&page, &uri, EARLY, &[("ResolverChanged", 5)], None);
+    expect(&page, &uri, EARLY, &[("ResolverChanged", 4)], None);
     for uri in reads(UNRELATED) {
         let page = walked(&database, &uri).await?;
         assert_eq!(page["data"], json!([]), "{uri}: {page:#}");
