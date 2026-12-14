@@ -2437,6 +2437,10 @@ mod numeric_short_lease_connected {
 #[path = "../../../../adapters/tests/fixtures/interpreters/zero_owner_migration.rs"]
 mod zero_owner_migration_fixture;
 
+#[path = "../../../../adapters/tests/fixtures/interpreters/locked_controller_migrations.rs"]
+mod locked_controller_migrations_fixture;
+mod locked_controller_replays;
+
 /// debut.eth's ENSv1→ENSv2 migration at Ethereum mainnet block 26,289,806, through the identity
 /// writer. Its lease was first seen through a legacy-controller renewal, so it records no holder.
 mod zero_owner_migration_connected {

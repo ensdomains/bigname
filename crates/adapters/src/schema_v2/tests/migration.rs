@@ -13,6 +13,7 @@ mod controller_ranges;
 mod expiry;
 mod implementation_announcement;
 mod intermediary;
+mod locked_controller_replays;
 mod sync_wrapper_liveness;
 mod zero_owner;
 
