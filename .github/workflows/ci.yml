@@ -50,7 +50,8 @@ env:
 #
 # A pull request cannot enter the queue until the full suite has passed on it.
 # The queue's merge_group run then repeats only the fast gates on the merged
-# result: static, schema v2, the core and site tests, and artifacts-and-smoke.
+# result: static, schema v2, the core, locked-controller replay and site tests,
+# and artifacts-and-smoke.
 # The API, phase-runner and e2e jobs are skipped there. A job skipped by its
 # `if` reports its check as skipped, which satisfies a required check, and
 # `test` accepts those three aggregates as skipped on merge_group only.
