@@ -62,8 +62,7 @@ pub(super) fn complete_successor(
                     }
                     mints.push(raw.log_index);
                 }
-            } else if grants.is_empty()
-                && let Some(grant) = decode::<EACRolesChanged>(raw).ok()?
+            } else if let Some(grant) = decode::<EACRolesChanged>(raw).ok()?
                 && grant.resource == token
             {
                 if grant.account != owner

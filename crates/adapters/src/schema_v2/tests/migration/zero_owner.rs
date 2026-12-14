@@ -1006,10 +1006,9 @@ fn a_role_grant_to_another_account_is_refused() -> anyhow::Result<()> {
     )
 }
 
-/// debut.eth's registration with its pointer update second and its mint last, the order the
-/// 2026-12-07 registry emits.
-/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L503-L516 @ ens_v2_sepolia_20261207@2d1a5f27)
-fn mint_last(mut input: BatchInput) -> BatchInput {
+/// debut.eth's registry logs 475 to 479, captured as registration, mint, `TokenResource`, role
+/// grant and pointer update. Log `475 + i` takes the topics and data of captured log `order[i]`.
+fn registry_logs(mut input: BatchInput, order: [i64; 5]) -> BatchInput {
     let block = migration_block(&input);
     let position = |input: &BatchInput, log_index: i64| {
         input
@@ -1018,22 +1017,27 @@ fn mint_last(mut input: BatchInput) -> BatchInput {
             .position(|raw| raw.block_number == block && raw.log_index == log_index)
             .expect("captured log")
     };
-    let (mint, pointer) = (position(&input, 476), position(&input, 479));
-    let (topics, data) = (
-        input.raw_logs[mint].topics.clone(),
-        input.raw_logs[mint].data.clone(),
-    );
-    input.raw_logs[mint].topics = input.raw_logs[pointer].topics.clone();
-    input.raw_logs[mint].data = input.raw_logs[pointer].data.clone();
-    input.raw_logs[pointer].topics = topics;
-    input.raw_logs[pointer].data = data;
+    let captured = order.map(|log_index| {
+        let raw = &input.raw_logs[position(&input, log_index)];
+        (raw.topics.clone(), raw.data.clone())
+    });
+    for (log_index, (topics, data)) in (475..).zip(captured) {
+        let raw = position(&input, log_index);
+        input.raw_logs[raw].topics = topics;
+        input.raw_logs[raw].data = data;
+    }
     input
 }
+
+/// The order the 2026-12-07 registry emits: registration, pointer update, `TokenResource`, role
+/// grant, mint.
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L503-L516 @ ens_v2_sepolia_20261207@2d1a5f27)
+const MINT_LAST: [i64; 5] = [475, 479, 477, 478, 476];
 
 #[test]
 fn a_registration_that_mints_after_its_role_grant_migrates() -> anyhow::Result<()> {
     for input in [real::input(&["debut"])?, real::registered(&["debut"])?] {
-        let input = mint_last(input);
+        let input = registry_logs(input, MINT_LAST);
         let block = migration_block(&input);
         let debut = eth_name("debut");
         let (output, warnings) = interpret_with_warnings(input)?;
@@ -1046,7 +1050,7 @@ fn a_registration_that_mints_after_its_role_grant_migrates() -> anyhow::Result<(
 fn a_role_grant_to_another_account_before_the_mint_is_refused() -> anyhow::Result<()> {
     let stranger = format!("{:#x}", B256::left_padding_from(&STRANGER));
     assert_refused(
-        mint_last(debut_with(|raw| raw.topics[2] = stranger, 478)?),
+        registry_logs(debut_with(|raw| raw.topics[2] = stranger, 478)?, MINT_LAST),
         &eth_name("debut"),
         SUCCESSOR_CLAUSE,
     )
@@ -1056,7 +1060,26 @@ fn a_role_grant_to_another_account_before_the_mint_is_refused() -> anyhow::Resul
 fn a_mint_to_another_account_after_the_role_grant_is_refused() -> anyhow::Result<()> {
     let stranger = format!("{:#x}", B256::left_padding_from(&STRANGER));
     assert_refused(
-        mint_last(debut_with(|raw| raw.topics[3] = stranger, 476)?),
+        registry_logs(debut_with(|raw| raw.topics[3] = stranger, 476)?, MINT_LAST),
+        &eth_name("debut"),
+        SUCCESSOR_CLAUSE,
+    )
+}
+
+/// Neither registry mints between `TokenResource` and the role grant.
+#[test]
+fn a_mint_between_the_link_and_the_role_grant_is_refused() -> anyhow::Result<()> {
+    assert_refused(
+        registry_logs(real::input(&["debut"])?, [475, 477, 476, 478, 479]),
+        &eth_name("debut"),
+        SUCCESSOR_CLAUSE,
+    )
+}
+
+#[test]
+fn a_second_role_change_before_the_mint_is_refused() -> anyhow::Result<()> {
+    assert_refused(
+        registry_logs(real::input(&["debut"])?, [475, 477, 478, 478, 476]),
         &eth_name("debut"),
         SUCCESSOR_CLAUSE,
     )
