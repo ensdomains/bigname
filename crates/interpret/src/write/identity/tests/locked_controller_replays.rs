@@ -236,3 +236,64 @@ async fn writes_the_toovey_eth_migration() -> Result<()> {
 async fn writes_the_influenceurs_eth_migration() -> Result<()> {
     replay(&["influenceurs"]).await
 }
+
+#[tokio::test]
+async fn writes_every_email_emoji_eth_child_migration() -> Result<()> {
+    replay(&[
+        "email",
+        "email_children",
+        "email_children_26296681",
+        "email_children_26345977",
+        "email_children_26346066",
+        "email_children_26346474",
+        "email_children_26347056",
+        "email_children_26347097",
+        "email_children_26364534",
+        "email_children_26364566",
+        "email_children_26364765",
+        "email_children_26364983",
+        "email_children_26365174",
+        "email_children_26365349",
+        "email_children_26367155",
+        "email_children_26367275",
+        "email_children_26367304",
+        "email_children_26367325",
+        "email_children_26367340",
+    ])
+    .await
+}
+
+#[tokio::test]
+async fn writes_every_liberty_emoji_eth_child_migration() -> Result<()> {
+    replay(&[
+        "liberty",
+        "liberty_children",
+        "liberty_children_26370112",
+        "liberty_children_26370299",
+        "liberty_children_26370403",
+        "liberty_children_26370741",
+        "liberty_children_26370891",
+        "liberty_children_26371085",
+        "liberty_children_26371276",
+        "liberty_children_26371354",
+        "liberty_children_26372351",
+        "liberty_children_26372441",
+        "liberty_children_26372670",
+        "liberty_children_26375321",
+        "liberty_children_26375520",
+        "liberty_children_26375683",
+        "liberty_children_26375703",
+    ])
+    .await
+}
+
+#[tokio::test]
+async fn writes_every_payflick_eth_child_migration() -> Result<()> {
+    replay(&[
+        "payflick",
+        "payflick_children",
+        "toovey",
+        "payflick_children_26627842",
+    ])
+    .await
+}
