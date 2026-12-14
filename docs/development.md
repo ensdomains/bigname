@@ -149,7 +149,8 @@ Tests have time limits:
   and no result line.
 
 In the core suite on CI, the test `core-arms` runs takes about 7 minutes. The
-`core` entry's `cargo test` step takes about 12 to 14 minutes.
+`core` entry's `cargo test` step takes about 10 to 18 minutes, depending on
+the runner.
 
 The CI jobs for the core, API and phase-runner suites record where a stalled
 test stopped, before a limit ends it:
