@@ -27,6 +27,25 @@ use crate::{
     },
 };
 
+/// One read case: label, address, the relations it reads, and the rows it should list.
+type Case<'a> = (
+    &'a str,
+    &'a str,
+    Option<&'a [AddressNameRelation]>,
+    Vec<&'a str>,
+);
+
+/// One seeded event: kind, identity, name, resource, block, log index and after state.
+type SeedEvent<'a> = (
+    &'a str,
+    &'a str,
+    Option<String>,
+    Option<Uuid>,
+    i64,
+    i64,
+    Value,
+);
+
 const CHAIN: &str = "ethereum-sepolia";
 /// The registrant: it holds the first name from the registration's grant, and the second from the
 /// remount's.
@@ -198,7 +217,7 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
         let by_pointer_log = [POINTER_RESOLVER, POINTER_SUBREGISTRY];
         let role_holder = [AddressNameRelation::RoleHolder];
         let token_holder = [AddressNameRelation::TokenHolder];
-        let cases: [(&str, &str, Option<&[AddressNameRelation]>, Vec<&str>); 11] = [
+        let cases: [Case<'_>; 11] = [
             // The server's case: the address reaches the resource and holds only the later
             // name, so no read of it lists the pointer log's row. Its stale role candidate of the
             // first name has no open binding.
@@ -261,7 +280,7 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
         ];
         for (index, (label, address, relations, expected)) in cases.iter().enumerate() {
             let authoritative = AddressRead {
-                address: *address,
+                address,
                 namespace: (index + 1 < cases.len()).then_some("ens"),
                 relations: *relations,
                 scope: HistoryScope::Both,
@@ -669,7 +688,7 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
     .execute(&mut *conn)
     .await?;
     let named = |name: &str| Some(name.to_owned());
-    let events: [(&str, &str, Option<String>, Option<Uuid>, i64, i64, Value); 16] = [
+    let events: [SeedEvent<'_>; 16] = [
         (
             GRANTED,
             "RegistrationGranted",
