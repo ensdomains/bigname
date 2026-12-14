@@ -27,13 +27,27 @@ use crate::{
     },
 };
 
-/// One read case: label, address, the relations it reads, and the rows it should list.
+/// One read case: label, address, the relations it reads, the rows it should list, and whether
+/// the non-catalogue page lists them too.
 type Case<'a> = (
     &'a str,
     &'a str,
     Option<&'a [AddressNameRelation]>,
     Vec<&'a str>,
+    NonCatalogue,
 );
+
+/// What the non-catalogue page, which the walk serves only when the catalogue cannot be read at
+/// the captured publication, lists for a case. The catalogue page and its exact recount always
+/// list the case's rows.
+#[derive(Clone, Copy)]
+enum NonCatalogue {
+    /// The same rows.
+    Same,
+    /// No copy of the change: its name set holds an indexed or role name the composer gives
+    /// the address no relation on. That page and its own count agree with each other.
+    Limit,
+}
 
 /// One seeded event: kind, identity, name, resource, block, log index and after state.
 type SeedEvent<'a> = (
@@ -70,6 +84,13 @@ const ROLE_HOLDER_WINDOW: &str = "0x00000000000000000000000000000000000567d5";
 /// Took a token with no name, and holds a role on it. Its binding was recorded at a published
 /// block but starts after the publication's cutoff.
 const LATE_START_HOLDER: &str = "0x00000000000000000000000000000000000567d6";
+/// Holds a role on R. It was also the subject of a resource permission on the first name, since
+/// revoked, so Project's address-name index still lists it under the first name, a source the
+/// historical arms do not read.
+const PERMISSION_HOLDER: &str = "0x00000000000000000000000000000000000567d7";
+/// Holds a grant on `u`'s resource whose only bit is the reservation marker, which is no role,
+/// and once held `u`'s token.
+const RESERVED_HOLDER: &str = "0x00000000000000000000000000000000000567d8";
 /// The registrant of the never-remounted registration.
 const OTHER_OWNER: &str = "0x00000000000000000000000000000000000567f1";
 const RESOLVER: &str = "0x00000000000000000000000000000000000000e7";
@@ -83,6 +104,8 @@ const LATER: &str = "ens:0x00000000000000000000000000000000000000000000000000000
 const UNMOVED: &str = "ens:0x0000000000000000000000000000000000000000000000000000000000005678";
 /// `m.delta.eth`, a name whose binding starts after the publication it is read at.
 const LATE: &str = "ens:0x0000000000000000000000000000000000000000000000000000000000005679";
+/// `u.epsilon.eth`, a pointer-first registration whose grant to `RESERVED_HOLDER` holds no role.
+const RESERVED: &str = "ens:0x000000000000000000000000000000000000000000000000000000000000567b";
 
 const GRANTED: &str = "x:RegistrationGranted";
 const POINTER_RESOLVER: &str = "x:ResolverChanged";
@@ -100,6 +123,10 @@ const UNMOVED_RESTATED: &str = "z:ResolverChanged:linked-restatement:0x568";
 const LATE_POINTER: &str = "m:ResolverChanged";
 const LATE_RESTATED: &str = "m:ResolverChanged:linked-restatement:0x569";
 const LATE_TRANSFERRED: &str = "m:TokenControlTransferred:late-start-holder";
+const RESERVED_POINTER: &str = "u:ResolverChanged";
+const RESERVED_RESTATED: &str = "u:ResolverChanged:linked-restatement:0x56b";
+const RESERVED_HELD: &str = "u:TokenControlTransferred:reserved-holder";
+const RESERVED_PASSED: &str = "u:TokenControlTransferred:passed-on";
 
 /// Every change of `x` but its first pointer changes, which each read lists once, by one row.
 const X_REST: [&str; 6] = [
@@ -128,11 +155,26 @@ fn retaken_resource() -> Uuid {
     Uuid::from_u128(0x56a)
 }
 
+fn reserved_resource() -> Uuid {
+    Uuid::from_u128(0x56b)
+}
+
+/// The read the walk recounts a catalogue page's exact `total_count` with
+/// (`address_walk.rs` `load_page_on`).
+fn recount<'a>(read: &AddressRead<'a>) -> AddressRead<'a> {
+    AddressRead {
+        catalogue: false,
+        ..*read
+    }
+}
+
 /// The walk's statements pick the form of the listed-name set by the read's mode and by whether
 /// the statement holds `catalogue_anchors`. The authoritative statements read their own CTEs.
 /// The catalogue page and the bucket seek after a bucket read `catalogue_anchors`, so the walk's
 /// hot path scans nothing more. The first seek, the handoff winners, the over-cap proof and the
-/// direct count, which have no `catalogue_anchors`, read the anchor table.
+/// direct count, which have no `catalogue_anchors`, read the anchor table. So does the exact
+/// recount of a catalogue page: it runs the authoritative statements with the page's names, so
+/// the count leaves out exactly the restatements the page leaves out.
 #[test]
 fn each_walk_statement_reads_the_names_of_its_own_mode() {
     let bounds = BTreeMap::from([(CHAIN.to_owned(), 10_i64)]);
@@ -162,6 +204,7 @@ fn each_walk_statement_reads_the_names_of_its_own_mode() {
             catalogue: true,
             ..authoritative
         };
+        let exact = recount(&catalogue);
         let mut statements: Vec<(&str, QueryBuilder<'_, Postgres>, Names)> = Vec::new();
         let mut query = QueryBuilder::new("");
         source::push_candidate_query(&mut query, &authoritative, &filter, None);
@@ -191,6 +234,16 @@ fn each_walk_statement_reads_the_names_of_its_own_mode() {
         let mut query = QueryBuilder::new("");
         catalogue_direct_count::push_query(&mut query, &catalogue, &kinds, None);
         statements.push(("catalogue direct count", query, Names::Catalogue));
+        let mut query = QueryBuilder::new("");
+        source::push_candidate_query(&mut query, &exact, &filter, None);
+        statements.push(("catalogue exact recount", query, Names::Catalogue));
+        let mut query = QueryBuilder::new("");
+        source::push_handoff_query(&mut query, &exact, &filter, &groups);
+        statements.push((
+            "catalogue exact recount handoff winners",
+            query,
+            Names::Catalogue,
+        ));
         for (label, query, names) in &statements {
             assert_eq!(
                 restatement_clause(query.sql(), "ne"),
@@ -222,11 +275,21 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
         let by_pointer_log = [POINTER_RESOLVER, POINTER_SUBREGISTRY];
         let role_holder = [AddressNameRelation::RoleHolder];
         let token_holder = [AddressNameRelation::TokenHolder];
-        let cases: [Case<'_>; 11] = [
+        let token_and_role = [
+            AddressNameRelation::TokenHolder,
+            AddressNameRelation::RoleHolder,
+        ];
+        let cases: [Case<'_>; 14] = [
             // The address reaches the resource and holds only the later name, so no read of it
             // lists the pointer log's row. Its stale role candidate of the first name is open
             // only to the registration that took the name since, not to the role's resource.
-            ("transferee", TRANSFEREE, None, with(&X_REST, &restated)),
+            (
+                "transferee",
+                TRANSFEREE,
+                None,
+                with(&X_REST, &restated),
+                NonCatalogue::Same,
+            ),
             // A role on R granted after the remount, while another registration holds the first
             // name: the role reaches the first name through R, where its binding is closed.
             (
@@ -234,12 +297,14 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
                 ROLE_HOLDER,
                 None,
                 with(&X_REST, &restated),
+                NonCatalogue::Same,
             ),
             (
                 "role holder before the remount",
                 ROLE_HOLDER_BEFORE,
                 None,
                 with(&X_REST, &restated),
+                NonCatalogue::Same,
             ),
             // The read lists by the first name, so the restatement stays out: not two copies.
             (
@@ -247,29 +312,41 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
                 HOLDER_BOTH,
                 None,
                 with(&X_REST, &by_pointer_log),
+                NonCatalogue::Same,
             ),
-            ("registrant", OWNER, None, with(&X_REST, &by_pointer_log)),
+            (
+                "registrant",
+                OWNER,
+                None,
+                with(&X_REST, &by_pointer_log),
+                NonCatalogue::Same,
+            ),
             // The listed names follow the read's relations: under `role_holder` alone the first
-            // name, held as a token holder, is not one the read lists by.
+            // name, held as a token holder, is not one the read lists by. The address-name index
+            // still lists the address under the first name, and that name is open again, to R2,
+            // so the non-catalogue page's set holds it.
             (
                 "holder of both names, role_holder",
                 HOLDER_BOTH,
                 Some(&role_holder),
                 with(&X_REST, &restated),
+                NonCatalogue::Limit,
             ),
             (
                 "holder of both names, token_holder",
                 HOLDER_BOTH,
                 Some(&token_holder),
                 with(&X_REST, &by_pointer_log),
+                NonCatalogue::Same,
             ),
             (
                 "role holder revoked before the remount",
                 ROLE_HOLDER_REVOKED,
                 None,
                 Vec::new(),
+                NonCatalogue::Same,
             ),
-            ("nothing held", EMPTY, None, Vec::new()),
+            ("nothing held", EMPTY, None, Vec::new(), NonCatalogue::Same),
             // Never remounted: the name still selects the resource, so the read lists the pointer
             // log's row by it.
             (
@@ -277,15 +354,43 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
                 ROLE_HOLDER_UNMOVED,
                 None,
                 vec![UNMOVED_GRANTED, UNMOVED_POINTER],
+                NonCatalogue::Same,
+            ),
+            // The index lists the address under the first name through a revoked resource
+            // permission, which no historical arm reads, and the first name is open to R2. The
+            // address has no relation on it, so no read lists the pointer log's row by it.
+            (
+                "holder of a revoked permission on the first name",
+                PERMISSION_HOLDER,
+                None,
+                with(&X_REST, &restated),
+                NonCatalogue::Limit,
+            ),
+            (
+                "holder of a revoked permission on the first name, token_holder and role_holder",
+                PERMISSION_HOLDER,
+                Some(&token_and_role),
+                with(&X_REST, &restated),
+                NonCatalogue::Limit,
+            ),
+            // A grant with only the reservation marker is no role: the composer gives the address
+            // no relation on `u.epsilon.eth`, though the grant's resource is that name's.
+            (
+                "holder of a reservation marker only",
+                RESERVED_HOLDER,
+                None,
+                vec![RESERVED_RESTATED, RESERVED_HELD, RESERVED_PASSED],
+                NonCatalogue::Limit,
             ),
             (
                 "transferee, any namespace",
                 TRANSFEREE,
                 None,
                 with(&X_REST, &restated),
+                NonCatalogue::Same,
             ),
         ];
-        for (index, (label, address, relations, expected)) in cases.iter().enumerate() {
+        for (index, (label, address, relations, expected, page)) in cases.iter().enumerate() {
             let authoritative = AddressRead {
                 address,
                 namespace: (index + 1 < cases.len()).then_some("ens"),
@@ -295,7 +400,7 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
                 published: Some(&bounds),
                 catalogue: false,
             };
-            both_modes(&mut conn, label, &authoritative, &filter, expected).await?;
+            both_modes(&mut conn, label, &authoritative, &filter, expected, *page).await?;
         }
 
         // The publication is block 2. Interpret has already closed the first name's binding at
@@ -323,6 +428,7 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
             &window,
             &to_publication,
             &[GRANTED, POINTER_RESOLVER, POINTER_SUBREGISTRY, HELD],
+            NonCatalogue::Same,
         )
         .await?;
         // A binding recorded at a published block whose start is after the publication's cutoff
@@ -340,6 +446,7 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
             },
             &filter,
             &[LATE_RESTATED, LATE_TRANSFERRED],
+            NonCatalogue::Same,
         )
         .await?;
 
@@ -440,14 +547,16 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
     result
 }
 
-/// `read` lists exactly `expected` in its authoritative mode and in its catalogue mode, and the
-/// catalogue walk counts exactly those rows.
+/// The catalogue page of `read` lists exactly `expected`, and its count and its exact recount
+/// (the authoritative walk with the page's names) count exactly those rows. The non-catalogue
+/// page lists them too unless `page` says it is the limit.
 async fn both_modes(
     conn: &mut PgConnection,
     label: &str,
     read: &AddressRead<'_>,
     filter: &EventHistoryReadFilter,
     expected: &[&str],
+    page: NonCatalogue,
 ) -> Result<()> {
     let expected: BTreeSet<&str> = expected.iter().copied().collect();
     let catalogue = AddressRead {
@@ -455,13 +564,20 @@ async fn both_modes(
         ..*read
     };
     let (listed, count) = catalogue_walk(conn, &catalogue, filter).await?;
-    assert_eq!(
-        authoritative_listing(conn, read, filter).await?,
-        expected,
-        "{label}: authoritative"
-    );
-    assert_eq!(listed, expected, "{label}: catalogue");
+    assert_eq!(listed, expected, "{label}: catalogue page");
     assert_eq!(count, expected.len() as u64, "{label}: catalogue count");
+    assert_eq!(
+        authoritative_listing(conn, &recount(&catalogue), filter).await?,
+        expected,
+        "{label}: exact recount"
+    );
+    if let NonCatalogue::Same = page {
+        assert_eq!(
+            authoritative_listing(conn, read, filter).await?,
+            expected,
+            "{label}: non-catalogue page"
+        );
+    }
     Ok(())
 }
 
@@ -471,14 +587,16 @@ fn with<'a>(rest: &[&'a str], pointer_rows: &[&'a str]) -> Vec<&'a str> {
 }
 
 /// The authoritative candidates a composition would accept. A historical witness (kind 0) is
-/// accepted outright. A current-name witness needs the name among the address's composed
-/// relations under the read's relations, which this fixture keeps in
-/// `project_address_name_index` as Project persists them, and a binding of that name open at the
-/// publication. Kind 1 needs only that, and kind 2 needs that binding's resource to be the
-/// witness's. Open is the composer's `BindingCandidate::open_at` (`families/control/rows.rs`):
-/// recorded at or below the published block, starting before the cutoff one second after that
-/// block, and not closed before it. That stands in for the composer of `matches.rs`, which needs
-/// composed names this fixture does not publish. The API test runs the composer itself.
+/// accepted outright. A current-name witness needs the address to hold a composed relation on
+/// the name under the read's relations, and a binding of that name open at the publication. Kind
+/// 1 needs only that, and kind 2 needs that binding's resource to be the witness's. The composed
+/// relations are the ones Project persists as the catalogue's current masks
+/// (`project/src/families/history_catalogue/build/anchors.rs`), which this fixture seeds by hand,
+/// not the address-name index, which is a superset. Open is the composer's
+/// `BindingCandidate::open_at` (`families/control/rows.rs`): recorded at or below the published
+/// block, starting before the cutoff one second after that block, and not closed before it. That
+/// stands in for the composer of `matches.rs`, which needs composed names this fixture does not
+/// publish. The API test runs the composer itself.
 async fn authoritative_listing(
     conn: &mut PgConnection,
     read: &AddressRead<'_>,
@@ -489,24 +607,15 @@ async fn authoritative_listing(
         .and_then(|bounds| bounds.get(CHAIN))
         .copied()
         .expect("every read of this fixture is bound on its chain");
-    let relations: Option<Vec<String>> = read
-        .relations
-        .filter(|relations| !relations.is_empty())
-        .map(|relations| {
-            relations
-                .iter()
-                .map(|relation| relation.as_str().to_owned())
-                .collect()
-        });
     let current: BTreeSet<(String, Uuid)> = sqlx::query_as(
-        "SELECT DISTINCT indexed.logical_name_id, binding.resource_id
-         FROM project_address_name_index indexed
+        "SELECT DISTINCT anchor.anchor_id, binding.resource_id
+         FROM project_address_history_anchor anchor
          JOIN surface_bindings binding
-           ON binding.chain_id = indexed.chain_id
-          AND binding.logical_name_id = indexed.logical_name_id
+           ON binding.chain_id = anchor.chain_id AND binding.logical_name_id = anchor.anchor_id
          JOIN chain_lineage lineage
            ON lineage.chain_id = binding.chain_id AND lineage.block_number = $2
-         WHERE indexed.address = $3 AND ($4::text[] IS NULL OR indexed.relation = ANY($4))
+         WHERE anchor.address = $3 AND anchor.anchor_kind = 0
+           AND (anchor.current_mask & $4::smallint) <> 0
            AND binding.chain_id = $1 AND binding.block_number <= $2
            AND binding.active_from < lineage.block_timestamp + interval '1 second'
            AND (binding.active_to IS NULL
@@ -515,7 +624,7 @@ async fn authoritative_listing(
     .bind(CHAIN)
     .bind(published)
     .bind(read.address)
-    .bind(relations)
+    .bind(catalogue_source::relation_mask(read))
     .fetch_all(&mut *conn)
     .await?
     .into_iter()
@@ -596,6 +705,10 @@ fn identity(value: &str) -> &'static str {
         LATE_POINTER,
         LATE_RESTATED,
         LATE_TRANSFERRED,
+        RESERVED_POINTER,
+        RESERVED_RESTATED,
+        RESERVED_HELD,
+        RESERVED_PASSED,
     ]
     .into_iter()
     .find(|known| *known == value)
@@ -606,8 +719,10 @@ fn identity(value: &str) -> &'static str {
 /// block 2, `alpha.eth` lets its registry go at block 3, `beta.eth` mounts it at block 4, which
 /// restates the pointers under `x.beta.eth`, and the token moves to `TRANSFEREE` at block 5. `z`
 /// registers pointer first at block 6 and keeps its name. Another registration, R2, takes
-/// `x.alpha.eth` at block 6, so the first name has an open binding again, to R2. `m` registers pointer first at block 7
-/// under a binding whose start is dated after block 10, and moves with no name at block 8.
+/// `x.alpha.eth` at block 6, so the first name has an open binding again, to R2. `m` registers
+/// pointer first at block 7 under a binding whose start is dated after block 10, and moves with no
+/// name at block 8. `u` registers pointer first at block 9, and its token passes through
+/// `RESERVED_HOLDER` with no name by blocks 9 and 10.
 async fn install(conn: &mut PgConnection) -> Result<()> {
     sqlx::raw_sql("CREATE SCHEMA bigname_phase; SET search_path TO bigname_phase, public")
         .execute(&mut *conn)
@@ -628,6 +743,7 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
         late_resource(),
         retaken_resource(),
     );
+    let ru = reserved_resource();
     sqlx::raw_sql(&format!(
         r#"
         INSERT INTO chain_lineage
@@ -650,12 +766,16 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
              'canonical'),
             ('{LATE}', 'ens', 'm.delta.eth', ARRAY['m', 'delta', 'eth'], '\x00'::bytea,
              '{late_hash}', ARRAY['m', 'delta', 'eth'], 'test', 'active', '{CHAIN}', 'block-7', 7,
-             'canonical');
+             'canonical'),
+            ('{RESERVED}', 'ens', 'u.epsilon.eth', ARRAY['u', 'epsilon', 'eth'], '\x00'::bytea,
+             '{reserved_hash}', ARRAY['u', 'epsilon', 'eth'], 'test', 'active', '{CHAIN}',
+             'block-9', 9, 'canonical');
         INSERT INTO resources (resource_id, chain_id, block_hash, block_number, canonicality_state)
         VALUES ('{r}', '{CHAIN}', 'block-1', 1, 'canonical'),
                ('{r8}', '{CHAIN}', 'block-6', 6, 'canonical'),
                ('{rl}', '{CHAIN}', 'block-7', 7, 'canonical'),
-               ('{r2}', '{CHAIN}', 'block-6', 6, 'canonical');
+               ('{r2}', '{CHAIN}', 'block-6', 6, 'canonical'),
+               ('{ru}', '{CHAIN}', 'block-9', 9, 'canonical');
         -- The first name's binding closed when `alpha.eth` let the registry go, at block 3. The
         -- late name's binding is recorded at block 7 and starts after block 10's cutoff. R2 takes
         -- the first name at block 6.
@@ -673,7 +793,10 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
             ('00000000-0000-0000-0000-000000005679', '{LATE}', '{rl}', 'declared_registry_path',
              'ens_v2', to_timestamp(20), NULL, '{CHAIN}', 'block-7', 7, 'canonical'),
             ('00000000-0000-0000-0000-00000000567a', '{FIRST}', '{r2}', 'declared_registry_path',
-             'ens_v2', to_timestamp(6), NULL, '{CHAIN}', 'block-6', 6, 'canonical');
+             'ens_v2', to_timestamp(6), NULL, '{CHAIN}', 'block-6', 6, 'canonical'),
+            ('00000000-0000-0000-0000-00000000567b', '{RESERVED}', '{ru}',
+             'declared_registry_path', 'ens_v2', to_timestamp(9), NULL, '{CHAIN}', 'block-9', 9,
+             'canonical');
         -- Project keeps every binding candidate of a resource, the closed one included.
         INSERT INTO project_binding_candidate
             (surface_binding_id, logical_name_id, namespace, chain_id, authority_arm, resource_id,
@@ -686,7 +809,9 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
             ('00000000-0000-0000-0000-000000005678', '{UNMOVED}', 'ens', '{CHAIN}', 'ens_v2',
              '{r8}', 'declared_registry_path', 'canonical', 6, 'binding:unmoved'),
             ('00000000-0000-0000-0000-000000005679', '{LATE}', 'ens', '{CHAIN}', 'ens_v2', '{rl}',
-             'declared_registry_path', 'canonical', 7, 'binding:late');
+             'declared_registry_path', 'canonical', 7, 'binding:late'),
+            ('00000000-0000-0000-0000-00000000567b', '{RESERVED}', 'ens', '{CHAIN}', 'ens_v2',
+             '{ru}', 'declared_registry_path', 'canonical', 9, 'binding:reserved');
         INSERT INTO project_grant
             (chain_id, resource_id, subject, scope, block_number, event_identity, event_kind,
              scope_kind, effective_powers, revoked)
@@ -700,14 +825,28 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
             ('{r}', '{ROLE_HOLDER_REVOKED}', 2, '[]', true),
             ('{r8}', '{ROLE_HOLDER_UNMOVED}', 7, '["set_resolver"]', false),
             ('{r}', '{ROLE_HOLDER_WINDOW}', 1, '["set_resolver"]', false),
-            ('{rl}', '{LATE_START_HOLDER}', 8, '["set_resolver"]', false)
+            ('{rl}', '{LATE_START_HOLDER}', 8, '["set_resolver"]', false),
+            ('{r}', '{PERMISSION_HOLDER}', 7, '["set_resolver"]', false),
+            -- The reservation marker alone: no role, and not revoked.
+            ('{ru}', '{RESERVED_HOLDER}', 9, '["was_reserved"]', false)
         ) grants(resource_id, subject, block_number, powers, revoked);
+        -- Project writes `token_holder` and `effective_controller` rows into the address-name
+        -- index, one of each for every address a lifecycle event of the name names: a superset
+        -- of the composed relations. The `role_holder` rows are hand-seeded stand-ins; Project
+        -- writes none.
         INSERT INTO project_address_name_index (address, logical_name_id, relation, chain_id)
         VALUES
+            ('{HOLDER_BOTH}', '{FIRST}', 'token_holder', '{CHAIN}'),
+            ('{HOLDER_BOTH}', '{FIRST}', 'effective_controller', '{CHAIN}'),
             ('{HOLDER_BOTH}', '{LATER}', 'token_holder', '{CHAIN}'),
+            ('{HOLDER_BOTH}', '{LATER}', 'effective_controller', '{CHAIN}'),
             ('{HOLDER_BOTH}', '{LATER}', 'role_holder', '{CHAIN}'),
             ('{TRANSFEREE}', '{LATER}', 'token_holder', '{CHAIN}'),
+            ('{TRANSFEREE}', '{LATER}', 'effective_controller', '{CHAIN}'),
             ('{TRANSFEREE}', '{LATER}', 'role_holder', '{CHAIN}'),
+            -- From a resource permission on the first name, since revoked.
+            ('{PERMISSION_HOLDER}', '{FIRST}', 'token_holder', '{CHAIN}'),
+            ('{PERMISSION_HOLDER}', '{FIRST}', 'effective_controller', '{CHAIN}'),
             ('{ROLE_HOLDER}', '{LATER}', 'role_holder', '{CHAIN}'),
             ('{ROLE_HOLDER_BEFORE}', '{LATER}', 'role_holder', '{CHAIN}'),
             ('{ROLE_HOLDER_UNMOVED}', '{UNMOVED}', 'role_holder', '{CHAIN}'),
@@ -718,11 +857,12 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
         later_hash = &LATER[4..],
         unmoved_hash = &UNMOVED[4..],
         late_hash = &LATE[4..],
+        reserved_hash = &RESERVED[4..],
     ))
     .execute(&mut *conn)
     .await?;
     let named = |name: &str| Some(name.to_owned());
-    let events: [SeedEvent<'_>; 16] = [
+    let events: [SeedEvent<'_>; 20] = [
         (
             GRANTED,
             "RegistrationGranted",
@@ -867,6 +1007,42 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
             0,
             json!({"to": LATE_START_HOLDER}),
         ),
+        (
+            RESERVED_POINTER,
+            "ResolverChanged",
+            named(RESERVED),
+            None,
+            9,
+            1,
+            json!({"resolver": RESOLVER}),
+        ),
+        (
+            RESERVED_RESTATED,
+            "ResolverChanged",
+            named(RESERVED),
+            Some(ru),
+            9,
+            2,
+            json!({"resolver": RESOLVER}),
+        ),
+        (
+            RESERVED_HELD,
+            "TokenControlTransferred",
+            None,
+            Some(ru),
+            9,
+            3,
+            json!({"to": RESERVED_HOLDER}),
+        ),
+        (
+            RESERVED_PASSED,
+            "TokenControlTransferred",
+            None,
+            Some(ru),
+            10,
+            0,
+            json!({"to": OTHER_OWNER}),
+        ),
     ];
     for (identity, kind, name, resource, block, log, after) in events {
         sqlx::query(
@@ -932,7 +1108,10 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
             ('{ROLE_HOLDER_UNMOVED}', 1, '{r8}', 4, 0),
             ('{ROLE_HOLDER_WINDOW}', 0, '{FIRST}', 4, 0),
             ('{ROLE_HOLDER_WINDOW}', 1, '{r}', 4, 0),
-            ('{LATE_START_HOLDER}', 1, '{rl}', 0, 1)
+            ('{LATE_START_HOLDER}', 1, '{rl}', 0, 1),
+            ('{PERMISSION_HOLDER}', 0, '{LATER}', 4, 0),
+            ('{PERMISSION_HOLDER}', 1, '{r}', 4, 0),
+            ('{RESERVED_HOLDER}', 1, '{ru}', 0, 1)
         ) anchor(address, anchor_kind, anchor_id, current_mask, historical_mask)
         JOIN project_history_source source
           ON source.chain_id = '{CHAIN}' AND source.source_kind = anchor.anchor_kind::smallint

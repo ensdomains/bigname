@@ -259,23 +259,34 @@ fn pointer_first(
     label: &str,
     block: i64,
 ) -> Result<Vec<(i64, &'static str, alloy_primitives::LogData)>> {
+    pointer_first_by(registry, label, block, OWNER)
+}
+
+/// [`pointer_first`] with `owner` as the registrant and the pointer's sender.
+fn pointer_first_by(
+    registry: &'static str,
+    label: &str,
+    block: i64,
+    owner: &str,
+) -> Result<Vec<(i64, &'static str, alloy_primitives::LogData)>> {
     let resolver = ResolverUpdated {
         tokenId: token(label),
         resolver: UNNAMED_RESOLVER.parse()?,
-        sender: OWNER.parse()?,
+        sender: owner.parse()?,
     }
     .encode_log_data();
-    pointer_first_with(registry, label, block, resolver)
+    pointer_first_with(registry, label, block, owner, resolver)
 }
 
-/// A pointer-first registration whose pointer log (log 1) is `pointer`.
+/// A pointer-first registration by `owner` whose pointer log (log 1) is `pointer`.
 fn pointer_first_with(
     registry: &'static str,
     label: &str,
     block: i64,
+    owner: &str,
     pointer: alloy_primitives::LogData,
 ) -> Result<Vec<(i64, &'static str, alloy_primitives::LogData)>> {
-    let owner: alloy_primitives::Address = OWNER.parse()?;
+    let owner: alloy_primitives::Address = owner.parse()?;
     Ok(vec![
         (
             block,
@@ -583,7 +594,8 @@ async fn walked(database: &TestDatabase, uri: &str) -> Result<Value> {
 /// role came before or after the move, also once another registration has taken `x.alpha.eth`,
 /// and one whose role was revoked before the move lists neither row. The registrant, and a holder
 /// that took `z` before the move, hold the first name and list the pointer log's row: still
-/// once. Each page comes from the catalogue, and its
+/// once. `w`'s registrant, read as a manager after another registrant takes `w.alpha.eth`, lists
+/// the restatement. Each page comes from the catalogue, and its
 /// `total_count`, recounted authoritatively, equals its rows.
 #[tokio::test]
 async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Result<()> {
@@ -614,6 +626,11 @@ async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Resul
     const ROLE_HOLDER_REVOKED: &str = "0x00000000000000000000000000000000000000cb";
     /// Holds nothing.
     const UNRELATED: &str = "0x00000000000000000000000000000000000000cc";
+    /// Registers `w` under `alpha.eth` and never transfers it, so it holds and manages
+    /// `w.beta.eth` after the move.
+    const W_REGISTRANT: &str = "0x00000000000000000000000000000000000000ce";
+    /// Registers the other `w` that takes `w.alpha.eth` after the move.
+    const W_RETAKER: &str = "0x00000000000000000000000000000000000000cf";
     const Y_SUBREGISTRY: &str = "0x00000000000000000000000000000000000000f7";
     let database = TestDatabase::new_migrated().await?;
     let pool = &database.pool;
@@ -683,6 +700,7 @@ async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Resul
         REMOUNTED,
         "y",
         RENAMED_Y,
+        OWNER,
         SubregistryUpdated {
             tokenId: token("y"),
             subregistry: Y_SUBREGISTRY.parse()?,
@@ -702,6 +720,9 @@ async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Resul
         role(ROLE_HOLDER_REVOKED, U256::ZERO, roles)?,
     ));
     facts.push((EARLY, REMOUNTED, transfer("z", HOLDER_BOTH)?));
+    // `w` registers pointer first after the block's three logs: its pointer log is log 4 and
+    // its restatement log 5.
+    facts.extend(pointer_first_by(REMOUNTED, "w", EARLY, W_REGISTRANT)?);
     facts.push((
         REVOKED,
         REMOUNTED,
@@ -720,6 +741,7 @@ async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Resul
     // again, to that registration's resource.
     facts.push((RETAKEN, NEW_REGISTRY, mount("alpha", SECOND)?));
     facts.extend(pointer_first(SECOND, "x", RETAKEN_X)?);
+    facts.extend(pointer_first_by(SECOND, "w", RETAKEN_X, W_RETAKER)?);
     seed_raw_facts(pool, facts).await?;
     complete_phases(pool).await?;
     interpret_and_project(pool, RunMode::Normal).await?;
@@ -806,6 +828,16 @@ async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Resul
             expect(&page, &uri, RENAMED, rows, None);
         }
     }
+    // `W_REGISTRANT` registered `w` and still holds it, so it manages `w.beta.eth`. Its
+    // `w.alpha.eth` is another registrant's now. Read as a manager, the registration grant names
+    // it only as registrant, which no manager relation reads, so no read lists the pointer log
+    // row by `w.alpha.eth`: the page and its count both keep the restatement.
+    let uri = format!(
+        "/v1/addresses/{W_REGISTRANT}/history?relation=manager&scope=both\
+         &include=raw,total_count&page_size=200"
+    );
+    let page = walked(&database, &uri).await?;
+    expect(&page, &uri, EARLY, &[("ResolverChanged", 5)], None);
     for uri in reads(UNRELATED) {
         let page = walked(&database, &uri).await?;
         assert_eq!(page["data"], json!([]), "{uri}: {page:#}");
