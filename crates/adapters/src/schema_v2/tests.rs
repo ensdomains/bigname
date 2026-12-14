@@ -21583,6 +21583,8 @@ fn reconciliation_probe_event(
 }
 
 use crate::schema_v2 as adapter_api;
+#[path = "../../tests/fixtures/interpreters/locked_controller_migrations.rs"]
+mod locked_controller_migrations_fixture;
 #[path = "../../tests/fixtures/interpreters/numeric_short_lease.rs"]
 mod numeric_short_lease_fixture;
 #[path = "../../tests/fixtures/interpreters/zero_owner_migration.rs"]

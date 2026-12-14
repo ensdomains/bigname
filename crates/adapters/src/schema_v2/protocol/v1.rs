@@ -167,9 +167,9 @@ pub(super) fn reconcile_block(
     committed_state: &crate::schema_v2::state::State,
     block_state: &mut crate::schema_v2::state::State,
     output: &mut BatchOutput,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<crate::schema_v2::migration::UnwrappedVerdict>> {
     reconcile_same_transaction_setups(output);
-    let proofs = crate::schema_v2::migration::unwrapped_reconciliations(
+    let (proofs, verdicts) = crate::schema_v2::migration::unwrapped_reconciliations(
         catalog,
         observations,
         raw_logs,
@@ -199,7 +199,7 @@ pub(super) fn reconcile_block(
         // reconciled observations; preserve other protocols' uninterrupted state.
         block_state.replace_ens_v1_protocol_state_from_replay(replayed_state);
     }
-    Ok(())
+    Ok(verdicts)
 }
 
 pub(super) fn reconcile_same_transaction_setups(output: &mut BatchOutput) {

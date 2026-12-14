@@ -476,8 +476,11 @@ publication decision for `ethereum-sepolia`. Other chains
 retain independent publication decisions. There is no production
 interval serving candidate-only data on the `ethereum-sepolia` ENSv1→ENSv2
 target.
-Candidate-versus-activated state remains a replay/test-surface distinction, and
-the acceptance comparison below runs in the test environment against the
+Candidate state is also a lasting production state: a refused `unwrapped` or
+`unlocked_wrapped` boundary stays a candidate with its
+[activation refusal](glossary.md#activation-refusal) and serves as described
+under [refused ENSv1→ENSv2 migrations](api-v1.md#refused-ensv1ensv2-migrations).
+The acceptance comparison below runs in the test environment against the
 boundary fixture corpus. The ordinary registry-announcement edge remains a
 watch-plan input, so this one-boundary plan has no ingest hole.
 

@@ -275,13 +275,20 @@ fn blocks_below_the_live_controller_start_process_without_refusal() -> anyhow::R
             "block {below}"
         );
     }
-    let mut input = batch(
-        unlocked_name_logs(unwrapped, addresses, migration_block, 1, false)?,
+    let mut input = proven_batch(
+        proven_unwrapped_logs(unwrapped, addresses, migration_block, 1)?,
         &fixture,
-        true,
-    );
+    )?;
     declare_locked(&mut input, addresses, &[("fixture", start, None)]);
-    assert_eq!(boundaries(&interpret_test_batch(input)?), 1);
+    let output = interpret_test_batch(input)?;
+    assert_eq!(boundaries(&output), 1);
+    assert!(
+        output
+            .normalized_events
+            .iter()
+            .filter(|event| event.event_kind == "MigrationApplied")
+            .all(|event| event.consumer_visibility == "activated")
+    );
     Ok(())
 }
 

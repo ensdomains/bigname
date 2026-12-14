@@ -721,6 +721,37 @@ fn interpret_inconsistent_log_skips_add_up_across_committed_batches() -> Result<
 }
 
 #[test]
+fn interpret_migration_activation_refusals_add_up_across_committed_batches() -> Result<()> {
+    let metrics = PipelineMetrics::new(
+        900,
+        RunnerLoopHeartbeat::default(),
+        RunnerPhaseProgress::default(),
+    )?;
+    let feed = RunnerMetricsFeed::default();
+    let clause = "complete ENSv2 successor";
+    feed.interpret_migration_activation_refusals(
+        "ethereum-sepolia",
+        &BTreeMap::from([(clause.to_owned(), 2)]),
+    );
+    metrics.apply_feed(&feed);
+    feed.interpret_migration_activation_refusals(
+        "ethereum-sepolia",
+        &BTreeMap::from([(clause.to_owned(), 1)]),
+    );
+    feed.interpret_migration_activation_refusals("ethereum-sepolia", &BTreeMap::new());
+    metrics.apply_feed(&feed);
+
+    let scrape = metrics.registry.encode()?;
+    for line in [
+        "# TYPE phase_runner_interpret_migration_activation_refusals_total counter",
+        "phase_runner_interpret_migration_activation_refusals_total{chain=\"ethereum-sepolia\",clause=\"complete ENSv2 successor\"} 3\n",
+    ] {
+        assert!(scrape.contains(line), "missing {line}");
+    }
+    Ok(())
+}
+
+#[test]
 fn universal_resolver_gauges_warn_once_per_unadmitted_implementation() -> Result<()> {
     use super::universal_resolver::ChainState;
     use bigname_storage::ResolutionState;

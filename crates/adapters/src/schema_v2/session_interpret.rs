@@ -133,6 +133,7 @@ fn interpret_once(
 ) -> anyhow::Result<BatchOutput> {
     let mut output = BatchOutput::default();
     let mut migration_observations = Vec::new();
+    let mut unwrapped_verdicts = Vec::new();
     let transactions = TransactionIndex::build(catalog, &raw_logs)?;
     let mut raw_logs = raw_logs.into_iter().peekable();
     let mut committed_state = state.clone();
@@ -199,7 +200,7 @@ fn interpret_once(
         for self_target in &self_targets {
             self_target.warn();
         }
-        crate::schema_v2::protocol::reconcile_block(
+        unwrapped_verdicts.extend(crate::schema_v2::protocol::reconcile_block(
             catalog,
             block,
             &block_raw_logs,
@@ -207,7 +208,7 @@ fn interpret_once(
             &committed_state,
             &mut block_state,
             &mut block_output,
-        )?;
+        )?);
         committed_state = block_state;
         append_output(&mut output, block_output);
         unselected.extend(unselected_in_block.into_iter().cloned());
@@ -232,7 +233,12 @@ fn interpret_once(
     crate::schema_v2::identity::compact_reserved_label_preimages(&mut output)?;
     #[cfg(test)]
     MIGRATION_OBSERVATIONS.set(migration_observations.len());
-    crate::schema_v2::migration::correlate(catalog, migration_observations, &mut output)?;
+    crate::schema_v2::migration::correlate(
+        catalog,
+        migration_observations,
+        &unwrapped_verdicts,
+        &mut output,
+    )?;
     Ok(output)
 }
 

@@ -584,3 +584,16 @@ pub(super) fn required_position(event: &NormalizedEvent) -> anyhow::Result<(i64,
 pub(super) fn position_key(raw: &crate::schema_v2::RawLogInput) -> (i64, i64, i64) {
     (raw.block_number, raw.transaction_index, raw.log_index)
 }
+
+/// Whether the manifest-declared ENSv2 `.eth` registry, not a discovered one, emitted `event`.
+/// Both migration controllers register only into it.
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/migration/UnlockedMigrationController.sol:L153-L166 @ ens_v2_mainnet_20261002@4f47cbcc)
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/migration/LockedMigrationController.sol:L102-L110 @ ens_v2_mainnet_20261002@4f47cbcc)
+pub(super) fn declared_eth_registry_emitted(catalog: &Catalog, event: &NormalizedEvent) -> bool {
+    event.raw_fact_ref["emitting_address"]
+        .as_str()
+        .zip(event.block_number)
+        .is_some_and(|(address, block)| {
+            catalog.manifest_declares_at("ens_v2_registry_l1", "registry", address, block)
+        })
+}

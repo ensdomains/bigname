@@ -24,6 +24,7 @@ pub struct RunnerMetricsFeed {
     rpc_chains: super::rpc_chain::RpcChainStates,
     ingest_rpc: bigname_ingest::RpcCounters,
     interpret_skips: super::interpret_skips::InconsistentLogSkipTotals,
+    interpret_refusals: super::interpret_refusals::ActivationRefusalTotals,
     live_publication_lag_blocks: Arc<AtomicU32>,
 }
 
@@ -107,6 +108,16 @@ impl RunnerMetricsFeed {
         self.interpret_skips.snapshot()
     }
 
+    /// Counts the ENSv1→ENSv2 migration boundaries one committed Interpret batch kept as
+    /// candidates, by refusing clause.
+    pub fn interpret_migration_activation_refusals(
+        &self,
+        chain: &str,
+        refusals: &BTreeMap<String, u64>,
+    ) {
+        self.interpret_refusals.record(chain, refusals);
+    }
+
     pub fn batch_committed(&self) {
         self.committed.notify_one();
     }
@@ -133,6 +144,8 @@ impl super::PipelineMetrics {
         self.rpc_chains.apply(feed.rpc_chains());
         self.ingest_rpc.apply(feed.ingest_rpc_counters().snapshot());
         self.interpret_skips.apply(feed.interpret_skip_totals());
+        self.interpret_refusals
+            .apply(feed.interpret_refusals.snapshot());
     }
 }
 

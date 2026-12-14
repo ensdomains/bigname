@@ -226,6 +226,53 @@ GROUP BY emitting_address, check_name
 ORDER BY count(*) DESC;
 ```
 
+## Unproven ENSv1→ENSv2 migrations
+
+Interpret keeps an unwrapped or unlocked wrapped ENSv1→ENSv2 migration boundary
+a candidate when a check refuses it, and writes one refusal row for it
+([activation refusal](../glossary.md#activation-refusal)). Interpret keeps going.
+The name serves its ENSv2 registration with no ENSv1→ENSv2 migration record
+([API](../api-v1.md#refused-ensv1ensv2-migrations)).
+
+Locked wrapped and child ENSv1→ENSv2 migration boundaries are not checked
+before activation and never get a refusal row
+([architecture](../architecture.md)).
+
+The `clause` values are listed under
+[ENSv1→ENSv2 correlation visibility](../storage.md#ensv1ensv2-correlation-visibility).
+
+`phase_runner_interpret_migration_activation_refusals_total{chain,clause}`
+counts the refusal rows committed Interpret batches wrote, by the refusing
+clause. A retried batch or a redo counts its refusals again, so compare the rate
+with the phase's mode. The counter has no dashboard panel or paging rule yet.
+
+Interpret also logs a warning,
+`unwrapped ENSv1→ENSv2 migration boundary stays a candidate without its cleanup proof`,
+with the chain, block, transaction, name and `clause`, each time the unwrapped
+cleanup proof refuses a boundary. A batch that Interpret runs again logs it
+again. A refusal with the clause `cleanup proof evaluated for the boundary`, or
+with the clause `registration of the label's .eth name with a recorded cleanup`,
+logs no warning: read those from the counter or the rows.
+
+List the refusal rows on readable blocks by clause with:
+
+```sql
+SELECT effect.chain_id, effect.proposed_effect ->> 'clause' AS clause, count(*)
+FROM migration_candidate_identity_effects effect
+JOIN chain_lineage lineage
+  ON lineage.chain_id = effect.chain_id
+ AND lineage.block_number = effect.block_number
+ AND lineage.block_hash = effect.block_hash
+WHERE effect.effect_kind = 'activation_refusal'
+  AND lineage.canonicality_state IN ('canonical', 'safe', 'finalized')
+GROUP BY effect.chain_id, clause
+ORDER BY count(*) DESC;
+```
+
+A clause that grows with ordinary ENSv1→ENSv2 migrations names a shape the
+proof does not yet model. Read the names behind it from
+`proposed_effect ->> 'logical_name_id'`.
+
 ## Served lag
 
 Two gauges measure how far the newest data the API could serve trails the
