@@ -67,8 +67,9 @@ pub(super) enum WalkNames<'a> {
     /// and the composer keeps a holder on a name only while that resource is the name's selected
     /// resource (`families/records/address_roles.rs`). A name its registration has lost is out,
     /// even while another registration holds it. An indexed name is a hint, a superset of the
-    /// composed relations (Project lists every address a lifecycle event of the name names, under
-    /// both `token_holder` and `effective_controller`), and counts with any open binding. So this
+    /// composed relations (Project lists every address the name's lifecycle events, token fold,
+    /// controller candidates or registry-node owners name, under both `token_holder` and
+    /// `effective_controller`), and counts with any open binding. So this
     /// set can hold a name the composer gives the address no relation on, and the walk then lists
     /// no copy of that name's restated change. A catalogue page's exact recount does not read
     /// this set: it reads `Catalogue`, the page's own names (`AddressRead::exact_recount`).

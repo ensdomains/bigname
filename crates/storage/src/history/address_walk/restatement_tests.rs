@@ -27,26 +27,27 @@ use crate::{
     },
 };
 
-/// One read case: label, address, the relations it reads, the rows it should list, and whether
-/// the non-catalogue page lists them too.
+/// One read case: label, address, the relations it reads, the rows it should list, and what
+/// the non-catalogue page lists.
 type Case<'a> = (
     &'a str,
     &'a str,
     Option<&'a [AddressNameRelation]>,
     Vec<&'a str>,
-    NonCatalogue,
+    NonCatalogue<'a>,
 );
 
 /// What the non-catalogue page, which the walk serves only when the catalogue cannot be read at
 /// the captured publication, lists for a case. The catalogue page and its exact recount always
 /// list the case's rows.
 #[derive(Clone, Copy)]
-enum NonCatalogue {
+enum NonCatalogue<'a> {
     /// The same rows.
     Same,
-    /// No copy of the change: its name set holds an indexed or role name the composer gives
-    /// the address no relation on. That page and its own count agree with each other.
-    Limit,
+    /// The case's rows without these, the change's rows: no copy of the change. Its name set
+    /// holds an index name, or a role grant's name, the composer gives the address no relation
+    /// on. That page and its own count agree with each other.
+    Limit(&'a [&'a str]),
 }
 
 /// One seeded event: kind, identity, name, resource, block, log index and after state.
@@ -125,6 +126,11 @@ const LATE_RESTATED: &str = "m:ResolverChanged:linked-restatement:0x569";
 const LATE_TRANSFERRED: &str = "m:TokenControlTransferred:late-start-holder";
 const RESERVED_POINTER: &str = "u:ResolverChanged";
 const RESERVED_RESTATED: &str = "u:ResolverChanged:linked-restatement:0x56b";
+// `u`'s two transfers carry no name, by construction: Interpret stamps a named token's transfers
+// with its name (adapters `v2_registry.rs` `token_state_event`), and with that name
+// `RESERVED_HOLDER` would hold `u.epsilon.eth` historically and every mode would list the pointer
+// log's row. Like `LATE_TRANSFERRED`, they give the address a resource-only holding, so the row
+// pins how the role arm admits a grant with no role.
 const RESERVED_HELD: &str = "u:TokenControlTransferred:reserved-holder";
 const RESERVED_PASSED: &str = "u:TokenControlTransferred:passed-on";
 
@@ -328,7 +334,7 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
                 HOLDER_BOTH,
                 Some(&role_holder),
                 with(&X_REST, &restated),
-                NonCatalogue::Limit,
+                NonCatalogue::Limit(&restated),
             ),
             (
                 "holder of both names, token_holder",
@@ -362,14 +368,14 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
                 PERMISSION_HOLDER,
                 None,
                 with(&X_REST, &restated),
-                NonCatalogue::Limit,
+                NonCatalogue::Limit(&restated),
             ),
             (
                 "holder of a revoked permission on the first name, token_holder and role_holder",
                 PERMISSION_HOLDER,
                 Some(&token_and_role),
                 with(&X_REST, &restated),
-                NonCatalogue::Limit,
+                NonCatalogue::Limit(&restated),
             ),
             // A grant with only the reservation marker is no role: the composer gives the address
             // no relation on `u.epsilon.eth`, though the grant's resource is that name's.
@@ -378,7 +384,7 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
                 RESERVED_HOLDER,
                 None,
                 vec![RESERVED_RESTATED, RESERVED_HELD, RESERVED_PASSED],
-                NonCatalogue::Limit,
+                NonCatalogue::Limit(&[RESERVED_RESTATED]),
             ),
             (
                 "transferee, any namespace",
@@ -551,14 +557,14 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
 
 /// The catalogue page of `read` lists exactly `expected`, and its count and its exact recount
 /// (the authoritative walk with the page's names) count exactly those rows. The non-catalogue
-/// page lists them too unless `page` says it is the limit.
+/// page lists them too, or, where `page` says it is the limit, them without the change's rows.
 async fn both_modes(
     conn: &mut PgConnection,
     label: &str,
     read: &AddressRead<'_>,
     filter: &EventHistoryReadFilter,
     expected: &[&str],
-    page: NonCatalogue,
+    page: NonCatalogue<'_>,
 ) -> Result<()> {
     let expected: BTreeSet<&str> = expected.iter().copied().collect();
     let catalogue = AddressRead {
@@ -573,13 +579,18 @@ async fn both_modes(
         expected,
         "{label}: exact recount"
     );
-    if let NonCatalogue::Same = page {
-        assert_eq!(
-            authoritative_listing(conn, read, filter).await?,
-            expected,
-            "{label}: non-catalogue page"
-        );
-    }
+    let without_change: BTreeSet<&str> = match page {
+        NonCatalogue::Same => expected,
+        NonCatalogue::Limit(change) => expected
+            .into_iter()
+            .filter(|row| !change.contains(row))
+            .collect(),
+    };
+    assert_eq!(
+        authoritative_listing(conn, read, filter).await?,
+        without_change,
+        "{label}: non-catalogue page"
+    );
     Ok(())
 }
 
@@ -833,9 +844,9 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
             ('{ru}', '{RESERVED_HOLDER}', 9, '["was_reserved"]', false)
         ) grants(resource_id, subject, block_number, powers, revoked);
         -- Project writes `token_holder` and `effective_controller` rows into the address-name
-        -- index, one of each for every address a lifecycle event of the name names: a superset
-        -- of the composed relations. The `role_holder` rows are hand-seeded stand-ins; Project
-        -- writes none.
+        -- index, one of each for every address the name's lifecycle events, its token fold, its
+        -- controller candidates or its registry-node owners name: a superset of the composed
+        -- relations. The `role_holder` rows are hand-seeded stand-ins; Project writes none.
         INSERT INTO project_address_name_index (address, logical_name_id, relation, chain_id)
         VALUES
             ('{HOLDER_BOTH}', '{FIRST}', 'token_holder', '{CHAIN}'),
