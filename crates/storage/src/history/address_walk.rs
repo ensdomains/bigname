@@ -28,6 +28,8 @@ pub use entry::{
 mod matches;
 #[cfg(test)]
 mod plan_tests;
+#[cfg(test)]
+mod restatement_tests;
 pub(crate) mod seams;
 mod source;
 mod walk;

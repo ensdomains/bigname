@@ -259,7 +259,23 @@ fn pointer_first(
     label: &str,
     block: i64,
 ) -> Result<Vec<(i64, &'static str, alloy_primitives::LogData)>> {
-    let owner: alloy_primitives::Address = "0x00000000000000000000000000000000000000a7".parse()?;
+    let resolver = ResolverUpdated {
+        tokenId: token(label),
+        resolver: UNNAMED_RESOLVER.parse()?,
+        sender: OWNER.parse()?,
+    }
+    .encode_log_data();
+    pointer_first_with(registry, label, block, resolver)
+}
+
+/// A pointer-first registration whose pointer log (log 1) is `pointer`.
+fn pointer_first_with(
+    registry: &'static str,
+    label: &str,
+    block: i64,
+    pointer: alloy_primitives::LogData,
+) -> Result<Vec<(i64, &'static str, alloy_primitives::LogData)>> {
+    let owner: alloy_primitives::Address = OWNER.parse()?;
     Ok(vec![
         (
             block,
@@ -274,16 +290,7 @@ fn pointer_first(
             }
             .encode_log_data(),
         ),
-        (
-            block,
-            registry,
-            ResolverUpdated {
-                tokenId: token(label),
-                resolver: UNNAMED_RESOLVER.parse()?,
-                sender: owner,
-            }
-            .encode_log_data(),
-        ),
+        (block, registry, pointer),
         (
             block,
             registry,
@@ -544,6 +551,251 @@ async fn an_unnamed_pointer_first_registration_lists_each_pointer_change_once() 
             let page = read(&database, &uri).await?;
             expect(&page, &uri, block, &resolver, None);
         }
+    }
+    database.cleanup().await
+}
+
+/// A walked address read's page, checked to come from the catalogue, whose `total_count` the
+/// walk recounts in its authoritative mode, and to count exactly its rows.
+async fn walked(database: &TestDatabase, uri: &str) -> Result<Value> {
+    let stats = std::sync::Arc::new(std::sync::Mutex::new(
+        bigname_storage::AddressHistoryWorkingSet::default(),
+    ));
+    let page =
+        bigname_storage::with_address_history_working_set(stats.clone(), read(database, uri))
+            .await?;
+    let stats = stats.lock().expect("address-history stats lock").clone();
+    assert_eq!(
+        stats.counters.get("catalogue"),
+        Some(&1),
+        "{uri}: {stats:?}"
+    );
+    let rows = page["data"].as_array().map_or(0, Vec::len);
+    assert_eq!(page["page"]["total_count"], json!(rows), "{uri}: {page:#}");
+    Ok(page)
+}
+
+/// `x` registers pointer first under `alpha.eth`, and its registry moves to `beta.eth`. The
+/// pointer log's row and its restatement keep `x.alpha.eth`. An address that holds `x` only after
+/// the move reaches the restatement through the resource, and no read of it lists the pointer log
+/// row, so its `scope=both` history and `/v1/events?address=` list the restatement: the change,
+/// once. `y` is the same with its subregistry. A role holder lists the restatement whether its
+/// role came before or after the move, and one whose role was revoked before the move lists
+/// neither row. The registrant, and a holder that took `z` before the move, hold the first name
+/// and list the pointer log's row: still once. Each page comes from the catalogue, and its
+/// `total_count`, recounted authoritatively, equals its rows.
+#[tokio::test]
+async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Result<()> {
+    const ANNOUNCED: i64 = 12_287_870;
+    const MOUNTED_A: i64 = ANNOUNCED + 1;
+    const RENAMED: i64 = ANNOUNCED + 2;
+    const RENAMED_Y: i64 = ANNOUNCED + 3;
+    const RENAMED_Z: i64 = ANNOUNCED + 4;
+    const EARLY: i64 = ANNOUNCED + 5;
+    const REVOKED: i64 = ANNOUNCED + 6;
+    const UNMOUNTED_A: i64 = ANNOUNCED + 7;
+    const MOUNTED_B: i64 = ANNOUNCED + 8;
+    const TRANSFERRED: i64 = ANNOUNCED + 9;
+    const GRANTED: i64 = ANNOUNCED + 10;
+    /// Takes `x` and `y` after the move.
+    const TRANSFEREE: &str = "0x00000000000000000000000000000000000000c7";
+    /// Takes `z` before the move and keeps it.
+    const HOLDER_BOTH: &str = "0x00000000000000000000000000000000000000c8";
+    /// Granted a role on `x` after the move.
+    const ROLE_HOLDER: &str = "0x00000000000000000000000000000000000000c9";
+    /// Granted a role on `x` before the move, and still holding it.
+    const ROLE_HOLDER_BEFORE: &str = "0x00000000000000000000000000000000000000ca";
+    /// Granted a role on `x` and revoked before the move.
+    const ROLE_HOLDER_REVOKED: &str = "0x00000000000000000000000000000000000000cb";
+    /// Holds nothing.
+    const UNRELATED: &str = "0x00000000000000000000000000000000000000cc";
+    const Y_SUBREGISTRY: &str = "0x00000000000000000000000000000000000000f7";
+    let database = TestDatabase::new_migrated().await?;
+    let pool = &database.pool;
+    bigname_manifests::sync_schema_v2_repository(
+        pool,
+        &bigname_manifests::load_repository(checked_in_profile())?,
+    )
+    .await?;
+    let owner: alloy_primitives::Address = OWNER.parse()?;
+    let roles = [20_usize, 24, 148, 152, 156]
+        .iter()
+        .fold(U256::ZERO, |bitmap, bit| bitmap | (U256::from(1) << *bit));
+    let role = |account: &str, old: U256, new: U256| -> Result<alloy_primitives::LogData> {
+        Ok(EACRolesChanged {
+            resource: token("x"),
+            account: account.parse()?,
+            oldRoleBitmap: old,
+            newRoleBitmap: new,
+        }
+        .encode_log_data())
+    };
+    let transfer = |label: &str, to: &str| -> Result<alloy_primitives::LogData> {
+        Ok(TransferSingle {
+            operator: owner,
+            from: owner,
+            to: to.parse()?,
+            id: token(label),
+            value: U256::from(1),
+        }
+        .encode_log_data())
+    };
+    let mount = |parent: &str, subregistry: &str| -> Result<alloy_primitives::LogData> {
+        Ok(SubregistryUpdated {
+            tokenId: token(parent),
+            subregistry: subregistry.parse()?,
+            sender: owner,
+        }
+        .encode_log_data())
+    };
+    let mut facts = vec![
+        (
+            NEW_ANNOUNCEMENT,
+            NEW_REGISTRY,
+            RegistryCreated {}.encode_log_data(),
+        ),
+        (ANNOUNCED, REMOUNTED, RegistryCreated {}.encode_log_data()),
+    ];
+    for parent in ["alpha", "beta"] {
+        facts.push((
+            MOUNTED_A,
+            NEW_REGISTRY,
+            LabelRegistered {
+                tokenId: token(parent),
+                labelHash: keccak256(parent.as_bytes()),
+                label: parent.to_owned(),
+                owner,
+                expiry: u64::MAX,
+                sender: owner,
+            }
+            .encode_log_data(),
+        ));
+    }
+    facts.push((MOUNTED_A, NEW_REGISTRY, mount("alpha", REMOUNTED)?));
+    facts.extend(pointer_first(REMOUNTED, "x", RENAMED)?);
+    facts.extend(pointer_first_with(
+        REMOUNTED,
+        "y",
+        RENAMED_Y,
+        SubregistryUpdated {
+            tokenId: token("y"),
+            subregistry: Y_SUBREGISTRY.parse()?,
+            sender: owner,
+        }
+        .encode_log_data(),
+    )?);
+    facts.extend(pointer_first(REMOUNTED, "z", RENAMED_Z)?);
+    facts.push((
+        EARLY,
+        REMOUNTED,
+        role(ROLE_HOLDER_BEFORE, U256::ZERO, roles)?,
+    ));
+    facts.push((
+        EARLY,
+        REMOUNTED,
+        role(ROLE_HOLDER_REVOKED, U256::ZERO, roles)?,
+    ));
+    facts.push((EARLY, REMOUNTED, transfer("z", HOLDER_BOTH)?));
+    facts.push((
+        REVOKED,
+        REMOUNTED,
+        role(ROLE_HOLDER_REVOKED, roles, U256::ZERO)?,
+    ));
+    facts.push((
+        UNMOUNTED_A,
+        NEW_REGISTRY,
+        mount("alpha", "0x0000000000000000000000000000000000000000")?,
+    ));
+    facts.push((MOUNTED_B, NEW_REGISTRY, mount("beta", REMOUNTED)?));
+    facts.push((TRANSFERRED, REMOUNTED, transfer("x", TRANSFEREE)?));
+    facts.push((TRANSFERRED, REMOUNTED, transfer("y", TRANSFEREE)?));
+    facts.push((GRANTED, REMOUNTED, role(ROLE_HOLDER, U256::ZERO, roles)?));
+    seed_raw_facts(pool, facts).await?;
+    complete_phases(pool).await?;
+    interpret_and_project(pool, RunMode::Normal).await?;
+
+    let reads = |address: &str| {
+        [
+            format!(
+                "/v1/addresses/{address}/history?scope=both&include=raw,total_count&page_size=200"
+            ),
+            format!("/v1/events?address={address}&include=raw,total_count&page_size=200"),
+        ]
+    };
+    let restated = [("ResolverChanged", 2)];
+    let by_pointer_log = [("ResolverChanged", 1)];
+    // The registration's grant names the registrant, so it holds `x.alpha.eth` and lists the
+    // pointer log rows by it. `HOLDER_BOTH` took `z` while it was `z.alpha.eth`.
+    for uri in reads(OWNER) {
+        let page = walked(&database, &uri).await?;
+        expect(&page, &uri, RENAMED, &by_pointer_log, None);
+        expect(&page, &uri, RENAMED_Y, &[("SubregistryChanged", 1)], None);
+        expect(&page, &uri, RENAMED_Z, &by_pointer_log, None);
+    }
+    for uri in reads(HOLDER_BOTH) {
+        let page = walked(&database, &uri).await?;
+        expect(&page, &uri, RENAMED_Z, &by_pointer_log, None);
+    }
+    // `TRANSFEREE` holds `x.beta.eth` and `y.beta.eth` only. Its `scope=registration` history
+    // lists the same rows.
+    let mut transferee = reads(TRANSFEREE).to_vec();
+    transferee.push(format!(
+        "/v1/addresses/{TRANSFEREE}/history?scope=registration&include=raw,total_count&page_size=200"
+    ));
+    for uri in &transferee {
+        let page = walked(&database, uri).await?;
+        expect(&page, uri, RENAMED, &restated, None);
+        expect(&page, uri, RENAMED_Y, &[("SubregistryChanged", 2)], None);
+    }
+    // A subregistry change is a kind the catalogue counts directly, by name and resource.
+    let uri = format!(
+        "/v1/addresses/{TRANSFEREE}/history?scope=both&kind=SubregistryChanged\
+         &include=raw,total_count&page_size=200"
+    );
+    let page = walked(&database, &uri).await?;
+    expect(&page, &uri, RENAMED_Y, &[("SubregistryChanged", 2)], None);
+    // One page at a time, the restatement is listed on exactly one page, and the pages hold
+    // the rows of the single page.
+    let base = format!("/v1/addresses/{TRANSFEREE}/history?scope=both&include=raw&page_size=1");
+    let mut cursor: Option<String> = None;
+    let mut paged = Vec::new();
+    loop {
+        let uri = match &cursor {
+            Some(cursor) => format!("{base}&cursor={cursor}"),
+            None => base.clone(),
+        };
+        let (status, page) = get(&database, &uri).await?;
+        assert_eq!(status, StatusCode::OK, "{uri}: {page:#}");
+        paged.extend(page["data"].as_array().into_iter().flatten().cloned());
+        cursor = page["page"]["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let paged = json!({ "data": paged });
+    expect(&paged, &base, RENAMED, &restated, None);
+    let whole = walked(&database, &transferee[0]).await?;
+    assert_eq!(
+        paged["data"].as_array().map(Vec::len),
+        whole["data"].as_array().map(Vec::len),
+        "{base}: {paged:#}"
+    );
+    // Role holders hold `x.beta.eth`, whose binding selects the resource. A role revoked before
+    // the move leaves no name and no resource to read by.
+    let none: [(&str, i64); 0] = [];
+    for (holder, rows) in [
+        (ROLE_HOLDER, &restated[..]),
+        (ROLE_HOLDER_BEFORE, &restated[..]),
+        (ROLE_HOLDER_REVOKED, &none[..]),
+    ] {
+        for uri in reads(holder) {
+            let page = walked(&database, &uri).await?;
+            expect(&page, &uri, RENAMED, rows, None);
+        }
+    }
+    for uri in reads(UNRELATED) {
+        let page = walked(&database, &uri).await?;
+        assert_eq!(page["data"], json!([]), "{uri}: {page:#}");
     }
     database.cleanup().await
 }

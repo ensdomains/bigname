@@ -289,7 +289,7 @@ fn product_read_sql(filter: &EventHistoryReadFilter) -> String {
 
 /// The pointer-restatement clause a statement applies to rows aliased `alias`, by its exact text.
 #[derive(Clone, Debug, PartialEq)]
-enum Clause {
+pub(in crate::history) enum Clause {
     /// No clause: the read keeps every restatement.
     None,
     /// `NOT LIKE` alone: the read leaves every restatement out.
@@ -300,15 +300,130 @@ enum Clause {
     /// this many name sets: the read keeps a restatement whose name one of its selectors does not
     /// select.
     KeepUnselected(usize),
+    /// `NOT LIKE ... OR logical_name_id IS NULL OR logical_name_id NOT IN (...)`: the address walk
+    /// keeps a restatement whose name is not one it lists pointer log rows by, from these names.
+    KeepUnlisted(Names),
+}
+
+/// The set a `KeepUnlisted` clause reads, by the exact text of its subquery.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::history) enum Names {
+    /// The authoritative statement's `address_historical` and `address_current_names`, a current
+    /// name counted only while a readable binding of it is open at the publication's cutoff. The
+    /// canonicality term is optional, and the bound decides the shape (`listed_names`).
+    Ctes,
+    /// The catalogue statement's `catalogue_anchors`, with no bind.
+    CatalogueAnchors,
+    /// The address's name anchors in `project_address_history_anchor` under the relation mask,
+    /// with a bind for the address, an optional one for the namespace, and one for the mask.
+    Catalogue,
+}
+
+const CTES_SET: &str = "SELECT historical.logical_name_id FROM address_historical historical \
+    WHERE historical.logical_name_id IS NOT NULL UNION SELECT current_name.logical_name_id \
+    FROM address_current_names current_name JOIN bigname_phase.surface_bindings binding \
+    ON binding.chain_id = current_name.chain_id \
+    AND binding.logical_name_id = current_name.logical_name_id";
+const CUTOFF_HEAD: &str = " JOIN (SELECT lineage.chain_id, \
+    lineage.block_timestamp + interval '1 second' AS cutoff FROM bigname_phase.chain_lineage lineage \
+    WHERE lineage.canonicality_state IN ('canonical', 'safe', 'finalized') AND (";
+const CUTOFF_CHAIN: &str = "(lineage.chain_id = $ AND lineage.block_number = $)";
+const CUTOFF_TAIL: &str = ")) publication ON publication.chain_id = binding.chain_id";
+const NAMED_CURRENT: &str = " WHERE current_name.logical_name_id IS NOT NULL";
+const OPEN_AT_CUTOFF: &str = " AND binding.active_from < publication.cutoff \
+    AND (binding.active_to IS NULL OR binding.active_to >= publication.cutoff)";
+const OPEN_UNBOUNDED: &str = " AND binding.active_to IS NULL";
+const READABLE_BINDING: &str =
+    " AND binding.canonicality_state IN ('canonical', 'safe', 'finalized')";
+const BOUND_CHAIN: &str = "(binding.chain_id = $ AND binding.block_number <= $)";
+const ANCHORS_SET: &str =
+    "SELECT listed.anchor_id FROM catalogue_anchors listed WHERE listed.anchor_kind = 0";
+const TABLE_SET: &str = "SELECT listed.anchor_id \
+    FROM bigname_phase.project_address_history_anchor listed WHERE listed.address = $";
+const TABLE_NAMESPACE: &str = " AND listed.namespace = $";
+const TABLE_MASK: &str = " AND listed.anchor_kind = 0 \
+    AND ((listed.current_mask | listed.historical_mask) & $::smallint) <> 0";
+
+/// `rest` after one `$n` bind.
+fn strip_bind(rest: &str) -> Option<&str> {
+    let digits = rest.strip_prefix('$')?;
+    let count = digits.len()
+        - digits
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .len();
+    (count > 0).then(|| &digits[count..])
+}
+
+/// `rest` after `template`, each `$` of which stands for one `$n` bind.
+fn strip_template<'s>(rest: &'s str, template: &str) -> Option<&'s str> {
+    let mut parts = template.split('$');
+    let mut rest = rest.strip_prefix(parts.next()?)?;
+    for part in parts {
+        rest = strip_bind(rest)?.strip_prefix(part)?;
+    }
+    Some(rest)
+}
+
+/// `rest` after one or more `template`s joined by ` OR `.
+fn strip_alternatives<'s>(mut rest: &'s str, template: &str) -> Option<&'s str> {
+    loop {
+        rest = strip_template(rest, template)?;
+        match rest.strip_prefix(" OR ") {
+            Some(next) => rest = next,
+            None => return Some(rest),
+        }
+    }
+}
+
+/// The set a `NOT IN (` opens, and the text after the set's closing parenthesis. The `Ctes`
+/// set takes one of three shapes, by the read's publication bound: with a bound, the cutoff join
+/// and the open-at-cutoff terms, then the binding bound on each chain; with an empty bound, no
+/// openness term and `AND FALSE`; with none, the open-binding term alone.
+fn listed_names(set: &str) -> Option<(Names, &str)> {
+    if let Some(rest) = set.strip_prefix(CTES_SET) {
+        let (rest, cutoff) = match rest.strip_prefix(CUTOFF_HEAD) {
+            Some(chains) => (
+                strip_alternatives(chains, CUTOFF_CHAIN)?.strip_prefix(CUTOFF_TAIL)?,
+                true,
+            ),
+            None => (rest, false),
+        };
+        let rest = rest.strip_prefix(NAMED_CURRENT)?;
+        let (rest, unbounded) = if cutoff {
+            (rest.strip_prefix(OPEN_AT_CUTOFF)?, false)
+        } else {
+            match rest.strip_prefix(OPEN_UNBOUNDED) {
+                Some(rest) => (rest, true),
+                None => (rest, false),
+            }
+        };
+        let rest = rest.strip_prefix(READABLE_BINDING).unwrap_or(rest);
+        let rest = if cutoff {
+            strip_alternatives(rest.strip_prefix(" AND (")?, BOUND_CHAIN)?.strip_prefix(')')?
+        } else if unbounded {
+            rest
+        } else {
+            rest.strip_prefix(" AND FALSE")?
+        };
+        return Some((Names::Ctes, rest.strip_prefix(')')?));
+    }
+    if let Some(rest) = set.strip_prefix(ANCHORS_SET) {
+        return Some((Names::CatalogueAnchors, rest.strip_prefix(')')?));
+    }
+    let rest = strip_template(set, TABLE_SET)?;
+    let rest = strip_template(rest, TABLE_NAMESPACE).unwrap_or(rest);
+    let rest = strip_template(rest, TABLE_MASK)?;
+    Some((Names::Catalogue, rest.strip_prefix(')')?))
 }
 
 /// The clause of `sql` for rows aliased `alias`, which may repeat it, as the resolver arms do.
 /// Any other text around the marker, or two different clauses for one alias, fails, so a changed
 /// clause cannot pass as one of these.
-fn restatement_clause(sql: &str, alias: &str) -> Clause {
+pub(in crate::history) fn restatement_clause(sql: &str, alias: &str) -> Clause {
     let marker = format!("{alias}.event_identity NOT LIKE '%Changed:linked-restatement:%'");
     let unnamed = format!(" OR {alias}.logical_name_id IS NULL");
     let unselected = format!(" OR {alias}.logical_name_id <> ALL($");
+    let unlisted = format!(" OR {alias}.logical_name_id NOT IN (");
     let mut clauses = Vec::new();
     for (at, _) in sql.match_indices(&marker) {
         let (before, after) = (&sql[..at], &sql[at + marker.len()..]);
@@ -317,6 +432,13 @@ fn restatement_clause(sql: &str, alias: &str) -> Clause {
                 .strip_prefix(unnamed.as_str())
                 .unwrap_or_else(|| panic!("a restatement clause for {alias} in other text: {sql}"));
             let mut sets = 0;
+            let mut listed = None;
+            if let Some(set) = rest.strip_prefix(unlisted.as_str()) {
+                let (names, tail) = listed_names(set)
+                    .unwrap_or_else(|| panic!("a listed-name set in other text: {sql}"));
+                listed = Some(names);
+                rest = tail;
+            }
             while let Some(bind) = rest.strip_prefix(unselected.as_str()) {
                 let digits =
                     bind.len() - bind.trim_start_matches(|c: char| c.is_ascii_digit()).len();
@@ -330,10 +452,11 @@ fn restatement_clause(sql: &str, alias: &str) -> Clause {
                 rest.starts_with(')'),
                 "a restatement clause for {alias} in other text: {sql}"
             );
-            if sets == 0 {
-                Clause::KeepUnnamed
-            } else {
-                Clause::KeepUnselected(sets)
+            match (listed, sets) {
+                (Some(names), 0) => Clause::KeepUnlisted(names),
+                (Some(_), _) => panic!("a listed-name set with selector sets: {sql}"),
+                (None, 0) => Clause::KeepUnnamed,
+                (None, sets) => Clause::KeepUnselected(sets),
             }
         } else if before.ends_with(" AND ") {
             Clause::Strict
@@ -347,6 +470,84 @@ fn restatement_clause(sql: &str, alias: &str) -> Clause {
         [] => Clause::None,
         [clause] => clause.clone(),
         _ => panic!("different restatement clauses for {alias}: {sql}"),
+    }
+}
+
+/// Each form of the walk's listed-name set parses to its own `Names`, binds and optional terms
+/// included, and the parser fails on any other text, so a test reading a statement's clause
+/// tells the forms apart exactly.
+#[test]
+fn the_listed_name_sets_parse_exactly() {
+    let clause = |set: &str| {
+        format!(
+            "SELECT 1 FROM normalized_events ne WHERE TRUE AND (ne.event_identity NOT LIKE \
+             '%Changed:linked-restatement:%' OR ne.logical_name_id IS NULL OR ne.logical_name_id \
+             NOT IN ({set}))"
+        )
+    };
+    let cutoff = " JOIN (SELECT lineage.chain_id, lineage.block_timestamp + interval '1 second' \
+                  AS cutoff FROM bigname_phase.chain_lineage lineage WHERE \
+                  lineage.canonicality_state IN ('canonical', 'safe', 'finalized') AND \
+                  ((lineage.chain_id = $1 AND lineage.block_number = $2) OR \
+                  (lineage.chain_id = $3 AND lineage.block_number = $4))) publication \
+                  ON publication.chain_id = binding.chain_id";
+    let bound = " AND ((binding.chain_id = $5 AND binding.block_number <= $6) OR \
+                 (binding.chain_id = $7 AND binding.block_number <= $8))";
+    for (set, names) in [
+        (
+            format!("{CTES_SET}{NAMED_CURRENT}{OPEN_UNBOUNDED}"),
+            Names::Ctes,
+        ),
+        (
+            format!("{CTES_SET}{NAMED_CURRENT}{READABLE_BINDING} AND FALSE"),
+            Names::Ctes,
+        ),
+        (
+            format!("{CTES_SET}{cutoff}{NAMED_CURRENT}{OPEN_AT_CUTOFF}{READABLE_BINDING}{bound}"),
+            Names::Ctes,
+        ),
+        (
+            format!("{CTES_SET}{cutoff}{NAMED_CURRENT}{OPEN_AT_CUTOFF}{bound}"),
+            Names::Ctes,
+        ),
+        (ANCHORS_SET.to_owned(), Names::CatalogueAnchors),
+        (
+            "SELECT listed.anchor_id FROM bigname_phase.project_address_history_anchor listed \
+             WHERE listed.address = $1 AND listed.namespace = $2 AND listed.anchor_kind = 0 \
+             AND ((listed.current_mask | listed.historical_mask) & $3::smallint) <> 0"
+                .to_owned(),
+            Names::Catalogue,
+        ),
+        (
+            "SELECT listed.anchor_id FROM bigname_phase.project_address_history_anchor listed \
+             WHERE listed.address = $1 AND listed.anchor_kind = 0 \
+             AND ((listed.current_mask | listed.historical_mask) & $2::smallint) <> 0"
+                .to_owned(),
+            Names::Catalogue,
+        ),
+    ] {
+        assert_eq!(
+            restatement_clause(&clause(&set), "ne"),
+            Clause::KeepUnlisted(names),
+            "{set}"
+        );
+    }
+    for set in [
+        CTES_SET.to_owned(),
+        // A bound read that judges openness by the field alone, not at the publication's cutoff.
+        format!("{CTES_SET}{NAMED_CURRENT}{OPEN_UNBOUNDED}{READABLE_BINDING}{bound}"),
+        format!("{CTES_SET}{cutoff}{NAMED_CURRENT}{OPEN_UNBOUNDED}{bound}"),
+        format!("{CTES_SET}{NAMED_CURRENT}"),
+        format!("{ANCHORS_SET} AND listed.chain_id = $1"),
+        "SELECT listed.anchor_id FROM bigname_phase.project_address_history_anchor listed \
+         WHERE listed.address = $1 AND listed.anchor_kind = 0"
+            .to_owned(),
+    ] {
+        let sql = clause(&set);
+        assert!(
+            std::panic::catch_unwind(|| restatement_clause(&sql, "ne")).is_err(),
+            "parsed other text: {set}"
+        );
     }
 }
 
@@ -501,7 +702,7 @@ fn only_registration_keyed_reads_keep_the_pointer_restatement() {
     }
     for (scope, clause) in [
         (HistoryScope::Surface, Clause::Strict),
-        (HistoryScope::Both, Clause::KeepUnnamed),
+        (HistoryScope::Both, Clause::KeepUnlisted(Names::Ctes)),
         (HistoryScope::Resource, Clause::None),
     ] {
         let mut walk =
