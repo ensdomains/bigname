@@ -35,6 +35,55 @@ const MENASKOP: &[&str] = &["menaskop"];
 const PAYFLICK: &[&str] = &["payflick", "payflick_children"];
 const TOOVEY: &[&str] = &["payflick", "payflick_children", "toovey"];
 const INFLUENCEURS: &[&str] = &["influenceurs"];
+/// Every child-only transaction of the email-emoji name's registry, after its own migration.
+const EVERY_EMAIL_CHILD: &[&str] = &[
+    "email",
+    "email_children",
+    "email_children_26296681",
+    "email_children_26345977",
+    "email_children_26346066",
+    "email_children_26346474",
+    "email_children_26347056",
+    "email_children_26347097",
+    "email_children_26364534",
+    "email_children_26364566",
+    "email_children_26364765",
+    "email_children_26364983",
+    "email_children_26365174",
+    "email_children_26365349",
+    "email_children_26367155",
+    "email_children_26367275",
+    "email_children_26367304",
+    "email_children_26367325",
+    "email_children_26367340",
+];
+/// Every child-only transaction of the liberty-emoji name's registry, after its own migration.
+const EVERY_LIBERTY_CHILD: &[&str] = &[
+    "liberty",
+    "liberty_children",
+    "liberty_children_26370112",
+    "liberty_children_26370299",
+    "liberty_children_26370403",
+    "liberty_children_26370741",
+    "liberty_children_26370891",
+    "liberty_children_26371085",
+    "liberty_children_26371276",
+    "liberty_children_26371354",
+    "liberty_children_26372351",
+    "liberty_children_26372441",
+    "liberty_children_26372670",
+    "liberty_children_26375321",
+    "liberty_children_26375520",
+    "liberty_children_26375683",
+    "liberty_children_26375703",
+];
+/// Every transaction in which payflick.eth's registry migrated a child.
+const EVERY_PAYFLICK_CHILD: &[&str] = &[
+    "payflick",
+    "payflick_children",
+    "toovey",
+    "payflick_children_26627842",
+];
 
 /// Every replay, in block order of its locked migration.
 const REPLAYS: [&[&str]; 24] = [
@@ -347,4 +396,93 @@ fn replays_the_toovey_eth_migration() -> anyhow::Result<()> {
 #[test]
 fn replays_the_influenceurs_eth_migration() -> anyhow::Result<()> {
     replay(INFLUENCEURS)
+}
+
+/// The per-transaction replays and the three below cover all 2675 child migrations the locked
+/// controller's registries made up to block 26,629,400.
+#[test]
+fn the_full_replays_cover_every_child_migration() -> anyhow::Result<()> {
+    let mut children = BTreeSet::new();
+    let mut locked = BTreeSet::new();
+    for parts in
+        REPLAYS
+            .into_iter()
+            .chain([EVERY_EMAIL_CHILD, EVERY_LIBERTY_CHILD, EVERY_PAYFLICK_CHILD])
+    {
+        for migration in real::migrations(parts)? {
+            match migration.path.as_str() {
+                "emancipated_child" => {
+                    children.insert(migration.logical_name_id);
+                }
+                "locked_child" => {
+                    locked.insert(migration.logical_name_id.clone());
+                    children.insert(migration.logical_name_id);
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(children.len(), 2675);
+    assert_eq!(locked.len(), 7);
+    Ok(())
+}
+
+/// Every child migration of the email-emoji name, its own migration first: 1335 children in 19
+/// transactions.
+#[test]
+fn replays_every_email_emoji_eth_child_migration() -> anyhow::Result<()> {
+    replay(EVERY_EMAIL_CHILD)
+}
+
+/// Every child migration of the liberty-emoji name, its own migration first: 1090 children in 17
+/// transactions.
+#[test]
+fn replays_every_liberty_emoji_eth_child_migration() -> anyhow::Result<()> {
+    replay(EVERY_LIBERTY_CHILD)
+}
+
+/// Every child migration of payflick.eth, its own migration first: 167 children in 4 transactions,
+/// and the two children of its locked child.
+#[test]
+fn replays_every_payflick_eth_child_migration() -> anyhow::Result<()> {
+    replay(EVERY_PAYFLICK_CHILD)
+}
+
+/// Prints what each unlocked-controller migration in the 24 transactions ended as: activated, or a
+/// candidate with its stored refusal's clause. CI runs it with `--nocapture` on this branch, so the
+/// table shows in the log of a passing run.
+#[test]
+fn reports_the_unlocked_controller_migrations() -> anyhow::Result<()> {
+    let mut seen = BTreeSet::new();
+    println!("replay\tname\tpath\toutcome\tclause");
+    for parts in REPLAYS {
+        let migrations = real::migrations(parts)?;
+        let output = interpret_replay(real::input(parts)?, &migrations)?;
+        for migration in migrations
+            .iter()
+            .filter(|migration| matches!(migration.path.as_str(), "unwrapped" | "unlocked_wrapped"))
+        {
+            if !seen.insert(migration.logical_name_id.clone()) {
+                continue;
+            }
+            let outcome = output
+                .normalized_events
+                .iter()
+                .find(|event| {
+                    event.event_kind == "MigrationApplied"
+                        && event.logical_name_id.as_deref()
+                            == Some(migration.logical_name_id.as_str())
+                })
+                .map_or("no boundary", |event| event.consumer_visibility.as_str());
+            let clauses = refusals(&output, &migration.logical_name_id).join("; ");
+            println!(
+                "{}\t{}\t{}\t{outcome}\t{clauses}",
+                parts.join("+"),
+                migration.name,
+                migration.path
+            );
+        }
+    }
+    println!("unlocked-controller migrations reported: {}", seen.len());
+    Ok(())
 }
