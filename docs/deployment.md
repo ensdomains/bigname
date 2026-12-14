@@ -7708,6 +7708,58 @@ Checks after the redo:
 A served-data comparison against a deployment that still serves the 2026-10-01 set differs on
 Sepolia `.eth` names by design.
 
+## Checked activation of unwrapped and unlocked wrapped ENSv1→ENSv2 migrations
+
+The build that checks an ENSv1→ENSv2 migration boundary before activating it
+([storage](storage.md#ensv1ensv2-correlation-visibility),
+[architecture](architecture.md)) changes the migration correlation and activation in
+`crates/adapters/src`. It rotates the
+[interpreter content hash](glossary.md#interpreter-content-hash) for every chain. The
+[projection content hash](glossary.md#projection-content-hash) includes it, so that rotates too.
+The integration branch already rotates both, so this change adds no redo beyond the full
+re-derivation that branch needs.
+
+What changes for names:
+
+- A `.eth` second-level ENSv1→ENSv2 migration boundary starts only from a registration the
+  manifest-declared ENSv2 `.eth` registry emitted, declared at the registration's block. A
+  `.eth` second-level registration from any other registry is ordinary ENSv2 state under that
+  registry's own name and starts no boundary. A `locked_child` or `emancipated_child` boundary
+  starts only from a registry an ENSv1→ENSv2 migration created.
+- A redeploy of the ENSv2 `.eth` registry must keep the old address declared as a closed range
+  in the manifest. A full redo checks each registration against the declarations at its own
+  block. An address no longer declared would start no boundary for any earlier ENSv1→ENSv2
+  migration.
+- An unwrapped or unlocked wrapped ENSv1→ENSv2 migration boundary activates only when it names
+  the `.eth` name of its BaseRegistrar token's label and records its cleanup transfer, and, for
+  the unwrapped path, only when the adapters prove the transaction's cleanup in the same pass.
+- A boundary a check refuses stays a candidate, and Interpret stores one
+  [activation refusal](glossary.md#activation-refusal) naming the refusing clause. The batch
+  commits.
+- Such a name serves its ENSv2 registration with no `migrated_at`, is not `is_migrated`, has no
+  `migration` history row, keeps its ENSv1 subnames listed, and serves the ENSv2 registration's
+  time as `registered_at` ([refused ENSv1→ENSv2 migrations](api-v1.md#refused-ensv1ensv2-migrations)).
+- The proof also requires both registrar transfer rows of the ENSv1→ENSv2 migration to carry the
+  name and the token id the boundary records.
+- `phase_runner_interpret_migration_activation_refusals_total{chain,clause}` counts the refusals,
+  and the warning
+  `unwrapped ENSv1→ENSv2 migration boundary stays a candidate without its cleanup proof` names a
+  refusing proof clause. The
+  [pipeline monitoring runbook](runbooks/pipeline-monitoring.md#unproven-ensv1ensv2-migrations)
+  lists the stored refusals by clause.
+- A proven unwrapped ENSv1→ENSv2 migration, an unlocked wrapped one that names its label's `.eth`
+  name with its cleanup, and every locked wrapped or child ENSv1→ENSv2 migration activate as
+  before.
+- Locked wrapped and child boundaries are not checked before activation.
+
+An existing deployment finishes the full-range Interpret redo and then the stamped Project redo
+it installs before the matching API serves, at a planned
+[re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+binaries. Do not mark old rows ready under the new hash.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no Ingest
+redo. It adds no schema-migration, table or setting. It adds one phase-runner metric.
+
 ## An address's history lists a registration's first pointer change after its registry moves
 
 An ENSv2 registration whose pointer logs come before its `TokenResource` keeps each pointer change

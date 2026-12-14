@@ -273,7 +273,26 @@ the code-controlled test seam. There is no runtime or manifest activation flag
 and no second evidence-reconstruction path. An authority-boundary group
 activates only when exactly one self-sufficient `MigrationApplied` event, one
 `surface_binding_transition` effect, one correlation ID, and one existing
-ENSv2 successor agree. An incomplete or unresolvable registration refuses only
+ENSv2 successor agree. A `.eth` second-level boundary starts only from a
+registration the manifest-declared ENSv2 `.eth` registry emitted. A redeploy of
+that registry must keep the old address declared as a closed range in the
+manifest. A full redo checks each registration against the declarations at its
+own block, so an address no longer declared would start no boundary for any
+earlier ENSv1→ENSv2 migration. A `locked_child` or `emancipated_child` boundary
+starts only from a registry an ENSv1→ENSv2 migration created
+([storage](storage.md#ensv1ensv2-correlation-visibility)).
+
+Two paths are checked before activation:
+
+- An `unwrapped` or `unlocked_wrapped` boundary must name the `.eth` name of its
+  token's label with a recorded cleanup.
+- An `unwrapped` boundary also needs the cleanup proof of its transaction
+  ([storage](storage.md#ensv1ensv2-correlation-visibility)) from the same pass.
+
+A boundary that fails either check stores one
+[activation refusal](glossary.md#activation-refusal) naming the refusing clause
+and stays a candidate. `locked_wrapped`, `locked_child` and `emancipated_child`
+boundaries are not checked before activation. An incomplete or unresolvable registration refuses only
 its own correlation; it does not make complete sibling groups incomplete. A
 non-boundary group activates only its existing dependent rows and
 never schedules a cross-arm transition. A row shared by several correlation
@@ -287,8 +306,19 @@ ENSv1 state fold, preserving the original registrar predecessor through cleanup
 as specified in [storage](storage.md). Runtime acceptance remains unproven; the
 affected catalog rows are enumerated in
 [`migration-activation-coverage.md`](migration-activation-coverage.md). The
-other authority paths retain the activation behavior described here. A fatal #822 predecessor error rolls
-back the whole [physical Interpret batch](glossary.md#batch-grid), including complete sibling groups in that batch.
+other authority paths retain the activation behavior described here.
+
+The identity writer runs its own predecessor check on every activated boundary:
+it requires exactly one eligible ENSv1 predecessor. For `unlocked_wrapped`,
+`locked_wrapped` and child boundaries this writer check is the only predecessor
+check: they are not checked against their predecessor before activation. An `unwrapped` or `unlocked_wrapped`
+boundary that an activation check refuses never reaches the writer's
+predecessor check. It stays a candidate with its activation refusal, and its
+batch commits. The name serves its ENSv2 registration, because an open ENSv2 binding
+selects ENSv2 whatever ENSv1 holds. It has no `migrated_at`, no `is_migrated`
+and no `migration` history row, and its `registered_at` is the ENSv2
+registration's time ([refused ENSv1→ENSv2 migrations](api-v1.md#refused-ensv1ensv2-migrations)). The ENSv1 lease binding that ordinary
+interpretation reopens at the Graveyard cleanup stays as retained state.
 
 For a complete group that passes predecessor resolution, production
 re-derivation writes its normalized rows with
@@ -316,7 +346,11 @@ a lease binding already closed by a
 so does a `registerOnly` successor lease that never had a binding.
 It then closes whatever ENSv1 binding of the name is still open at the
 cleanup, zero or one, and refuses a binding opened at the cleanup instant,
-which could not be closed there and would outlive the boundary.
+which could not be closed there and would outlive the boundary. An activated
+`unwrapped` boundary has a proven cleanup: its two registrar transfer rows carry
+the name and the recorded token id, and reconciliation removed every ENSv1
+binding the transaction opened between them. Its own transaction therefore
+gives the writer neither refusal.
 (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L92-L121 @ ens_v2@a971bd6)
 (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L172-L175 @ ens_v1@91c966f)
 The unlocked wrapped controller

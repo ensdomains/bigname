@@ -13,6 +13,7 @@ mod controller_ranges;
 mod expiry;
 mod implementation_announcement;
 mod intermediary;
+mod locked_controller_replays;
 mod sync_wrapper_liveness;
 mod zero_owner;
 
@@ -71,102 +72,108 @@ fn cross_family_registrar_transfer_emits_one_unwrapped_activated_boundary() -> a
     let graveyard = address(addresses, "graveyard")?;
     let unlocked = address(addresses, "unlocked_controller")?;
     let owner = Address::from([0x11; 20]);
-    let mut output = interpret_test_batch(batch(
-        vec![
-            raw_at_transaction(
-                with_topic0(
-                    BaseNameRegistered {
-                        id: decimal_u256(&unrelated_cleanup["token_id"])?,
-                        owner: graveyard,
-                        expires: decimal_u256(&unrelated_cleanup["cleanup_expiry"])?,
-                    }
-                    .encode_log_data(),
-                    keccak256(b"NameRegistered(uint256,address,uint256)"),
-                ),
-                block,
-                0,
-                3,
-                addresses["base_registrar"].as_str().unwrap(),
-            ),
-            raw_at_transaction(
-                super::v1_registrar::Transfer {
-                    from: unlocked,
-                    to: graveyard,
-                    tokenId: base_token,
+    let registration = scenario["v2_registration_log_index"].as_i64().unwrap();
+    let mut logs = unwrapped_proof_prefix(scenario, addresses, block, 0)?;
+    logs.extend(unwrapped_proof_successor(
+        scenario,
+        addresses,
+        block,
+        registration + 1,
+        registration + 6,
+    )?);
+    logs.extend(vec![
+        raw_at_transaction(
+            with_topic0(
+                BaseNameRegistered {
+                    id: decimal_u256(&unrelated_cleanup["token_id"])?,
+                    owner: graveyard,
+                    expires: decimal_u256(&unrelated_cleanup["cleanup_expiry"])?,
                 }
                 .encode_log_data(),
-                block,
-                0,
-                scenario["graveyard_transfer_log_index"].as_i64().unwrap(),
-                addresses["base_registrar"].as_str().unwrap(),
+                keccak256(b"NameRegistered(uint256,address,uint256)"),
             ),
-            raw_at_transaction(
-                super::v2_registry::LabelRegistered {
-                    tokenId: v2_token,
-                    labelHash: keccak256(label.as_bytes()),
-                    label: label.to_owned(),
-                    owner,
-                    expiry: scenario["stored_expiry"].as_u64().unwrap(),
-                    sender: unlocked,
-                }
-                .encode_log_data(),
-                block,
-                0,
-                scenario["v2_registration_log_index"].as_i64().unwrap(),
-                addresses["eth_registry"].as_str().unwrap(),
-            ),
-            raw_at_transaction(
-                super::v2_registry::TokenResource {
-                    tokenId: v2_token,
-                    resource: v2_token,
-                }
-                .encode_log_data(),
-                block,
-                0,
-                scenario["v2_registration_log_index"].as_i64().unwrap() + 2,
-                addresses["eth_registry"].as_str().unwrap(),
-            ),
-            raw_at_transaction(
-                super::v2_registry::TokenRegenerated {
-                    oldTokenId: v2_token,
-                    newTokenId: v2_token + U256::from(1),
-                }
-                .encode_log_data(),
-                block,
-                0,
-                scenario["v2_registration_log_index"].as_i64().unwrap() + 3,
-                addresses["eth_registry"].as_str().unwrap(),
-            ),
-            raw_at_transaction(
-                super::v2_registry::TransferSingle {
-                    operator: Address::from([0x77; 20]),
-                    from: owner,
-                    to: Address::from([0x78; 20]),
-                    id: v2_token + U256::from(1),
-                    value: U256::from(1),
-                }
-                .encode_log_data(),
-                block,
-                0,
-                scenario["v2_registration_log_index"].as_i64().unwrap() + 4,
-                addresses["eth_registry"].as_str().unwrap(),
-            ),
-            raw_at_transaction(
-                super::v2_registry::ExpiryUpdated {
-                    tokenId: v2_token + U256::from(1),
-                    newExpiry: scenario["stored_expiry"].as_u64().unwrap() + 1,
-                    sender: Address::from([0x77; 20]),
-                }
-                .encode_log_data(),
-                block,
-                0,
-                scenario["v2_registration_log_index"].as_i64().unwrap() + 5,
-                addresses["eth_registry"].as_str().unwrap(),
-            ),
-        ],
-        &fixture,
-        true,
-    ))?;
+            block,
+            0,
+            3,
+            addresses["base_registrar"].as_str().unwrap(),
+        ),
+        raw_at_transaction(
+            super::v1_registrar::Transfer {
+                from: unlocked,
+                to: graveyard,
+                tokenId: base_token,
+            }
+            .encode_log_data(),
+            block,
+            0,
+            scenario["graveyard_transfer_log_index"].as_i64().unwrap(),
+            addresses["base_registrar"].as_str().unwrap(),
+        ),
+        raw_at_transaction(
+            super::v2_registry::LabelRegistered {
+                tokenId: v2_token,
+                labelHash: keccak256(label.as_bytes()),
+                label: label.to_owned(),
+                owner,
+                expiry: scenario["stored_expiry"].as_u64().unwrap(),
+                sender: unlocked,
+            }
+            .encode_log_data(),
+            block,
+            0,
+            scenario["v2_registration_log_index"].as_i64().unwrap(),
+            addresses["eth_registry"].as_str().unwrap(),
+        ),
+        raw_at_transaction(
+            super::v2_registry::TokenResource {
+                tokenId: v2_token,
+                resource: v2_token,
+            }
+            .encode_log_data(),
+            block,
+            0,
+            scenario["v2_registration_log_index"].as_i64().unwrap() + 2,
+            addresses["eth_registry"].as_str().unwrap(),
+        ),
+        raw_at_transaction(
+            super::v2_registry::TokenRegenerated {
+                oldTokenId: v2_token,
+                newTokenId: v2_token + U256::from(1),
+            }
+            .encode_log_data(),
+            block,
+            0,
+            scenario["v2_registration_log_index"].as_i64().unwrap() + 3,
+            addresses["eth_registry"].as_str().unwrap(),
+        ),
+        raw_at_transaction(
+            super::v2_registry::TransferSingle {
+                operator: Address::from([0x77; 20]),
+                from: owner,
+                to: Address::from([0x78; 20]),
+                id: v2_token + U256::from(1),
+                value: U256::from(1),
+            }
+            .encode_log_data(),
+            block,
+            0,
+            scenario["v2_registration_log_index"].as_i64().unwrap() + 4,
+            addresses["eth_registry"].as_str().unwrap(),
+        ),
+        raw_at_transaction(
+            super::v2_registry::ExpiryUpdated {
+                tokenId: v2_token + U256::from(1),
+                newExpiry: scenario["stored_expiry"].as_u64().unwrap() + 1,
+                sender: Address::from([0x77; 20]),
+            }
+            .encode_log_data(),
+            block,
+            0,
+            scenario["v2_registration_log_index"].as_i64().unwrap() + 5,
+            addresses["eth_registry"].as_str().unwrap(),
+        ),
+    ]);
+    let mut output = interpret_test_batch(proven_batch(logs, &fixture)?)?;
 
     let boundaries = output
         .normalized_events
@@ -214,7 +221,10 @@ fn cross_family_registrar_transfer_emits_one_unwrapped_activated_boundary() -> a
     let successor_binding = output
         .surface_bindings
         .iter()
-        .find(|binding| binding.logical_name_id == boundary.logical_name_id.as_deref().unwrap())
+        .find(|binding| {
+            binding.logical_name_id == boundary.logical_name_id.as_deref().unwrap()
+                && binding.authority_arm == "ens_v2"
+        })
         .expect("ordinary ENSv2 successor binding");
     assert_eq!(
         boundary.after_state["successor_binding"]["binding_id"],
@@ -283,7 +293,10 @@ fn cross_family_registrar_transfer_emits_one_unwrapped_activated_boundary() -> a
     let unrelated_transfer = output
         .normalized_events
         .iter()
-        .find(|event| event.event_kind == "TokenControlTransferred")
+        .find(|event| {
+            event.event_kind == "TokenControlTransferred"
+                && event.source_family == "ens_v2_registry_l1"
+        })
         .expect("co-located positive transfer remains independently admitted");
     assert!(
         output
@@ -837,10 +850,10 @@ fn two_names_in_one_transaction_keep_separate_authority_boundaries() -> anyhow::
     let unwrapped = &fixture["scenarios"]["U-01"];
     let wrapped = &fixture["scenarios"]["W-01"];
     let block = unwrapped["migration_block"].as_i64().unwrap();
-    let mut logs = unlocked_name_logs(unwrapped, addresses, block, 1, false)?;
-    logs.extend(unlocked_name_logs(wrapped, addresses, block, 5, true)?);
+    let mut logs = proven_unwrapped_logs(unwrapped, addresses, block, 1)?;
+    logs.extend(unlocked_name_logs(wrapped, addresses, block, 9, true)?);
     let canonical_logs = logs.clone();
-    let mut output = interpret_test_batch(batch(logs, &fixture, true))?;
+    let mut output = interpret_test_batch(proven_batch(logs, &fixture)?)?;
     let boundaries = output
         .normalized_events
         .iter()
@@ -897,7 +910,7 @@ fn two_names_in_one_transaction_keep_separate_authority_boundaries() -> anyhow::
     for raw in &mut orphaned_logs {
         raw.canonicality_state = "orphaned".to_owned();
     }
-    let mut orphaned = interpret_test_batch(batch(orphaned_logs, &fixture, true))?;
+    let mut orphaned = interpret_test_batch(proven_batch(orphaned_logs, &fixture)?)?;
     assert!(
         orphaned
             .migration_candidate_identity_effects
@@ -913,7 +926,7 @@ fn two_names_in_one_transaction_keep_separate_authority_boundaries() -> anyhow::
             .map(|transition| transition.boundary_event_identity.clone())
             .collect()
     );
-    let mut restored = interpret_test_batch(batch(canonical_logs, &fixture, true))?;
+    let mut restored = interpret_test_batch(proven_batch(canonical_logs, &fixture)?)?;
     super::super::migration::inject_activated_transition_for_test(&mut restored)?;
     assert_eq!(
         output.migration_authority_transitions,
@@ -929,10 +942,10 @@ fn activated_transitions_sort_by_chain_position_before_correlation_id() -> anyho
     let unwrapped = &fixture["scenarios"]["U-01"];
     let wrapped = &fixture["scenarios"]["W-01"];
     let block = unwrapped["migration_block"].as_i64().unwrap();
-    let mut logs = unlocked_name_logs(unwrapped, addresses, block, 1, false)?;
-    logs.extend(unlocked_name_logs(wrapped, addresses, block, 5, true)?);
+    let mut logs = proven_unwrapped_logs(unwrapped, addresses, block, 1)?;
+    logs.extend(unlocked_name_logs(wrapped, addresses, block, 10, true)?);
 
-    let output = interpret_test_batch(batch(logs, &fixture, true))?;
+    let output = interpret_test_batch(proven_batch(logs, &fixture)?)?;
     let transitions = &output.migration_authority_transitions;
     assert_eq!(transitions.len(), 2);
     assert_eq!(
@@ -950,13 +963,13 @@ fn activated_transitions_sort_by_chain_position_before_correlation_id() -> anyho
                 format!("ens:{}", unwrapped["namehash"].as_str().unwrap()),
                 block,
                 0,
-                2,
+                5,
             ),
             (
                 format!("ens:{}", wrapped["namehash"].as_str().unwrap()),
                 block,
                 0,
-                7,
+                12,
             ),
         ]
     );
@@ -974,9 +987,9 @@ fn shared_event_waits_until_every_referenced_group_is_complete() -> anyhow::Resu
     let first = &fixture["scenarios"]["U-01"];
     let second = &fixture["scenarios"]["W-01"];
     let block = first["migration_block"].as_i64().unwrap();
-    let mut logs = unlocked_name_logs(first, addresses, block, 1, false)?;
-    logs.extend(unlocked_name_logs(second, addresses, block, 5, true)?);
-    let mut output = interpret_test_batch(batch(logs, &fixture, true))?;
+    let mut logs = proven_unwrapped_logs(first, addresses, block, 1)?;
+    logs.extend(unlocked_name_logs(second, addresses, block, 9, true)?);
+    let mut output = interpret_test_batch(proven_batch(logs, &fixture)?)?;
     let boundary_ids = output
         .normalized_events
         .iter()
@@ -1027,91 +1040,28 @@ fn shared_event_waits_until_every_referenced_group_is_complete() -> anyhow::Resu
 
 #[test]
 fn resolver_and_ttl_clears_are_optional_boundary_evidence() -> anyhow::Result<()> {
-    let fixture = fixture()?;
-    let scenario = &fixture["scenarios"]["U-01"];
-    let addresses = &fixture["addresses"];
-    let block = scenario["migration_block"].as_i64().unwrap();
-    let migration_logs = unlocked_name_logs(scenario, addresses, block, 4, false)?;
-    let absent = interpret_test_batch(batch(migration_logs.clone(), &fixture, true))?;
-    assert_eq!(
-        absent
-            .normalized_events
-            .iter()
-            .filter(|event| event.event_kind == "MigrationApplied")
-            .count(),
-        1
-    );
-
-    let registry = "0x0000000000000000000000000000000000000099";
-    let node = scenario["namehash"].as_str().unwrap().parse::<B256>()?;
-    let mut logs = migration_logs;
-    logs.extend([
-        raw_at_transaction(
-            super::v1_registry::NewResolver {
-                node,
-                resolver: Address::ZERO,
-            }
-            .encode_log_data(),
-            block,
-            0,
-            2,
-            registry,
-        ),
-        raw_at_transaction(
-            super::v1_registry::NewTTL { node, ttl: 0 }.encode_log_data(),
-            block,
-            0,
-            3,
-            registry,
-        ),
-    ]);
-    logs.sort_by_key(|raw| raw.log_index);
-    let mut input = batch(logs, &fixture, true);
-    input.manifests.push(manifest_with_events(
-        V1_REGISTRY_MANIFEST_ID,
-        "ens",
-        "ens_v1_registry_l1",
-        &[
-            (
-                "NewResolver",
-                "event NewResolver(bytes32 indexed node, address resolver)",
-                &["registry"],
-                &["ResolverChanged"],
-            ),
-            (
-                "NewTTL",
-                "event NewTTL(bytes32 indexed node, uint64 ttl)",
-                &["registry"],
-                &[],
-            ),
-        ],
-    ));
-    input.admissions.push(admission_at(
-        V1_REGISTRY_MANIFEST_ID,
-        "registry",
-        registry,
-        102,
-    ));
-    let present = interpret_test_batch(input)?;
-    assert_eq!(
-        present
-            .normalized_events
-            .iter()
-            .filter(|event| event.event_kind == "MigrationApplied")
-            .count(),
-        1
-    );
-    let resolver = present
-        .normalized_events
-        .iter()
-        .find(|event| event.event_kind == "ResolverChanged")
-        .expect("ordinary resolver clear remains visible");
-    assert!(
-        present
-            .migration_event_associations
-            .iter()
-            .all(|association| { association.event_identity != resolver.event_identity })
-    );
+    let block = fixture()?["scenarios"]["U-01"]["migration_block"]
+        .as_i64()
+        .unwrap();
+    let present = interpret_test_batch(unwrapped_input(None)?)?;
+    let mut absent = unwrapped_input(None)?;
+    // The registration's resolver and TTL writes and the migration's two clears.
+    absent.raw_logs.retain(|raw| {
+        !(raw.block_number == block - 1 && matches!(raw.log_index, 2 | 3)
+            || raw.block_number == block && matches!(raw.log_index, 3 | 4))
+    });
+    let absent = interpret_test_batch(absent)?;
+    for output in [&absent, &present] {
+        assert_eq!(
+            output
+                .normalized_events
+                .iter()
+                .filter(|event| event.event_kind == "MigrationApplied")
+                .map(|event| event.consumer_visibility.as_str())
+                .collect::<Vec<_>>(),
+            ["activated"]
+        );
+    }
     Ok(())
 }
 
@@ -4054,8 +4004,8 @@ fn unresolved_registry_registration_refuses_only_its_correlation() -> anyhow::Re
             unresolved_registry,
         ),
     ];
-    logs.extend(unlocked_name_logs(scenario, addresses, block, 4, false)?);
-    let mut input = batch(logs, &fixture, true);
+    logs.extend(proven_unwrapped_logs(scenario, addresses, block, 4)?);
+    let mut input = proven_batch(logs, &fixture)?;
     input.admissions.push(AddressAdmissionInput {
         address: unresolved_registry.to_owned(),
         contract_instance_id: Uuid::from_u128(0xf1),
@@ -4260,6 +4210,14 @@ fn batch(raw_logs: Vec<RawLogInput>, fixture: &Value, include_registry_setup: bo
         blocks: Vec::new(),
         raw_logs,
     }
+}
+
+/// `batch` with the sources the unwrapped cleanup proof reads.
+fn proven_batch(mut raw_logs: Vec<RawLogInput>, fixture: &Value) -> anyhow::Result<BatchInput> {
+    raw_logs.sort_by_key(|raw| (raw.block_number, raw.transaction_index, raw.log_index));
+    let mut input = batch(raw_logs, fixture, true);
+    admit_unwrapped_proof_sources(&mut input)?;
+    Ok(input)
 }
 
 fn registry_only_batch(raw_logs: Vec<RawLogInput>, fixture: &Value) -> BatchInput {
@@ -5002,6 +4960,152 @@ fn plain_unwrapped_input() -> anyhow::Result<BatchInput> {
     unwrapped_input(None)
 }
 
+/// The ENSv1 registry and registration controller `admit_unwrapped_proof_sources` admits.
+const UNWRAPPED_V1_REGISTRY: &str = "0x0000000000000000000000000000000000000099";
+const UNWRAPPED_REGISTRATION_CONTROLLER: &str = "0x0000000000000000000000000000000000000098";
+/// The holder that registers and migrates the unwrapped names below, and the ENSv2 owner
+/// `unlocked_name_logs` gives them.
+const UNWRAPPED_HOLDER: Address = Address::new([0x11; 20]);
+
+/// The unwrapped `scenario`'s registration to `UNWRAPPED_HOLDER` one block before `block`, at
+/// logs `first_log` and `first_log + 1`, then the start of its controller sequence in `block`:
+/// the transfer to the controller at `first_log`, the registry reclaim and the registry transfer
+/// to the Graveyard.
+fn unwrapped_proof_prefix(
+    scenario: &Value,
+    addresses: &Value,
+    block: i64,
+    first_log: i64,
+) -> anyhow::Result<Vec<RawLogInput>> {
+    let label = scenario["label"].as_str().unwrap();
+    let labelhash = keccak256(label.as_bytes());
+    let eth_node = super::common::namehash(&["eth".to_owned()]).parse()?;
+    let controller = address(addresses, "unlocked_controller")?;
+    let at = |event, at, log, emitter| raw_at_transaction(event, at, 0, log, emitter);
+    Ok(vec![
+        at(
+            super::v1_registry::NewOwner {
+                node: eth_node,
+                label: labelhash,
+                owner: UNWRAPPED_HOLDER,
+            }
+            .encode_log_data(),
+            block - 1,
+            first_log,
+            UNWRAPPED_V1_REGISTRY,
+        ),
+        at(
+            super::NameRegistered {
+                name: label.to_owned(),
+                label: labelhash,
+                owner: UNWRAPPED_HOLDER,
+                expires: U256::from(scenario["stored_expiry"].as_u64().unwrap()),
+            }
+            .encode_log_data(),
+            block - 1,
+            first_log + 1,
+            UNWRAPPED_REGISTRATION_CONTROLLER,
+        ),
+        registrar_transfer_at(
+            UNWRAPPED_HOLDER,
+            controller,
+            labelhash,
+            block,
+            first_log,
+            addresses["base_registrar"].as_str().unwrap(),
+        ),
+        at(
+            super::v1_registry::NewOwner {
+                node: eth_node,
+                label: labelhash,
+                owner: controller,
+            }
+            .encode_log_data(),
+            block,
+            first_log + 1,
+            UNWRAPPED_V1_REGISTRY,
+        ),
+        at(
+            super::v1_registry::Transfer {
+                node: scenario["namehash"].as_str().unwrap().parse()?,
+                owner: address(addresses, "graveyard")?,
+            }
+            .encode_log_data(),
+            block,
+            first_log + 2,
+            UNWRAPPED_V1_REGISTRY,
+        ),
+    ])
+}
+
+/// The unwrapped `scenario`'s ENSv2 mint to `UNWRAPPED_HOLDER` at `mint_log` and its first role
+/// grant at `grant_log`.
+fn unwrapped_proof_successor(
+    scenario: &Value,
+    addresses: &Value,
+    block: i64,
+    mint_log: i64,
+    grant_log: i64,
+) -> anyhow::Result<Vec<RawLogInput>> {
+    let token = decimal_u256(&scenario["v2_token_id"])?;
+    let v2 = addresses["eth_registry"].as_str().unwrap();
+    Ok(vec![
+        raw_at_transaction(
+            super::v2_registry::TransferSingle {
+                operator: address(addresses, "unlocked_controller")?,
+                from: Address::ZERO,
+                to: UNWRAPPED_HOLDER,
+                id: token,
+                value: U256::from(1),
+            }
+            .encode_log_data(),
+            block,
+            0,
+            mint_log,
+            v2,
+        ),
+        raw_at_transaction(
+            super::EACRolesChanged {
+                resource: token,
+                account: UNWRAPPED_HOLDER,
+                oldRoleBitmap: U256::ZERO,
+                newRoleBitmap: U256::from(0x1100000_u64) | (U256::from(0x11100000_u64) << 128),
+            }
+            .encode_log_data(),
+            block,
+            0,
+            grant_log,
+            v2,
+        ),
+    ])
+}
+
+/// The unwrapped `scenario`'s whole provable migration from `first_log`: `unwrapped_proof_prefix`,
+/// the cleanup at `first_log + 3`, the ENSv2 registration at `first_log + 4`, the mint, the token
+/// link and the role grant at `first_log + 7`.
+fn proven_unwrapped_logs(
+    scenario: &Value,
+    addresses: &Value,
+    block: i64,
+    first_log: i64,
+) -> anyhow::Result<Vec<RawLogInput>> {
+    let mut logs = unwrapped_proof_prefix(scenario, addresses, block, first_log)?;
+    let ordinary = unlocked_name_logs(scenario, addresses, block, first_log + 3, false)?;
+    let [cleanup, registration, link] = <[RawLogInput; 3]>::try_from(ordinary)
+        .map_err(|_| anyhow::anyhow!("three unwrapped logs"))?;
+    logs.extend([cleanup, registration]);
+    let mut successor =
+        unwrapped_proof_successor(scenario, addresses, block, first_log + 5, first_log + 7)?;
+    let grant = successor.pop().expect("grant");
+    logs.extend(successor);
+    logs.push(RawLogInput {
+        log_index: first_log + 6,
+        ..link
+    });
+    logs.push(grant);
+    Ok(logs)
+}
+
 /// U-01's plain registration and eleven-log migration transaction. With `handoff`, the registrar
 /// token is transferred to that holder without `reclaim` in the block between registration and
 /// migration, and the holder is the party migrating.
@@ -5027,8 +5131,8 @@ fn unwrapped_input(handoff: Option<Address>) -> anyhow::Result<BatchInput> {
     let graveyard = address(addresses, "graveyard")?;
     let registrar = addresses["base_registrar"].as_str().unwrap();
     let v2 = addresses["eth_registry"].as_str().unwrap();
-    let registry = "0x0000000000000000000000000000000000000099";
-    let registration_controller = "0x0000000000000000000000000000000000000098";
+    let registry = UNWRAPPED_V1_REGISTRY;
+    let registration_controller = UNWRAPPED_REGISTRATION_CONTROLLER;
     let resolver = Address::from([0x61; 20]);
     let at = |event, at, log, emitter| raw_at_transaction(event, at, 0, log, emitter);
     let mut raw_logs = vec![
@@ -5180,6 +5284,15 @@ fn unwrapped_input(handoff: Option<Address>) -> anyhow::Result<BatchInput> {
         ),
     ]);
     let mut input = batch(raw_logs, &fixture, true);
+    admit_unwrapped_proof_sources(&mut input)?;
+    Ok(input)
+}
+
+/// Admits what the unwrapped cleanup proof reads beside `batch`'s sources: the ENSv1 registry,
+/// the registration controller and the ENSv2 registry's role events.
+fn admit_unwrapped_proof_sources(input: &mut BatchInput) -> anyhow::Result<()> {
+    let registry = UNWRAPPED_V1_REGISTRY;
+    let registration_controller = UNWRAPPED_REGISTRATION_CONTROLLER;
     let kinds = &[
         "SubregistryChanged",
         "AuthorityTransferred",
@@ -5254,7 +5367,7 @@ fn unwrapped_input(handoff: Option<Address>) -> anyhow::Result<BatchInput> {
         "emitter_roles":["registry"], "normalized_events":["PermissionChanged"]
     }));
     registry_manifest.payload_json = payload.to_string();
-    Ok(input)
+    Ok(())
 }
 
 /// The handoff to `holder`, after which the registrant sends the registry record to the
@@ -6013,5 +6126,55 @@ fn incomplete_unwrapped_cleanup_keeps_ordinary_authority_effects() -> anyhow::Re
             "missing log {missing_log} must not authorize reconciliation"
         );
     }
+    Ok(())
+}
+
+/// A manifest declares an address at a block only inside its declared range, and a discovered
+/// admission of an address is no declaration.
+#[test]
+fn manifest_declares_at_holds_only_inside_a_declared_range() -> anyhow::Result<()> {
+    let declared = "0x00000000000000000000000000000000000000e7";
+    let discovered = "0x00000000000000000000000000000000000000e8";
+    let catalog = crate::schema_v2::catalog::Catalog::new(
+        vec![manifest_with_events(
+            REGISTRY_MANIFEST_ID,
+            "ens",
+            "ens_v2_registry_l1",
+            &[(
+                "LabelRegistered",
+                "event LabelRegistered(uint256 indexed tokenId, bytes32 indexed labelHash, string label, address owner, uint64 expiry, address indexed sender)",
+                &["registry"],
+                &["RegistrationGranted"],
+            )],
+        )],
+        vec![DiscoveryRuleInput {
+            manifest_id: REGISTRY_MANIFEST_ID,
+            edge_kind: "subregistry".to_owned(),
+            from_role: Some("registry".to_owned()),
+            admission: "reachable_from_root".to_owned(),
+        }],
+        vec![
+            AddressAdmissionInput {
+                active_from_block: Some(10),
+                active_to_block: Some(20),
+                ..admission_at(REGISTRY_MANIFEST_ID, "registry", declared, 0xe7)
+            },
+            AddressAdmissionInput {
+                discovery_edge_kind: Some("subregistry".to_owned()),
+                discovery_from_contract_instance_id: Some(Uuid::from_u128(0xe7)),
+                discovery_observation_key: Some("subregistry:e8".to_owned()),
+                ..admission_at(REGISTRY_MANIFEST_ID, "registry", discovered, 0xe8)
+            },
+        ],
+    )?;
+    for (block, expected) in [(9, false), (10, true), (20, true), (21, false)] {
+        assert_eq!(
+            catalog.manifest_declares_at("ens_v2_registry_l1", "registry", declared, block),
+            expected,
+            "block {block}"
+        );
+    }
+    assert!(!catalog.manifest_declares_at("ens_v2_registry_l1", "registry", discovered, 15));
+    assert!(!catalog.manifest_declares_at("ens_v2_registry_l1", "resolver", declared, 15));
     Ok(())
 }

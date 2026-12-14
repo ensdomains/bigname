@@ -284,7 +284,7 @@ pub(super) fn reconcile_block(
     committed_state: &super::state::State,
     block_state: &mut super::state::State,
     output: &mut super::model::BatchOutput,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<super::migration::UnwrappedVerdict>> {
     v1::reconcile_block(
         catalog,
         block,

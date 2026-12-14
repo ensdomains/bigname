@@ -20,11 +20,14 @@ mod unwrapped_reconcile;
 use activation::activate_complete_groups;
 #[cfg(any(test, feature = "test-activation"))]
 pub use activation::inject_activated_transition_for_test;
+pub(super) use activation::refuse_unproven_unlocked;
 pub(super) use context::RegistrarContext;
 use registry::correlate_registry_creation;
 use renewals::correlate_renewals;
 use support::*;
-pub(super) use unwrapped_reconcile::{UnwrappedReconciliation, unwrapped_reconciliations};
+pub(super) use unwrapped_reconcile::{
+    UnwrappedReconciliation, UnwrappedVerdict, unwrapped_reconciliations,
+};
 
 const MIGRATION_FAMILY: &str = "ens_v2_migration_l1";
 const V1_REGISTRAR_FAMILY: &str = "ens_v1_registrar_l1";
@@ -80,6 +83,7 @@ fn is_v1_registrar_observation(observation: &MigrationObservation) -> bool {
 pub(super) fn correlate(
     catalog: &Catalog,
     mut observations: Vec<MigrationObservation>,
+    unwrapped_verdicts: &[UnwrappedVerdict],
     output: &mut BatchOutput,
 ) -> anyhow::Result<()> {
     observations.sort_by_key(|observation| position_key(&observation.raw));
@@ -203,6 +207,7 @@ pub(super) fn correlate(
         ))
     });
     registry_origin::retain(catalog, &mut output.normalized_events);
+    refuse_unproven_unlocked(&boundaries, unwrapped_verdicts, output)?;
     insert_boundaries(output, boundaries);
     activate_complete_groups(output);
     sort_and_deduplicate(output);
@@ -325,6 +330,7 @@ fn correlate_authority_transitions(
                 .is_some_and(|observation| same_transaction(event, &observation.raw))
                 && event.source_family == "ens_v2_registry_l1"
                 && event.event_kind == "RegistrationGranted"
+                && declared_eth_registry_emitted(catalog, event)
                 && event
                     .after_state
                     .get("source_event")

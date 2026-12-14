@@ -3,12 +3,12 @@ set -uo pipefail
 
 # Keep the inventory counts and assignments together. Test-list changes should
 # require edits only in this block; the checks below reject every other drift.
-expected_total=106
-expected_runnable=103
+expected_total=107
+expected_runnable=104
 expected_ignored=3
 shard_count=6
 # Per shard, in shard order.
-expected_shard_runnable=(17 17 18 17 17 17)
+expected_shard_runnable=(17 17 18 18 17 17)
 expected_shard_ignored=(1 1 1 0 0 0)
 
 expected_ignored_tests=(
@@ -90,6 +90,7 @@ shard_4_tests=(
     "harness::pipeline::tests::profile_runner_binary_and_build_lock_have_scoped_lifetimes"
     "scenarios::basenames_lifecycle::legacy_reverse_registrar_stays_registry_and_raw_record_only"
     "scenarios::ens_v2_lifecycle::resolver_and_subregistry_edges_follow_set_change_zero"
+    "scenarios::mounted_registry_migration::a_mounted_registry_registration_beside_a_graveyard_transfer_is_ordinary_ensv2_state"
     "scenarios::perturbations::rich_chain_successive_fixture_replays_match_single_pass"
     "scenarios::pre_surface_resolver::ownerless_registry_resolver_records_serve_after_late_renewal_without_reselection"
     "scenarios::provider_faults::an_endpoint_serving_another_chain_is_refused_before_ingest"

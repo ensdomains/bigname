@@ -29,6 +29,42 @@ completeness over the scope. Without completeness — a block-limited pass, or a
 pass over rotated history before that recovery — a replay updates only what it
 touches and never infers deletion from omission.
 
+<a id="activation-refusal"></a>
+## Activation refusal
+
+a `migration_candidate_identity_effects` row with `effect_kind`
+`activation_refusal`. When the adapters derive an `unwrapped` or
+`unlocked_wrapped` [ENSv1→ENSv2 migration boundary](#migration-boundary), they
+check it before activation and write one such row for a boundary that fails:
+
+- The boundary must name the `.eth` name of its BaseRegistrar token's label and
+  record the BaseRegistrar cleanup transfer. A boundary that does not is
+  refused with the clause
+  `registration of the label's .eth name with a recorded cleanup`.
+- An `unwrapped` boundary must also have its transaction's cleanup proven in
+  the same pass: the holder-to-controller and controller-to-Graveyard
+  BaseRegistrar transfers, the registry reclaim and Graveyard transfer, the
+  resolver and TTL clears the registry emitted, and the ENSv2 mint, token link and role grant
+  ([storage](storage.md#ensv1ensv2-correlation-visibility)). A boundary that
+  fails is refused with the proof clause that failed, or with
+  `cleanup proof evaluated for the boundary` when no proof ran for it.
+  (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L111-L119 @ ens_v2@a971bd64)
+  (upstream: .refs/ens_v2/contracts/src/registry/PermissionedRegistry.sol:L467-L472 @ ens_v2@a971bd64)
+
+No other path is checked before activation. `locked_wrapped`, `locked_child`
+and `emancipated_child` boundaries never get this row, and the identity
+writer's predecessor check is the only one they get
+([architecture](architecture.md)).
+
+These checks do not look at whether the rest of the group is complete. The row
+names the boundary, its correlation ID and the clause. Activation runs over the
+same batch output and emits no
+[migration authority transition](#migration-authority-transition) for a
+correlation ID that a refusal row in that output names, so the boundary is
+stored as a candidate. Activation does not read stored rows. The name serves its
+ENSv2 registration without a migration record
+([API](api-v1.md#refused-ensv1ensv2-migrations)).
+
 ## Admission
 
 the act of authorizing an input. A contract, event, or data
@@ -834,7 +870,10 @@ path's earlier `NameUnwrapped` closes the wrapper binding and reactivates that
 registrar position. The `locked_wrapped` path resolves its wrapper predecessor
 immediately before the boundary. Zero or multiple matching predecessors are
 integrity errors; it never ranks candidates. A genuine zero is corruption because both entries require a transferable live ENSv1 token.
-For registrar-token `unwrapped`, [issue #822](https://github.com/ensdomains/bigname/issues/822) currently makes otherwise valid input present a false zero when Interpret tries to commit activation, so production refuses before Project; the repair must resolve the predecessor rather than admit zero, then apply the exact-cleanup rule above.
+For registrar-token `unwrapped`, Interpret activates the boundary only when the
+adapters prove the transaction's cleanup in the same pass. An unproven boundary
+stays a candidate with an [activation refusal](#activation-refusal), so it never
+reaches the predecessor check and its batch commits.
 If the deployment profile had not materialized the registrar identity before
 the unwrap, the exact following BaseRegistrar transfer confirms the fallback
 identity with a binding effective from `NameUnwrapped`; it is therefore still
@@ -860,8 +899,11 @@ boundary, as it does through renewals and the
 [premigration reservation](#premigration-reservation); `migrated_at` records the
 boundary itself. A migrated name with no ENSv1 registrar lease, such as a
 subname, has no lease to continue and starts its registration at the ENSv2
-grant. Only a release followed by a new registration starts a new registration
-time (see [`registered_at`](api-v1.md#naming-dictionary)).
+grant. A boundary kept as a candidate by an
+[activation refusal](#activation-refusal) continues nothing: the name serves the
+ENSv2 registration's own time as `registered_at` and has no `migrated_at`. Only a
+release followed by a new registration starts a new registration time (see
+[`registered_at`](api-v1.md#naming-dictionary)).
 
 ## Migration expiry jump
 
@@ -913,7 +955,9 @@ group](#migration-correlation-group) whose path-specific evidence and derived
 rows are fully assembled before visibility is decided. An authority-boundary
 group has exactly one self-sufficient `MigrationApplied`, one
 `surface_binding_transition` effect, one shared correlation ID, and one
-existing successor binding. A non-boundary group is complete when its existing
+existing successor binding. A registrar-token `unwrapped` boundary group also
+needs its transaction's cleanup proof from the same pass and no
+[activation refusal](#activation-refusal). A non-boundary group is complete when its existing
 correlator has emitted the dependent rows for the matched renewal, cleanup,
 controller, historical, or registry-creation envelope; it emits no transition.
 A row carrying several correlation IDs is complete only when every referenced

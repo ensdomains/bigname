@@ -80,6 +80,10 @@ impl Phase for InterpretPhase {
                     &context.chain_id,
                     &outcome.inconsistent_log_skips,
                 );
+                feed.interpret_migration_activation_refusals(
+                    &context.chain_id,
+                    &outcome.migration_activation_refusals,
+                );
             }
             let progress = PhaseProgress {
                 current: Some(runner_marker(outcome.current)?),
