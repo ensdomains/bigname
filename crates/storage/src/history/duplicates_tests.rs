@@ -309,8 +309,9 @@ pub(in crate::history) enum Clause {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::history) enum Names {
     /// The authoritative statement's `address_historical` and `address_current_names`, a current
-    /// name counted only while a readable binding of it is open at the publication's cutoff. The
-    /// canonicality term is optional, and the bound decides the shape (`listed_names`).
+    /// name counted only while a readable binding of it is open at the publication's cutoff, to
+    /// the role's own resource for a role candidate. The canonicality term is optional, and the
+    /// bound decides the shape (`listed_names`).
     Ctes,
     /// The catalogue statement's `catalogue_anchors`, with no bind.
     CatalogueAnchors,
@@ -323,7 +324,9 @@ const CTES_SET: &str = "SELECT historical.logical_name_id FROM address_historica
     WHERE historical.logical_name_id IS NOT NULL UNION SELECT current_name.logical_name_id \
     FROM address_current_names current_name JOIN bigname_phase.surface_bindings binding \
     ON binding.chain_id = current_name.chain_id \
-    AND binding.logical_name_id = current_name.logical_name_id";
+    AND binding.logical_name_id = current_name.logical_name_id \
+    AND (current_name.role_resource_id IS NULL \
+    OR binding.resource_id = current_name.role_resource_id)";
 const CUTOFF_HEAD: &str = " JOIN (SELECT lineage.chain_id, \
     lineage.block_timestamp + interval '1 second' AS cutoff FROM bigname_phase.chain_lineage lineage \
     WHERE lineage.canonicality_state IN ('canonical', 'safe', 'finalized') AND (";

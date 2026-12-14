@@ -580,9 +580,10 @@ async fn walked(database: &TestDatabase, uri: &str) -> Result<Value> {
 /// the move reaches the restatement through the resource, and no read of it lists the pointer log
 /// row, so its `scope=both` history and `/v1/events?address=` list the restatement: the change,
 /// once. `y` is the same with its subregistry. A role holder lists the restatement whether its
-/// role came before or after the move, and one whose role was revoked before the move lists
-/// neither row. The registrant, and a holder that took `z` before the move, hold the first name
-/// and list the pointer log's row: still once. Each page comes from the catalogue, and its
+/// role came before or after the move, also once another registration has taken `x.alpha.eth`,
+/// and one whose role was revoked before the move lists neither row. The registrant, and a holder
+/// that took `z` before the move, hold the first name and list the pointer log's row: still
+/// once. Each page comes from the catalogue, and its
 /// `total_count`, recounted authoritatively, equals its rows.
 #[tokio::test]
 async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Result<()> {
@@ -597,6 +598,10 @@ async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Resul
     const MOUNTED_B: i64 = ANNOUNCED + 8;
     const TRANSFERRED: i64 = ANNOUNCED + 9;
     const GRANTED: i64 = ANNOUNCED + 10;
+    const RETAKEN: i64 = ANNOUNCED + 11;
+    const RETAKEN_X: i64 = ANNOUNCED + 12;
+    /// The registry `alpha.eth` mounts once `x` has left, where another `x` takes `x.alpha.eth`.
+    const SECOND: &str = "0x00000000000000000000000000000000000000da";
     /// Takes `x` and `y` after the move.
     const TRANSFEREE: &str = "0x00000000000000000000000000000000000000c7";
     /// Takes `z` before the move and keeps it.
@@ -655,6 +660,7 @@ async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Resul
             RegistryCreated {}.encode_log_data(),
         ),
         (ANNOUNCED, REMOUNTED, RegistryCreated {}.encode_log_data()),
+        (ANNOUNCED, SECOND, RegistryCreated {}.encode_log_data()),
     ];
     for parent in ["alpha", "beta"] {
         facts.push((
@@ -710,6 +716,10 @@ async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Resul
     facts.push((TRANSFERRED, REMOUNTED, transfer("x", TRANSFEREE)?));
     facts.push((TRANSFERRED, REMOUNTED, transfer("y", TRANSFEREE)?));
     facts.push((GRANTED, REMOUNTED, role(ROLE_HOLDER, U256::ZERO, roles)?));
+    // `alpha.eth` mounts another registry, where another `x` registers: `x.alpha.eth` is bound
+    // again, to that registration's resource.
+    facts.push((RETAKEN, NEW_REGISTRY, mount("alpha", SECOND)?));
+    facts.extend(pointer_first(SECOND, "x", RETAKEN_X)?);
     seed_raw_facts(pool, facts).await?;
     complete_phases(pool).await?;
     interpret_and_project(pool, RunMode::Normal).await?;
@@ -780,8 +790,11 @@ async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Resul
         whole["data"].as_array().map(Vec::len),
         "{base}: {paged:#}"
     );
-    // Role holders hold `x.beta.eth`, whose binding selects the resource. A role revoked before
-    // the move leaves no name and no resource to read by.
+    // Role holders hold `x.beta.eth`, whose binding selects the resource. Their role reaches
+    // `x.alpha.eth` only through `x`'s resource, where its binding is closed, though another
+    // registration holds that name now: the walk does not read the role holder's history by
+    // it, so the page and its count both keep the restatement. A role revoked before the move
+    // leaves no name and no resource to read by.
     let none: [(&str, i64); 0] = [];
     for (holder, rows) in [
         (ROLE_HOLDER, &restated[..]),

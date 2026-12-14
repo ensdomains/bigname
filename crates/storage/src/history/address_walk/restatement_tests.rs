@@ -123,6 +123,11 @@ fn late_resource() -> Uuid {
     Uuid::from_u128(0x569)
 }
 
+/// The registration that takes `x.alpha.eth` once `x` has left it.
+fn retaken_resource() -> Uuid {
+    Uuid::from_u128(0x56a)
+}
+
 /// The walk's statements pick the form of the listed-name set by the read's mode and by whether
 /// the statement holds `catalogue_anchors`. The authoritative statements read their own CTEs.
 /// The catalogue page and the bucket seek after a bucket read `catalogue_anchors`, so the walk's
@@ -218,10 +223,12 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
         let role_holder = [AddressNameRelation::RoleHolder];
         let token_holder = [AddressNameRelation::TokenHolder];
         let cases: [Case<'_>; 11] = [
-            // The server's case: the address reaches the resource and holds only the later
-            // name, so no read of it lists the pointer log's row. Its stale role candidate of the
-            // first name has no open binding.
+            // The address reaches the resource and holds only the later name, so no read of it
+            // lists the pointer log's row. Its stale role candidate of the first name is open
+            // only to the registration that took the name since, not to the role's resource.
             ("transferee", TRANSFEREE, None, with(&X_REST, &restated)),
+            // A role on R granted after the remount, while another registration holds the first
+            // name: the role reaches the first name through R, where its binding is closed.
             (
                 "role holder after the remount",
                 ROLE_HOLDER,
@@ -464,12 +471,14 @@ fn with<'a>(rest: &[&'a str], pointer_rows: &[&'a str]) -> Vec<&'a str> {
 }
 
 /// The authoritative candidates a composition would accept. A historical witness (kind 0) is
-/// accepted outright. A current-name witness is accepted when a binding of its name open at the
-/// publication selects a resource (kind 1), or selects its resource (kind 2). Open is the
-/// composer's `BindingCandidate::open_at` (`families/control/rows.rs`): recorded at or below the
-/// published block, starting before the cutoff one second after that block, and not closed
-/// before it. That stands in for the composer of `matches.rs`, which needs composed names this
-/// fixture does not publish. The API test runs the composer itself.
+/// accepted outright. A current-name witness needs the name among the address's composed
+/// relations under the read's relations, which this fixture keeps in
+/// `project_address_name_index` as Project persists them, and a binding of that name open at the
+/// publication. Kind 1 needs only that, and kind 2 needs that binding's resource to be the
+/// witness's. Open is the composer's `BindingCandidate::open_at` (`families/control/rows.rs`):
+/// recorded at or below the published block, starting before the cutoff one second after that
+/// block, and not closed before it. That stands in for the composer of `matches.rs`, which needs
+/// composed names this fixture does not publish. The API test runs the composer itself.
 async fn authoritative_listing(
     conn: &mut PgConnection,
     read: &AddressRead<'_>,
@@ -480,18 +489,33 @@ async fn authoritative_listing(
         .and_then(|bounds| bounds.get(CHAIN))
         .copied()
         .expect("every read of this fixture is bound on its chain");
-    let open: BTreeSet<(String, Uuid)> = sqlx::query_as(
-        "SELECT binding.logical_name_id, binding.resource_id
-         FROM surface_bindings binding
+    let relations: Option<Vec<String>> = read
+        .relations
+        .filter(|relations| !relations.is_empty())
+        .map(|relations| {
+            relations
+                .iter()
+                .map(|relation| relation.as_str().to_owned())
+                .collect()
+        });
+    let current: BTreeSet<(String, Uuid)> = sqlx::query_as(
+        "SELECT DISTINCT indexed.logical_name_id, binding.resource_id
+         FROM project_address_name_index indexed
+         JOIN surface_bindings binding
+           ON binding.chain_id = indexed.chain_id
+          AND binding.logical_name_id = indexed.logical_name_id
          JOIN chain_lineage lineage
            ON lineage.chain_id = binding.chain_id AND lineage.block_number = $2
-         WHERE binding.chain_id = $1 AND binding.block_number <= $2
+         WHERE indexed.address = $3 AND ($4::text[] IS NULL OR indexed.relation = ANY($4))
+           AND binding.chain_id = $1 AND binding.block_number <= $2
            AND binding.active_from < lineage.block_timestamp + interval '1 second'
            AND (binding.active_to IS NULL
                 OR binding.active_to >= lineage.block_timestamp + interval '1 second')",
     )
     .bind(CHAIN)
     .bind(published)
+    .bind(read.address)
+    .bind(relations)
     .fetch_all(&mut *conn)
     .await?
     .into_iter()
@@ -503,13 +527,13 @@ async fn authoritative_listing(
         .iter()
         .filter(|witness| match witness.witness_kind {
             0 => true,
-            1 => open
+            1 => current
                 .iter()
                 .any(|(name, _)| Some(name) == witness.current_name.as_ref()),
             2 => witness.current_name.as_ref().is_some_and(|name| {
                 witness
                     .witness_resource
-                    .is_some_and(|resource| open.contains(&(name.clone(), resource)))
+                    .is_some_and(|resource| current.contains(&(name.clone(), resource)))
             }),
             kind => panic!("no record attribution in this fixture: witness kind {kind}"),
         })
@@ -581,7 +605,8 @@ fn identity(value: &str) -> &'static str {
 /// `x` registers pointer first as `x.alpha.eth` at block 1, its token moves to `HOLDER_BOTH` at
 /// block 2, `alpha.eth` lets its registry go at block 3, `beta.eth` mounts it at block 4, which
 /// restates the pointers under `x.beta.eth`, and the token moves to `TRANSFEREE` at block 5. `z`
-/// registers pointer first at block 6 and keeps its name. `m` registers pointer first at block 7
+/// registers pointer first at block 6 and keeps its name. Another registration, R2, takes
+/// `x.alpha.eth` at block 6, so the first name has an open binding again, to R2. `m` registers pointer first at block 7
 /// under a binding whose start is dated after block 10, and moves with no name at block 8.
 async fn install(conn: &mut PgConnection) -> Result<()> {
     sqlx::raw_sql("CREATE SCHEMA bigname_phase; SET search_path TO bigname_phase, public")
@@ -597,7 +622,12 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
     ] {
         sqlx::raw_sql(baseline).execute(&mut *conn).await?;
     }
-    let (r, r8, rl) = (resource(), unmoved_resource(), late_resource());
+    let (r, r8, rl, r2) = (
+        resource(),
+        unmoved_resource(),
+        late_resource(),
+        retaken_resource(),
+    );
     sqlx::raw_sql(&format!(
         r#"
         INSERT INTO chain_lineage
@@ -624,9 +654,11 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
         INSERT INTO resources (resource_id, chain_id, block_hash, block_number, canonicality_state)
         VALUES ('{r}', '{CHAIN}', 'block-1', 1, 'canonical'),
                ('{r8}', '{CHAIN}', 'block-6', 6, 'canonical'),
-               ('{rl}', '{CHAIN}', 'block-7', 7, 'canonical');
+               ('{rl}', '{CHAIN}', 'block-7', 7, 'canonical'),
+               ('{r2}', '{CHAIN}', 'block-6', 6, 'canonical');
         -- The first name's binding closed when `alpha.eth` let the registry go, at block 3. The
-        -- late name's binding is recorded at block 7 and starts after block 10's cutoff.
+        -- late name's binding is recorded at block 7 and starts after block 10's cutoff. R2 takes
+        -- the first name at block 6.
         INSERT INTO surface_bindings
             (surface_binding_id, logical_name_id, resource_id, binding_kind, authority_arm,
              active_from, active_to, chain_id, block_hash, block_number, canonicality_state)
@@ -639,7 +671,9 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
              'declared_registry_path', 'ens_v2', to_timestamp(6), NULL, '{CHAIN}', 'block-6', 6,
              'canonical'),
             ('00000000-0000-0000-0000-000000005679', '{LATE}', '{rl}', 'declared_registry_path',
-             'ens_v2', to_timestamp(20), NULL, '{CHAIN}', 'block-7', 7, 'canonical');
+             'ens_v2', to_timestamp(20), NULL, '{CHAIN}', 'block-7', 7, 'canonical'),
+            ('00000000-0000-0000-0000-00000000567a', '{FIRST}', '{r2}', 'declared_registry_path',
+             'ens_v2', to_timestamp(6), NULL, '{CHAIN}', 'block-6', 6, 'canonical');
         -- Project keeps every binding candidate of a resource, the closed one included.
         INSERT INTO project_binding_candidate
             (surface_binding_id, logical_name_id, namespace, chain_id, authority_arm, resource_id,
