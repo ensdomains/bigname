@@ -284,3 +284,52 @@ conflict_test!(
     },
     "1=discovery-001"
 );
+
+#[tokio::test]
+async fn an_activation_refusal_effect_is_stored_replayed_and_cleared_by_redo() -> TestResult {
+    let fixture = fixture("interpret_migration_activation_refusal").await?;
+    let clause = "ENSv1 registry reclaim, transfer to the Graveyard and record clears";
+    let refusal = MigrationCandidateEffect {
+        effect_identity: format!("migration-activation-refusal:correlation-001:{clause}"),
+        effect_kind: "activation_refusal".to_owned(),
+        proposed_effect: json!({
+            "logical_name_id": "ens:0x01",
+            "boundary_event_identity": "boundary-001",
+            "migration_path": "unwrapped",
+            "refusal": "unwrapped_cleanup_unproven",
+            "clause": clause,
+        }),
+        evidence_refs: json!([{"event_identity": "event-001"}]),
+        ..effect("identity", "authority_transition", 1)
+    };
+    let output = BatchOutput {
+        migration_candidate_identity_effects: vec![refusal.clone()],
+        ..BatchOutput::default()
+    };
+    write_output(&fixture.database, &output).await?;
+    write_output(&fixture.database, &output).await?;
+    let stored: Vec<(String, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT effect_identity, effect_kind, proposed_effect
+         FROM migration_candidate_identity_effects",
+    )
+    .fetch_all(fixture.database.pool())
+    .await?;
+    assert_eq!(
+        stored,
+        [(
+            refusal.effect_identity,
+            refusal.effect_kind,
+            refusal.proposed_effect
+        )]
+    );
+    let mut transaction = fixture.database.pool().begin().await?;
+    clear_redo_range(&mut transaction, "batch-test", 1, 1).await?;
+    transaction.commit().await?;
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM migration_candidate_identity_effects")
+            .fetch_one(fixture.database.pool())
+            .await?;
+    assert_eq!(count, 0);
+    fixture.database.cleanup().await?;
+    Ok(())
+}

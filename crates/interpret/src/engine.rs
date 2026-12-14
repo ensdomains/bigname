@@ -39,6 +39,8 @@ pub struct BatchOutcome {
     pub estimated_write_bytes: u64,
     /// Event logs the batch skipped as inconsistent, by the check that failed.
     pub inconsistent_log_skips: BTreeMap<&'static str, u64>,
+    /// ENSv1→ENSv2 migration boundaries the batch kept as candidates, by the refusing clause.
+    pub migration_activation_refusals: BTreeMap<String, u64>,
 }
 
 pub struct Engine {
@@ -134,6 +136,7 @@ impl Engine {
                 complete: true,
                 estimated_write_bytes: 0,
                 inconsistent_log_skips: BTreeMap::new(),
+                migration_activation_refusals: BTreeMap::new(),
             });
         }
         if matches!(request.mode, RunMode::RecomputeFlags) {
@@ -150,6 +153,7 @@ impl Engine {
                 complete: true,
                 estimated_write_bytes,
                 inconsistent_log_skips: BTreeMap::new(),
+                migration_activation_refusals: BTreeMap::new(),
             });
         }
         let markers = self
@@ -340,6 +344,8 @@ impl Engine {
         );
         let inconsistent_log_skips =
             inconsistent_skips::report(&request.chain_id, &output.decode_skips);
+        let migration_activation_refusals =
+            inconsistent_skips::refusals(&output.migration_candidate_identity_effects);
         let current = Marker {
             number: *batch_to,
             hash: batch_hash.clone(),
@@ -351,6 +357,7 @@ impl Engine {
             target,
             estimated_write_bytes,
             inconsistent_log_skips,
+            migration_activation_refusals,
         })
     }
 }

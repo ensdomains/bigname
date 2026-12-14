@@ -76,6 +76,22 @@ impl Catalog {
             .min()
     }
 
+    /// Whether a manifest itself, not a discovery edge, declares `address` under `role` at
+    /// `block`: the emitter notion the undeclared-emitter skip uses.
+    pub(in crate::schema_v2) fn manifest_declares_at(
+        &self,
+        source_family: &str,
+        role: &str,
+        address: &str,
+        block: i64,
+    ) -> bool {
+        self.role_admissions(source_family, role).any(|admission| {
+            admission.discovery_edge_kind.is_none()
+                && admission.address.eq_ignore_ascii_case(address)
+                && holds(admission, block)
+        })
+    }
+
     /// Whether some declaration of `role` at `address` holds `block`.
     pub(in crate::schema_v2) fn declares_at(
         &self,

@@ -11,12 +11,18 @@ use super::super::zero_owner_migration_fixture as real;
 use super::*;
 
 const PROOF_WARNING: &str =
-    "unwrapped ENSv1→ENSv2 migration boundary derives without its cleanup proof";
+    "unwrapped ENSv1→ENSv2 migration boundary stays a candidate without its cleanup proof";
 const PREDECESSOR_CLAUSE: &str = "incoming transfer from the registrar owner";
 const EXPIRY_CLAUSE: &str = "lease live at the migration";
 const CONTROLLER_CLAUSE: &str =
     "registrar transfers into the controller and from it to the Graveyard, in order";
 const REGISTRY_CLAUSE: &str = "ENSv1 registry reclaim, transfer to the Graveyard and record clears";
+const NAME_CLAUSE: &str = "ENSv1 predecessor and registrar lease of the name";
+const SUCCESSOR_CLAUSE: &str = "complete ENSv2 successor";
+const TRANSFER_PAIR_CLAUSE: &str = "incoming and cleanup registrar transfers of the label";
+const TERMINAL_PAIR_CLAUSE: &str = "terminal transfer pair ending at the selected cleanup";
+const NAMED_TRANSFERS_CLAUSE: &str = "registrar transfers of the lease carry the name and token id";
+const ACTIVATION_REFUSAL: &str = "activation_refusal";
 /// The controller `unwrapped_input` admits with the `registrar_controller` role.
 const CATALOG_CONTROLLER: &str = "0x0000000000000000000000000000000000000098";
 /// The ENSv1 registry `unwrapped_input` admits.
@@ -189,6 +195,11 @@ fn assert_reconciled(output: &BatchOutput, warnings: &Warnings, block: i64, logi
         Vec::<String>::new(),
         "{logical}: the boundary derived without its proof"
     );
+    assert_eq!(
+        refusals(output, logical),
+        Vec::<String>::new(),
+        "{logical}: a proven boundary has no activation refusal"
+    );
     let lease = lease(output, logical);
     let migrated = output
         .normalized_events
@@ -275,7 +286,109 @@ fn assert_refused(input: BatchInput, logical: &str, clause: &str) -> anyhow::Res
         v1_bindings(&ordinary),
         "{logical}: a refused proof must leave ordinary interpretation"
     );
+    assert_candidate(&output, logical, clause);
     Ok(())
+}
+
+/// The clauses of the name's activation refusal rows.
+fn refusals(output: &BatchOutput, logical: &str) -> Vec<String> {
+    output
+        .migration_candidate_identity_effects
+        .iter()
+        .filter(|effect| {
+            effect.effect_kind == ACTIVATION_REFUSAL
+                && effect.proposed_effect["logical_name_id"] == logical
+        })
+        .map(|effect| {
+            effect.proposed_effect["clause"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The name's boundary stays a candidate with no transition, and one activation refusal row
+/// records `clause`.
+fn assert_candidate(output: &BatchOutput, logical: &str, clause: &str) {
+    let boundaries = output
+        .normalized_events
+        .iter()
+        .filter(|event| {
+            event.event_kind == "MigrationApplied"
+                && event.logical_name_id.as_deref() == Some(logical)
+        })
+        .collect::<Vec<_>>();
+    let [boundary] = boundaries.as_slice() else {
+        panic!("{logical}: expected one boundary, got {boundaries:?}");
+    };
+    assert_eq!(
+        boundary.consumer_visibility, "candidate",
+        "{logical}: the boundary activated"
+    );
+    assert_eq!(boundary.after_state["consumer_visibility"], "candidate");
+    assert!(
+        output
+            .migration_authority_transitions
+            .iter()
+            .all(|transition| transition.logical_name_id != logical),
+        "{logical}: a refused boundary has no transition"
+    );
+    assert_eq!(
+        refusals(output, logical),
+        vec![clause.to_owned()],
+        "{logical}: one activation refusal naming the clause"
+    );
+    let refusal = output
+        .migration_candidate_identity_effects
+        .iter()
+        .find(|effect| {
+            effect.effect_kind == ACTIVATION_REFUSAL
+                && effect.proposed_effect["logical_name_id"] == logical
+        })
+        .expect("refusal row");
+    assert_eq!(
+        refusal.migration_correlation_ids,
+        boundary.migration_correlation_ids
+    );
+    assert_eq!(refusal.correlation_kind, "authority_transition");
+    assert_eq!(refusal.consumer_visibility, "candidate");
+    assert_eq!(
+        refusal.effect_identity,
+        format!(
+            "migration-activation-refusal:{}:{clause}",
+            boundary.migration_correlation_ids[0]
+        )
+    );
+    assert_eq!(
+        refusal.proposed_effect,
+        json!({
+            "logical_name_id": logical,
+            "boundary_event_identity": boundary.event_identity,
+            "migration_path": "unwrapped",
+            "refusal": "unwrapped_cleanup_unproven",
+            "clause": clause,
+        })
+    );
+    assert_eq!(refusal.evidence_refs, boundary.after_state["evidence"]);
+    assert_eq!(
+        (
+            Some(refusal.block_number),
+            Some(refusal.transaction_index),
+            Some(refusal.log_index),
+            Some(&refusal.block_hash),
+            Some(&refusal.transaction_hash),
+            &refusal.canonicality_state,
+        ),
+        (
+            boundary.block_number,
+            boundary.transaction_index,
+            boundary.log_index,
+            boundary.block_hash.as_ref(),
+            boundary.transaction_hash.as_ref(),
+            &boundary.canonicality_state,
+        )
+    );
 }
 
 fn replace_log(raw: &mut RawLogInput, log: alloy_primitives::LogData) {
@@ -359,26 +472,6 @@ fn debut_holder() -> anyhow::Result<Address> {
         .as_str()
         .expect("holder")
         .parse()?)
-}
-
-/// debut.eth's history as a legacy-controller registration to `owner` instead of the renewal,
-/// so the lease has a known holder.
-fn debut_registered_to(owner: Address) -> anyhow::Result<BatchInput> {
-    let fixture = real::fixture()?;
-    let mut input = real::input(&["debut"])?;
-    let history = debut_history(&mut input);
-    replace_log(
-        history,
-        super::super::cost_controller::NameRegistered {
-            name: "debut".to_owned(),
-            label: keccak256(b"debut"),
-            owner,
-            cost: U256::ZERO,
-            expires: U256::from(fixture["names"][0]["v2_expiry"].as_u64().expect("expiry")),
-        }
-        .encode_log_data(),
-    );
-    Ok(input)
 }
 
 /// `value` with every string equal to `holder` replaced by the zero address.
@@ -737,7 +830,7 @@ fn a_lease_with_a_known_holder_migrates_as_before() -> anyhow::Result<()> {
 #[test]
 fn a_known_holder_that_did_not_send_the_token_is_still_refused() -> anyhow::Result<()> {
     assert_refused(
-        debut_registered_to(Address::from(STRANGER))?,
+        real::registered_to(Address::from(STRANGER))?,
         &eth_name("debut"),
         PREDECESSOR_CLAUSE,
     )
@@ -854,6 +947,204 @@ fn a_resolver_left_set_is_refused() -> anyhow::Result<()> {
         .raw_logs
         .sort_by_key(|raw| (raw.block_number, raw.transaction_index, raw.log_index));
     assert_refused(input, &eth_name("debut"), REGISTRY_CLAUSE)
+}
+
+#[test]
+fn a_lease_with_a_known_holder_that_expired_is_refused() -> anyhow::Result<()> {
+    let mut input = real::registered(&["debut"])?;
+    let migrated_at = input
+        .blocks
+        .iter()
+        .map(|block| block.block_timestamp.unix_timestamp())
+        .max()
+        .expect("migration block");
+    let history = debut_history(&mut input);
+    replace_log(
+        history,
+        super::super::cost_controller::NameRegistered {
+            name: "debut".to_owned(),
+            label: keccak256(b"debut"),
+            owner: debut_holder()?,
+            cost: U256::ZERO,
+            expires: U256::from(u64::try_from(migrated_at - 1)?),
+        }
+        .encode_log_data(),
+    );
+    assert_refused(input, &eth_name("debut"), EXPIRY_CLAUSE)
+}
+
+#[test]
+fn a_resolver_left_set_for_a_known_holder_is_refused() -> anyhow::Result<()> {
+    assert_refused(
+        real::resolver_left_set(true)?,
+        &eth_name("debut"),
+        REGISTRY_CLAUSE,
+    )
+}
+
+/// A resolver the 2017 registry set, with no record of the name in the current registry before
+/// the migration. The current registry's `setRecord` stores the zero resolver over its own empty
+/// record, so it emits no `NewResolver`, and the migration is proven without one.
+/// (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L174-L188 @ ens_v1@91c966f)
+/// (upstream: .refs/ens_v1/contracts/registry/ENSRegistryWithFallback.sol:L18-L24 @ ens_v1@91c966f)
+#[test]
+fn a_resolver_held_only_by_the_2017_registry_is_proven() -> anyhow::Result<()> {
+    let input = real::resolver_only_in_2017_registry()?;
+    let block = migration_block(&input);
+    let (output, warnings) = interpret_with_warnings(input)?;
+    assert_reconciled(&output, &warnings, block, &eth_name("debut"));
+    Ok(())
+}
+
+#[test]
+fn a_role_grant_to_another_account_is_refused() -> anyhow::Result<()> {
+    let stranger = format!("{:#x}", B256::left_padding_from(&STRANGER));
+    assert_refused(
+        debut_with(|raw| raw.topics[2] = stranger, 478)?,
+        &eth_name("debut"),
+        SUCCESSOR_CLAUSE,
+    )
+}
+
+/// The registry owner moved the record to another address, which then set the zero owner,
+/// before the holder migrated the lease. A lease with no recorded holder leaves the name with no
+/// ENSv1 predecessor and is refused. A lease with a recorded holder is the predecessor again and
+/// reconciles.
+#[test]
+fn a_name_whose_registry_owner_was_cleared_is_refused() -> anyhow::Result<()> {
+    let debut = eth_name("debut");
+    assert_refused(real::registry_owner_cleared(false)?, &debut, NAME_CLAUSE)?;
+    let input = real::registry_owner_cleared(true)?;
+    let block = migration_block(&input);
+    let (output, warnings) = interpret_with_warnings(input)?;
+    assert_reconciled(&output, &warnings, block, &debut);
+    Ok(())
+}
+
+#[test]
+fn a_lease_with_no_known_label_is_refused() -> anyhow::Result<()> {
+    assert_refused(real::unknown_label()?, &eth_name("debut"), NAME_CLAUSE)
+}
+
+#[test]
+fn an_unnamed_lease_under_a_named_registry_binding_is_refused() -> anyhow::Result<()> {
+    assert_refused(
+        real::unnamed_lease_under_named_registry_binding()?,
+        &eth_name("debut"),
+        NAMED_TRANSFERS_CLAUSE,
+    )
+}
+
+#[test]
+fn a_cleanup_with_no_incoming_transfer_is_refused() -> anyhow::Result<()> {
+    let mut input = real::input(&["debut"])?;
+    let block = migration_block(&input);
+    input
+        .raw_logs
+        .retain(|raw| raw.block_number != block || raw.log_index != 470);
+    assert_refused(input, &eth_name("debut"), TRANSFER_PAIR_CLAUSE)
+}
+
+#[test]
+fn a_registrar_transfer_after_the_cleanup_is_refused() -> anyhow::Result<()> {
+    let mut input = real::input(&["debut"])?;
+    let block = migration_block(&input);
+    let mut later = input
+        .raw_logs
+        .iter()
+        .find(|raw| raw.block_number == block && raw.log_index == 474)
+        .expect("cleanup")
+        .clone();
+    later.log_index = 480;
+    input.raw_logs.push(later);
+    assert_refused(input, &eth_name("debut"), TERMINAL_PAIR_CLAUSE)
+}
+
+/// A refusal row stored beside a complete group keeps the boundary a candidate when the batch
+/// passes through the activation test seam again.
+#[test]
+fn a_boundary_with_a_stored_refusal_stays_a_candidate_under_the_activation_seam()
+-> anyhow::Result<()> {
+    let debut = eth_name("debut");
+    let mut output = interpret_test_batch(real::input(&["debut"])?)?;
+    let boundary = output
+        .normalized_events
+        .iter_mut()
+        .find(|event| {
+            event.event_kind == "MigrationApplied"
+                && event.logical_name_id.as_deref() == Some(&debut)
+        })
+        .expect("boundary");
+    boundary.consumer_visibility = "candidate".to_owned();
+    boundary.after_state["consumer_visibility"] = "candidate".into();
+    boundary.after_state["candidate_authority_transition"] = true.into();
+    let boundary = boundary.clone();
+    output.migration_authority_transitions.clear();
+    let id = boundary.migration_correlation_ids[0].clone();
+    output
+        .migration_candidate_identity_effects
+        .push(MigrationCandidateEffect {
+            effect_identity: format!("migration-activation-refusal:{id}:{REGISTRY_CLAUSE}"),
+            migration_correlation_ids: vec![id],
+            correlation_kind: "authority_transition".to_owned(),
+            effect_kind: ACTIVATION_REFUSAL.to_owned(),
+            proposed_effect: json!({
+                "logical_name_id": debut,
+                "boundary_event_identity": boundary.event_identity,
+                "migration_path": "unwrapped",
+                "refusal": "unwrapped_cleanup_unproven",
+                "clause": REGISTRY_CLAUSE,
+            }),
+            evidence_refs: boundary.after_state["evidence"].clone(),
+            chain_id: boundary.chain_id.clone(),
+            block_number: boundary.block_number.expect("block"),
+            block_hash: boundary.block_hash.clone().expect("block hash"),
+            transaction_hash: boundary.transaction_hash.clone().expect("transaction"),
+            transaction_index: boundary.transaction_index.expect("transaction index"),
+            log_index: boundary.log_index.expect("log index"),
+            canonicality_state: boundary.canonicality_state.clone(),
+            consumer_visibility: "candidate".to_owned(),
+        });
+    crate::schema_v2::migration::inject_activated_transition_for_test(&mut output)?;
+    assert_candidate(&output, &debut, REGISTRY_CLAUSE);
+    Ok(())
+}
+
+/// An unwrapped boundary that reaches activation with no proof verdict for its transaction.
+#[test]
+fn an_unwrapped_boundary_with_no_verdict_stays_a_candidate() -> anyhow::Result<()> {
+    let debut = eth_name("debut");
+    let proven = interpret_test_batch(real::input(&["debut"])?)?;
+    let mut boundary = proven
+        .normalized_events
+        .iter()
+        .find(|event| {
+            event.event_kind == "MigrationApplied"
+                && event.logical_name_id.as_deref() == Some(&debut)
+        })
+        .expect("boundary")
+        .clone();
+    boundary.consumer_visibility = "candidate".to_owned();
+    boundary.after_state["consumer_visibility"] = "candidate".into();
+    boundary.after_state["candidate_authority_transition"] = true.into();
+    let mut output = BatchOutput::default();
+    crate::schema_v2::migration::refuse_unproven_unlocked(
+        std::slice::from_ref(&boundary),
+        &[],
+        &mut output,
+    )?;
+    output.normalized_events.push(boundary);
+    output.migration_candidate_identity_effects.extend(
+        proven
+            .migration_candidate_identity_effects
+            .iter()
+            .filter(|effect| effect.effect_kind != ACTIVATION_REFUSAL)
+            .cloned(),
+    );
+    output.surface_bindings = proven.surface_bindings.clone();
+    crate::schema_v2::migration::inject_activated_transition_for_test(&mut output)?;
+    assert_candidate(&output, &debut, "cleanup proof evaluated for the boundary");
+    Ok(())
 }
 
 /// Mainnet block 26,294,386: one transaction migrates seven holderless leases of one holder,
@@ -1386,4 +1677,198 @@ fn catalog_lease_moved_wrapped_migrated_wrapped_is_not_proved() -> anyhow::Resul
         block - 1,
     )?)?;
     assert_wrapped_boundary(input, &logical)
+}
+
+/// A registry mounted under a `.eth` name registers `debut`, reporting `sender`, in a transaction
+/// where debut's BaseRegistrar token goes to the Graveyard. No boundary derives for
+/// `debut.mount.eth`, no refusal row is stored, and its registration stays ordinary ENSv2
+/// state.
+fn assert_mounted_registration_starts_no_boundary(
+    transfer: real::GraveyardTransfer,
+    sender: real::ReportedSender,
+) -> anyhow::Result<()> {
+    let mounted = real::mounted_debut_name();
+    let output = interpret_test_batch(real::mounted_registration(transfer, sender)?)?;
+    let named = |kind: &str| {
+        output
+            .normalized_events
+            .iter()
+            .filter(|event| {
+                event.event_kind == kind && event.logical_name_id.as_deref() == Some(&mounted)
+            })
+            .count()
+    };
+    assert_eq!(
+        named("MigrationApplied"),
+        0,
+        "{mounted}: a boundary derived"
+    );
+    assert!(
+        named("RegistrationGranted") > 0,
+        "{mounted}: the registration is ordinary state"
+    );
+    assert!(
+        output
+            .migration_authority_transitions
+            .iter()
+            .all(|transition| transition.logical_name_id != mounted)
+    );
+    assert_eq!(refusals(&output, &mounted), Vec::<String>::new());
+    assert!(
+        output
+            .migration_event_associations
+            .iter()
+            .all(|association| output.normalized_events.iter().all(|event| {
+                event.event_identity != association.event_identity
+                    || event.logical_name_id.as_deref() != Some(&mounted)
+            })),
+        "{mounted}: its events joined a migration group"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_mounted_registry_registration_beside_a_holder_transfer_starts_no_boundary()
+-> anyhow::Result<()> {
+    assert_mounted_registration_starts_no_boundary(
+        real::GraveyardTransfer::Holder,
+        real::ReportedSender::UnlockedController,
+    )
+}
+
+#[test]
+fn a_mounted_registry_registration_beside_a_name_wrapper_transfer_starts_no_boundary()
+-> anyhow::Result<()> {
+    assert_mounted_registration_starts_no_boundary(
+        real::GraveyardTransfer::NameWrapper,
+        real::ReportedSender::UnlockedController,
+    )
+}
+
+#[test]
+fn a_mounted_registry_registration_beside_an_unlocked_controller_transfer_starts_no_boundary()
+-> anyhow::Result<()> {
+    assert_mounted_registration_starts_no_boundary(
+        real::GraveyardTransfer::UnlockedController,
+        real::ReportedSender::UnlockedController,
+    )
+}
+
+#[test]
+fn a_mounted_registry_registration_reporting_the_locked_controller_starts_no_boundary()
+-> anyhow::Result<()> {
+    assert_mounted_registration_starts_no_boundary(
+        real::GraveyardTransfer::NameWrapper,
+        real::ReportedSender::LockedController,
+    )
+}
+
+/// A child migration's receiving registry registers the child into itself. A registry that no
+/// ENSv1→ENSv2 migration created doing the same starts no child boundary.
+#[test]
+fn a_mounted_registry_registering_into_itself_starts_no_child_boundary() -> anyhow::Result<()> {
+    assert_mounted_registration_starts_no_boundary(
+        real::GraveyardTransfer::NameWrapper,
+        real::ReportedSender::MountedRegistry,
+    )
+}
+
+/// The seven-name transaction with one unproven migration, then an empty block past every
+/// lease's grace period. The batch crosses a migrated lease's expiry, so it is interpreted again
+/// with the proven boundaries remembered. The re-run keeps the same six transitions and the one
+/// refusal.
+#[test]
+fn a_re_run_for_a_crossed_expiry_keeps_the_unproven_boundary_a_candidate() -> anyhow::Result<()> {
+    let mut input = real::batch_with_one_unproven()?;
+    let migration = migration_block(&input);
+    let last_expiry = real::fixture()?["names"]
+        .as_array()
+        .expect("fixture names")
+        .iter()
+        .filter_map(|name| name["v2_expiry"].as_i64())
+        .max()
+        .expect("expiry");
+    let block = input
+        .blocks
+        .iter()
+        .find(|block| block.block_number == migration)
+        .expect("migration block")
+        .clone();
+    input.blocks.push(RawBlockInput {
+        block_hash: format!("0x{:064x}", migration + 1),
+        block_number: migration + 1,
+        block_timestamp: time::OffsetDateTime::from_unix_timestamp(
+            last_expiry + GRACE_PERIOD as i64 + 1,
+        )?,
+        ..block
+    });
+    let names = real::batch_names()?;
+    let (output, _) = interpret_with_warnings(input)?;
+    assert!(
+        output.normalized_events.iter().any(|event| {
+            event.event_kind == "RegistrationReleased"
+                && event.raw_fact_ref["kind"] == "raw_block"
+                && names[1..]
+                    .iter()
+                    .any(|name| event.logical_name_id.as_deref() == Some(name))
+        }),
+        "the batch crosses a migrated lease's expiry"
+    );
+    assert_candidate(&output, &names[0], REGISTRY_CLAUSE);
+    assert_eq!(output.migration_authority_transitions.len(), 6);
+    Ok(())
+}
+
+/// The `.eth` registry's own registration by the unlocked controller, beside a transfer of the
+/// lease to the Graveyard by its holder and none from the controller or the NameWrapper. The
+/// boundary is unlocked wrapped with no recorded cleanup, and it is refused before activation.
+#[test]
+fn an_unlocked_controller_registration_with_no_recorded_cleanup_is_refused() -> anyhow::Result<()> {
+    let holder = format!("{:#x}", B256::left_padding_from(debut_holder()?.as_slice()));
+    let mut input = debut_with(|raw| raw.topics[1] = holder, 474)?;
+    let block = migration_block(&input);
+    input
+        .raw_logs
+        .retain(|raw| raw.block_number != block || raw.log_index != 470);
+    let debut = eth_name("debut");
+    let output = interpret_test_batch(input)?;
+    let refusals = output
+        .migration_candidate_identity_effects
+        .iter()
+        .filter(|effect| {
+            effect.effect_kind == ACTIVATION_REFUSAL
+                && effect.proposed_effect["logical_name_id"] == debut
+        })
+        .map(|effect| {
+            (
+                effect.proposed_effect["migration_path"].clone(),
+                effect.proposed_effect["refusal"].clone(),
+                effect.proposed_effect["clause"].clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        refusals,
+        [(
+            json!("unlocked_wrapped"),
+            json!("unlocked_registration_unmatched"),
+            json!("registration of the label's .eth name with a recorded cleanup"),
+        )]
+    );
+    assert!(
+        output
+            .migration_authority_transitions
+            .iter()
+            .all(|transition| transition.logical_name_id != debut)
+    );
+    Ok(())
+}
+
+/// A migration refused beside an ENSv1 subname of the name stays a candidate. The served listing
+/// of that subname is pinned through the identity writer and Project.
+#[test]
+fn a_refused_migration_with_an_ensv1_subname_stays_a_candidate() -> anyhow::Result<()> {
+    let output = interpret_test_batch(real::with_v1_subname(real::resolver_left_set(false)?)?)?;
+    assert_candidate(&output, &eth_name("debut"), REGISTRY_CLAUSE);
+    Ok(())
 }

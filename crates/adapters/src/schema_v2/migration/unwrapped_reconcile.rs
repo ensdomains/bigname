@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use alloy_primitives::{Address, B256, U256};
-use alloy_sol_types::{SolEvent, sol};
+use alloy_primitives::{Address, B256};
+use alloy_sol_types::sol;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -12,13 +12,14 @@ use crate::schema_v2::{
     state::State,
 };
 
+mod successor;
+use successor::{complete_successor, decode};
+
 sol! {
     event NewOwner(bytes32 indexed node, bytes32 indexed label, address owner);
     event Transfer(bytes32 indexed node, address owner);
     event NewResolver(bytes32 indexed node, address resolver);
     event NewTTL(bytes32 indexed node, uint64 ttl);
-    event TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 value);
-    event EACRolesChanged(uint256 indexed resource, address indexed account, uint256 oldRoleBitmap, uint256 newRoleBitmap);
 }
 
 /// A transaction-local proof, never a persisted authority or a weaker writer selector.
@@ -33,6 +34,16 @@ pub(in crate::schema_v2) struct UnwrappedReconciliation {
     pub transaction_index: i64,
     pub first_log: i64,
     pub cleanup_log: i64,
+}
+
+/// Whether one unwrapped boundary's cleanup was proven, keyed as activation finds the boundary.
+pub(in crate::schema_v2) struct UnwrappedVerdict {
+    pub block_hash: String,
+    pub transaction_hash: String,
+    pub logical_name_id: String,
+    pub cleanup_log: Option<i64>,
+    /// The clause that refused, or `None` when proven.
+    pub refusal: Option<&'static str>,
 }
 
 impl UnwrappedReconciliation {
@@ -63,18 +74,18 @@ pub(in crate::schema_v2) fn unwrapped_reconciliations(
     block: &RawBlockInput,
     committed_state: &State,
     output: &BatchOutput,
-) -> anyhow::Result<Vec<UnwrappedReconciliation>> {
+) -> anyhow::Result<(Vec<UnwrappedReconciliation>, Vec<UnwrappedVerdict>)> {
     let Some(source) = catalog.source_for_family(MIGRATION_FAMILY) else {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     };
     let Some(base) = catalog.correlation_address(MIGRATION_FAMILY, "ens_v1_base_registrar") else {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     };
     let graveyard = declared_address(catalog, "graveyard")?;
     Controllers::ensure_declared(catalog)?;
     let controllers = Controllers::at(catalog, block.block_number)?;
     let Some(wrapper) = catalog.correlation_address(MIGRATION_FAMILY, "ens_v1_name_wrapper") else {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     };
     let mut transactions = BTreeMap::<(&str, &str), Vec<&MigrationObservation>>::new();
     for observation in observations.iter().filter(|observation| {
@@ -89,7 +100,7 @@ pub(in crate::schema_v2) fn unwrapped_reconciliations(
             .push(observation);
     }
     if transactions.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     // Probe only the existing second-level authority correlator. Whole-batch child/factory
     // correlation still runs once at its original boundary after all blocks have been loaded.
@@ -116,6 +127,7 @@ pub(in crate::schema_v2) fn unwrapped_reconciliations(
     insert_boundaries(&mut probe, boundaries);
     activate_complete_groups(&mut probe);
     let mut proofs = Vec::new();
+    let mut verdicts = Vec::new();
     for transition in &probe.migration_authority_transitions {
         let Some(boundary) = probe
             .normalized_events
@@ -127,21 +139,32 @@ pub(in crate::schema_v2) fn unwrapped_reconciliations(
         if boundary.after_state["migration_path"] != "unwrapped" {
             continue;
         }
-        // Without the proof the boundary still derives, and ordinary interpretation of the
-        // transaction stands. Name the clause that refused, so a stop at the predecessor close
-        // can be traced to it.
-        let refuse = |clause: &str| {
-            tracing::warn!(
-                chain_id = %boundary.chain_id,
-                block_number = ?boundary.block_number,
-                transaction_hash = ?boundary.transaction_hash,
-                logical_name_id = ?boundary.logical_name_id,
-                clause,
-                "unwrapped ENSv1→ENSv2 migration boundary derives without its cleanup proof"
-            );
+        // Without the proof ordinary interpretation of the transaction stands, and activation
+        // keeps the boundary a candidate with a refusal naming the clause.
+        let verdict = |refusal: Option<&'static str>| {
+            if let Some(clause) = refusal {
+                tracing::warn!(
+                    chain_id = %boundary.chain_id,
+                    block_number = ?boundary.block_number,
+                    transaction_hash = ?boundary.transaction_hash,
+                    logical_name_id = ?boundary.logical_name_id,
+                    clause,
+                    "unwrapped ENSv1→ENSv2 migration boundary stays a candidate without its cleanup proof"
+                );
+            }
+            UnwrappedVerdict {
+                block_hash: boundary.block_hash.clone().unwrap_or_default(),
+                transaction_hash: boundary.transaction_hash.clone().unwrap_or_default(),
+                logical_name_id: transition.logical_name_id.clone(),
+                cleanup_log: transition.predecessor_selector["predecessor_cleanup"]["log_index"]
+                    .as_i64(),
+                refusal,
+            }
         };
         let Some(unlocked) = controllers.unlocked() else {
-            refuse("unlocked migration controller declared at the block");
+            verdicts.push(verdict(Some(
+                "unlocked migration controller declared at the block",
+            )));
             continue;
         };
         let matching = probe
@@ -154,7 +177,9 @@ pub(in crate::schema_v2) fn unwrapped_reconciliations(
             })
             .count();
         if matching != 1 {
-            refuse("one boundary for the name in the transaction");
+            verdicts.push(verdict(Some(
+                "one boundary for the name in the transaction",
+            )));
             continue;
         }
         let transaction = transactions.get(&(
@@ -162,7 +187,9 @@ pub(in crate::schema_v2) fn unwrapped_reconciliations(
             boundary.transaction_hash.as_deref().unwrap_or_default(),
         ));
         let Some(transaction) = transaction else {
-            refuse("registrar observations in the boundary transaction");
+            verdicts.push(verdict(Some(
+                "registrar observations in the boundary transaction",
+            )));
             continue;
         };
         let label = transition.predecessor_selector["resource"]["labelhash"]
@@ -175,7 +202,9 @@ pub(in crate::schema_v2) fn unwrapped_reconciliations(
             .collect::<Vec<_>>();
         transfers.sort_by_key(|observation| observation.raw.log_index);
         let [.., incoming, cleanup] = transfers.as_slice() else {
-            refuse("incoming and cleanup registrar transfers of the label");
+            verdicts.push(verdict(Some(
+                "incoming and cleanup registrar transfers of the label",
+            )));
             continue;
         };
         // Earlier ordinary transfers remain in the prefix. Only the unique terminal pair
@@ -187,7 +216,9 @@ pub(in crate::schema_v2) fn unwrapped_reconciliations(
                 .windows(2)
                 .any(|pair| pair[0].raw.log_index >= pair[1].raw.log_index)
         {
-            refuse("terminal transfer pair ending at the selected cleanup");
+            verdicts.push(verdict(Some(
+                "terminal transfer pair ending at the selected cleanup",
+            )));
             continue;
         }
         let prefix = output
@@ -224,11 +255,14 @@ pub(in crate::schema_v2) fn unwrapped_reconciliations(
             &graveyard,
             &mut clause,
         ) {
-            Some(proof) => proofs.push(proof),
-            None => refuse(clause),
+            Some(proof) => {
+                proofs.push(proof);
+                verdicts.push(verdict(None));
+            }
+            None => verdicts.push(verdict(Some(clause))),
         }
     }
-    Ok(proofs)
+    Ok((proofs, verdicts))
 }
 
 /// `clause` names the check in progress, so on `None` it is the one that refused.
@@ -289,6 +323,7 @@ fn prove(
         return None;
     }
     *clause = "registrar transfers on the lease token in the boundary transaction";
+    let mut rows = Vec::new();
     for observation in [incoming, cleanup] {
         if observation.contract_instance_id != instance
             || !observation.raw.emitting_address.eq_ignore_ascii_case(base)
@@ -321,6 +356,16 @@ fn prove(
         {
             return None;
         }
+        rows.push(*transfer);
+    }
+    // The writer finds the lease and the cleanup by the name and token id on these rows.
+    *clause = "registrar transfers of the lease carry the name and token id";
+    let token_id = selector["resource"]["token_id"].as_str()?;
+    if rows.iter().any(|row| {
+        row.logical_name_id.as_ref() != Some(logical)
+            || row.after_state["token_id"].as_str() != Some(token_id)
+    }) {
+        return None;
     }
     let equals = |value: &Value, address: &str| {
         value
@@ -428,7 +473,9 @@ fn prove(
             .first()
             .zip(ttl.first())
             .is_some_and(|(resolver, ttl)| resolver >= ttl)
-        || (state.v1_resolver("ens", node).is_some() && resolver.is_empty())
+        || (state.v1_resolver("ens", node).is_some()
+            && resolver.is_empty()
+            && !resolver_only_in_registry_old(state, node))
     {
         return None;
     }
@@ -446,119 +493,13 @@ fn prove(
     })
 }
 
-fn complete_successor(
-    boundary: &NormalizedEvent,
-    output: &BatchOutput,
-    raws: &[RawLogInput],
-    controller: &str,
-) -> bool {
-    let proof = || -> Option<()> {
-        let registration = output.normalized_events.iter().find(|event| {
-            event.source_family == "ens_v2_registry_l1"
-                && event.event_kind == "RegistrationGranted"
-                && event.logical_name_id == boundary.logical_name_id
-                && event.block_hash == boundary.block_hash
-                && event.transaction_hash == boundary.transaction_hash
-                && event.log_index == boundary.log_index
-        })?;
-        let token = registration.after_state["token_id"]
-            .as_str()?
-            .parse::<U256>()
-            .ok()?;
-        let owner = registration.after_state["registrant"]
-            .as_str()?
-            .parse::<Address>()
-            .ok()?;
-        let controller = controller.parse::<Address>().ok()?;
-        let emitter = registration.raw_fact_ref["emitting_address"].as_str()?;
-        let resource = boundary.after_state["successor_binding"]["resource_id"]
-            .as_str()?
-            .parse::<Uuid>()
-            .ok()?;
-        let mut mints = Vec::new();
-        let mut grants = Vec::new();
-        let mut successor_raws = raws
-            .iter()
-            .filter(|raw| {
-                raw.chain_id == boundary.chain_id
-                    && same_transaction(boundary, raw)
-                    && raw.emitting_address.eq_ignore_ascii_case(emitter)
-                    && Some(raw.log_index) > registration.log_index
-            })
-            .collect::<Vec<_>>();
-        successor_raws.sort_by_key(|raw| raw.log_index);
-        for raw in successor_raws {
-            if let Some(mint) = decode::<TransferSingle>(raw).ok()? {
-                if mint.id == token {
-                    if mint.operator != controller
-                        || mint.from != Address::ZERO
-                        || mint.to != owner
-                        || mint.value != U256::from(1)
-                    {
-                        return None;
-                    }
-                    mints.push(raw.log_index);
-                }
-            } else if let Some(grant) = decode::<EACRolesChanged>(raw).ok()?
-                && grant.resource == token
-            {
-                if grant.account != owner
-                    || grant.oldRoleBitmap != U256::ZERO
-                    || grant.newRoleBitmap == U256::ZERO
-                {
-                    return None;
-                }
-                if !output.normalized_events.iter().any(|event| {
-                    event.source_family == "ens_v2_registry_l1"
-                        && event.event_kind == "PermissionChanged"
-                        && event.resource_id == Some(resource)
-                        && same_position(event, raw)
-                }) {
-                    return None;
-                }
-                grants.push(raw.log_index);
-                break;
-            }
-        }
-        let ([mint], [grant]) = (mints.as_slice(), grants.as_slice()) else {
-            return None;
-        };
-        let links = output
-            .normalized_events
-            .iter()
-            .filter(|event| {
-                event.source_family == "ens_v2_registry_l1"
-                    && event.event_kind == "TokenResourceLinked"
-                    && event.resource_id == Some(resource)
-                    && event.block_hash == boundary.block_hash
-                    && event.transaction_hash == boundary.transaction_hash
-                    && event
-                        .log_index
-                        .is_some_and(|log| *mint < log && log < *grant)
-            })
-            .collect::<Vec<_>>();
-        let [link] = links.as_slice() else {
-            return None;
-        };
-        (link.after_state["token_id"]
-            .as_str()?
-            .parse::<U256>()
-            .ok()?
-            == token)
-            .then_some(())
-    };
-    proof().is_some()
-}
-
-fn decode<T: SolEvent>(raw: &RawLogInput) -> Result<Option<T>, ()> {
-    if raw
-        .topics
-        .first()
-        .is_none_or(|topic| topic != &format!("{:#x}", T::SIGNATURE_HASH))
-    {
-        return Ok(None);
-    }
-    crate::evm_abi::decode_event_log::<T>(&raw.topics, &raw.data, "unwrapped cleanup proof")
-        .map(Some)
-        .map_err(|_| ())
+/// A resolver only the 2017 registry wrote needs no clear: the current registry reads through to
+/// it only while it holds no record of its own, and its `setRecord` emits `NewResolver` only when
+/// its own stored value changes.
+/// (upstream: .refs/ens_v1/contracts/registry/ENSRegistryWithFallback.sol:L18-L24 @ ens_v1@91c966f)
+/// (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L174-L188 @ ens_v1@91c966f)
+fn resolver_only_in_registry_old(state: &State, node: &str) -> bool {
+    state
+        .v1_resolver_link("ens", node)
+        .is_some_and(|link| link.source_role.as_deref() == Some("registry_old"))
 }

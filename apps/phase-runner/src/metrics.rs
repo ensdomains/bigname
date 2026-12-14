@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::progress_monitor::RunnerPhaseProgress;
 
 mod ingest_rpc;
+mod interpret_refusals;
 mod interpret_skips;
 mod loop_heartbeat;
 mod project_writes;
@@ -52,6 +53,7 @@ struct PipelineMetrics {
     rpc_chains: rpc_chain::RpcChainGauges,
     ingest_rpc: ingest_rpc::IngestRpcCounters,
     interpret_skips: interpret_skips::InconsistentLogSkipCounters,
+    interpret_refusals: interpret_refusals::ActivationRefusalCounters,
     universal_resolver: universal_resolver::UniversalResolverGauges,
     walk_index_capacity: loop_heartbeat::WalkIndexCapacityGauge,
     refresh_success: IntGauge,
@@ -190,6 +192,7 @@ impl PipelineMetrics {
         let rpc_chains = rpc_chain::RpcChainGauges::new(&registry)?;
         let ingest_rpc = ingest_rpc::IngestRpcCounters::new(&registry)?;
         let interpret_skips = interpret_skips::InconsistentLogSkipCounters::new(&registry)?;
+        let interpret_refusals = interpret_refusals::ActivationRefusalCounters::new(&registry)?;
         let universal_resolver = universal_resolver::UniversalResolverGauges::new(&registry)?;
         let walk_index_capacity = loop_heartbeat::WalkIndexCapacityGauge::new(&registry)?;
         let refresh_success = registry.int_gauge(
@@ -222,6 +225,7 @@ impl PipelineMetrics {
             rpc_chains,
             ingest_rpc,
             interpret_skips,
+            interpret_refusals,
             universal_resolver,
             walk_index_capacity,
             refresh_success,

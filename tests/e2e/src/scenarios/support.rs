@@ -646,6 +646,19 @@ pub async fn prove_plain_migration_http(
     name: &str,
     owner: Address,
 ) -> Result<()> {
+    prove_plain_migration_http_keeping_db(harness, name, owner)
+        .await?
+        .cleanup()
+        .await
+}
+
+/// As [`prove_plain_migration_http`], returning the database the runner wrote for the caller to
+/// read and clean up.
+pub async fn prove_plain_migration_http_keeping_db(
+    harness: &ConnectedMigrationHarness,
+    name: &str,
+    owner: Address,
+) -> Result<HarnessDb> {
     let root = repo_root();
     let scratch = TempDir::create()?;
     let profile = {
@@ -713,7 +726,7 @@ pub async fn prove_plain_migration_http(
         true,
     )
     .await?;
-    db.cleanup().await
+    Ok(db)
 }
 
 /// Replay both mainnet deployment-profile chains into one corpus with the full

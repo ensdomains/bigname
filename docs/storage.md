@@ -2022,6 +2022,96 @@ therefore byte-for-byte unchanged by candidate evidence. Candidate interpretatio
 ENSv1→ENSv2 migration-driven predecessor close or successor open to
 `surface_bindings`.
 
+One `migration_candidate_identity_effects` row proposes no effect. An
+[activation refusal](glossary.md#activation-refusal) has `effect_kind`
+`activation_refusal` and records why an unwrapped or unlocked wrapped
+ENSv1→ENSv2 migration boundary stays a candidate:
+
+- `effect_identity` is `migration-activation-refusal:<correlation id>:<clause>`.
+- `migration_correlation_ids` holds the boundary's one correlation ID, and
+  `correlation_kind` is `authority_transition`.
+- `proposed_effect` holds `logical_name_id`, `boundary_event_identity`,
+  `migration_path` (`unwrapped` or `unlocked_wrapped`), `refusal` and `clause`.
+  `refusal` is `unlocked_registration_unmatched` when the boundary does not name
+  the `.eth` name of its token's label with a recorded cleanup, and
+  `unwrapped_cleanup_unproven` when the unwrapped cleanup proof below refused.
+  `clause` names the check that refused.
+- `evidence_refs` is the boundary's evidence. Position, block hash and
+  canonicality are the boundary's.
+
+`clause` takes exactly these values. The metric
+`phase_runner_interpret_migration_activation_refusals_total` carries the same
+value as its `clause` label.
+
+- `registration of the label's .eth name with a recorded cleanup`: refusal
+  `unlocked_registration_unmatched`, on an `unwrapped` or `unlocked_wrapped`
+  boundary.
+- `cleanup proof evaluated for the boundary`: refusal
+  `unwrapped_cleanup_unproven`. No proof ran for the `unwrapped` boundary.
+- The clauses of the unwrapped cleanup proof, each with refusal
+  `unwrapped_cleanup_unproven`:
+  - `unlocked migration controller declared at the block`
+  - `one boundary for the name in the transaction`
+  - `registrar observations in the boundary transaction`
+  - `incoming and cleanup registrar transfers of the label`
+  - `terminal transfer pair ending at the selected cleanup`
+  - `ENSv1 predecessor and registrar lease of the name`
+  - `lease live at the migration`
+  - `boundary selector names this BaseRegistrar lease and cleanup`
+  - `registrar transfers on the lease token in the boundary transaction`
+  - `registrar transfers of the lease carry the name and token id`
+  - `incoming transfer from the registrar owner`
+  - `registrar transfers into the controller and from it to the Graveyard, in order`
+  - `complete ENSv2 successor`
+  - `ENSv1 registry reclaim, transfer to the Graveyard and record clears`
+
+`locked_wrapped`, `locked_child` and `emancipated_child` boundaries are not
+checked before activation and never get a refusal row.
+
+Activation runs over the same batch output and emits no transition for a
+correlation ID that a refusal row in it names. It does not read stored rows.
+The clause is part of the identity, so a later derivation that refuses with
+another clause writes a second row instead of conflicting with the first. Redo
+clears these rows with the other candidate-effect rows of its range.
+
+Only a registration the manifest-declared ENSv2 `.eth` registry emitted starts a
+`.eth` second-level boundary: an admission of its address with no discovery edge,
+under the `registry` role of `ens_v2_registry_l1`, holding at the registration's
+block. Both migration controllers register only into their `ETH_REGISTRY`.
+Each deployment sets it to the declared address through the `ethRegistry`
+constructor argument, the third word of the deployment's `argsData`.
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/migration/UnlockedMigrationController.sol:L153-L166 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/migration/LockedMigrationController.sol:L102-L110 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/UnlockedMigrationController.json:L16-L19 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/UnlockedMigrationController.json:L624 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/LockedMigrationController_Implementation.json:L16-L19 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/LockedMigrationController_Implementation.json:L744 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UnlockedMigrationController.json:L16-L19 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UnlockedMigrationController.json:L624 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/LockedMigrationController_Implementation.json:L16-L19 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/LockedMigrationController_Implementation.json:L724 @ ens_v2_sepolia_20261207@2d1a5f27)
+The declared addresses are in
+`manifests/mainnet/ethereum/ens/ens_v2_registry_l1/v1.toml` and
+`manifests/sepolia/ethereum/ens/ens_v2_registry_l1/v3.toml`.
+
+A redeploy of the ENSv2 `.eth` registry must keep the old address declared as a
+closed range in the manifest. A full redo checks each registration against the
+declarations at its own block. An address no longer declared would start no
+boundary for any earlier ENSv1→ENSv2 migration.
+
+A `.eth` second-level registration that no declared ENSv2 `.eth` registry
+emitted starts no `.eth` second-level boundary. It stays ordinary ENSv2 state
+under its registry's name.
+
+A `locked_child` or `emancipated_child` boundary is matched separately. It starts
+only from a registry an ENSv1→ENSv2 migration created. Bigname proves that
+registry by the declared VerifiableFactory's `ProxyDeployed`, whose `sender` is
+the declared locked migration controller or a registry an earlier
+ENSv1→ENSv2 migration created. A registration such a registry emits can start a
+child boundary and join its correlation group. A registration from any other
+registry starts no boundary, joins no correlation group, and writes no refusal
+row.
+
 Consumer activation is a re-derivation semantic, not an in-place serving flag.
 Slice 2A rotated the interpreter content hash for arm-scoped ordinary writes and
 added an explicit transition value. The final activation slice now runs the
@@ -2084,6 +2174,9 @@ still apply: the cleanup transfer alone cannot establish a predecessor.
 Predecessor resolution therefore relies on those
 transfers being activated with the name's `logical_name_id`, which the
 ordinary registrar adapter gives them whenever the surface is known.
+For the registrar-token `unwrapped` path the cleanup proof below checks this
+before activation. It refuses a boundary whose incoming or cleanup transfer row
+lacks the name or the token id the boundary records.
 (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L118-L152 @ ens_v1@91c966f)
 (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L382-L395 @ ens_v1@91c966f)
 (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L128-L150 @ ens_v2@a971bd6) The writer closes whatever `ens_v1` binding of the
@@ -2138,8 +2231,12 @@ to the existing registrar resource without fields that would restore temporary
 registry-only authority. Thus the actual registrar lease stays the predecessor
 at cleanup, and no replacement ENSv1 binding survives the strict cross-arm
 transition. Missing,
-ambiguous, or mismatched proof leaves ordinary interpretation unchanged; zero
-or multiple eligible predecessors remain integrity errors in the writer.
+ambiguous, or mismatched proof leaves ordinary interpretation unchanged. The
+boundary then stays a candidate: Interpret stores one
+[activation refusal](glossary.md#activation-refusal) naming the refusing clause,
+emits no migration authority transition and commits the batch. The writer still
+treats zero or multiple eligible predecessors of an activated boundary as
+integrity errors.
 (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L111-L119 @ ens_v2@a971bd64)
 (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L146-L148 @ ens_v2@a971bd64)
 (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L382-L395 @ ens_v1@91c966f)
@@ -2152,12 +2249,39 @@ holder-to-controller transfer with the recorded holder, since the controller
 takes the token from whoever holds it. Every other clause above still applies,
 so a transfer of that lease to anyone but the controller is not reconciled.
 (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L92-L121 @ ens_v2@a971bd64)
-Each unwrapped boundary that derives without the proof logs a warning naming
-the clause that refused it, with the chain, block, transaction and name.
 
-For the `.eth` second-level names covered by slice 2A, zero matching ENSv1
+The proof requires a `NewResolver` clear to the zero address when the name has
+an ENSv1 resolver, except when that resolver link came from the 2017 registry.
+A lease can exist with no write to the current registry. The current registry
+reads its fallback to the 2017 registry only while it holds no record of the
+name. Its `setRecord` emits `NewResolver` only when its own stored resolver
+changes. So a name whose resolver only the 2017 registry holds is not refused
+for a missing resolver clear.
+(upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L118-L128 @ ens_v1@91c966f)
+(upstream: .refs/ens_v1/contracts/registry/ENSRegistryWithFallback.sol:L18-L24 @ ens_v1@91c966f)
+(upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L33-L41 @ ens_v1@91c966f)
+(upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L174-L188 @ ens_v1@91c966f)
+
+The proof refuses some ordinary chain shapes. Each such boundary stays a
+candidate with its activation refusal:
+
+- A name whose current-registry owner was set to the zero address before the
+  ENSv1→ENSv2 migration, while its lease has no recorded holder.
+- A lease bigname never named by its label, known only from a numeric
+  BaseRegistrar history.
+
+Each unwrapped boundary that stays a candidate without the proof logs a warning,
+`unwrapped ENSv1→ENSv2 migration boundary stays a candidate without its cleanup
+proof`, naming the clause that refused it, with the chain, block, transaction
+and name.
+
+For an activated `.eth` second-level boundary, zero matching ENSv1
 predecessors and multiple matching ENSv1 predecessors are both integrity
-errors. The unlocked ERC-721 entry accepts transfers only from BaseRegistrar,
+errors in the identity writer. Only `unwrapped` and `unlocked_wrapped`
+boundaries are checked before activation. For `unlocked_wrapped`,
+`locked_wrapped` and child boundaries the writer's predecessor check is the
+only predecessor check: they are not checked against their predecessor before
+activation. The unlocked ERC-721 entry accepts transfers only from BaseRegistrar,
 whose `ownerOf` rejects a token after its expiry, and both wrapper entry points
 accept transfers only from NameWrapper. NameWrapper treats a `.eth` second-level
 name as expired for transfer at the start of registrar grace.
