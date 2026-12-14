@@ -266,6 +266,7 @@ fn push_root<'a>(
     identity: Option<&'a str>,
     limit: i64,
     fence: bool,
+    catalogue_anchors: bool,
 ) {
     let push_key = |query: &mut QueryBuilder<'a, Postgres>| {
         query.push("ne.event_kind = 'RootPermissionChanged' AND lower(ne.after_state ->> 'subject') = ").push_bind(read.address);
@@ -277,7 +278,7 @@ fn push_root<'a>(
     push_event_rows(
         query, read, filter, keyset, bucket, identity, fence, push_key,
     );
-    push_arm_filters(query, read, filter, keyset);
+    push_arm_filters(query, read, filter, keyset, catalogue_anchors);
     query.push(" AND ");
     push_key(query);
     push_probe_tail(query, filter, bucket, identity, limit);
@@ -295,6 +296,7 @@ fn push_account<'a>(
     limit: i64,
     participant: DirectAccount,
     fence: bool,
+    catalogue_anchors: bool,
 ) {
     query.push(format!("SELECT ne.*, 0::integer AS witness_kind, NULL::text AS current_chain, NULL::text AS current_name, NULL::uuid AS witness_resource FROM (SELECT {EVENT_COLUMNS} FROM "));
     push_event_rows(
@@ -309,7 +311,7 @@ fn push_account<'a>(
             participant.push_predicate(query, read.address, read.namespace);
         },
     );
-    push_arm_filters(query, read, filter, keyset);
+    push_arm_filters(query, read, filter, keyset, catalogue_anchors);
     query.push(" AND ");
     participant.push_predicate(query, read.address, read.namespace);
     push_probe_tail(query, filter, bucket, identity, limit);
@@ -379,7 +381,7 @@ fn push_prefixes<'a>(
                 query.push(predicate);
             },
         );
-        push_arm_filters(query, read, filter, keyset);
+        push_arm_filters(query, read, filter, keyset, true);
         query
             .push(" AND ")
             .push(ANCHORED_EVENT)
@@ -402,11 +404,14 @@ fn push_prefixes<'a>(
             limit,
             participant,
             fence,
+            true,
         );
     }
     if root_enabled(read) {
         query.push(" UNION ALL ");
-        push_root(query, read, filter, keyset, bucket, identity, limit, fence);
+        push_root(
+            query, read, filter, keyset, bucket, identity, limit, fence, true,
+        );
     }
     query.push(")");
 }
@@ -534,12 +539,23 @@ pub(super) fn push_seek_statement<'a>(
                 1,
                 participant,
                 fence,
+                false,
             );
             query.push(") account");
         }
         if root_enabled(read) {
             query.push(" UNION ALL SELECT COALESCE(block_number / 256, -1) FROM (");
-            push_root(query, read, filter, None, Bucket::Any, None, 1, fence);
+            push_root(
+                query,
+                read,
+                filter,
+                None,
+                Bucket::Any,
+                None,
+                1,
+                fence,
+                false,
+            );
             query.push(") root");
         }
     }
@@ -559,7 +575,7 @@ pub(super) fn push_handoff_query<'a>(
         .push(", peer_events AS MATERIALIZED (SELECT ne.* FROM jsonb_to_recordset(")
         .push_bind(groups);
     query.push("::jsonb) AS peer(chain text, block bigint, hash text, node text, origin text) CROSS JOIN LATERAL (SELECT ne.* FROM normalized_events ne");
-    push_arm_filters(query, read, filter, None);
+    push_arm_filters(query, read, filter, None, false);
     query.push(" AND ne.event_kind = 'ResolverChanged' AND ne.chain_id = peer.chain AND ne.block_number = peer.block AND ne.block_hash IS NOT DISTINCT FROM peer.hash AND ne.after_state ->> 'node' IS NOT DISTINCT FROM peer.node AND strpos(ne.event_identity, ':ResolverChanged:registry-fallback-handoff:') > 0 AND split_part(ne.event_identity, ':ResolverChanged:registry-fallback-handoff:', 1) = peer.origin OFFSET 0) ne) SELECT ");
     query.push(EVENT_COLUMNS);
     query.push(", 0::integer AS witness_kind, NULL::text AS current_chain, NULL::text AS current_name, NULL::uuid AS witness_resource FROM peer_events ne WHERE EXISTS (SELECT 1 FROM bigname_phase.project_address_history_anchor anchor");

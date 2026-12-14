@@ -556,15 +556,17 @@ fn the_listed_name_sets_parse_exactly() {
 /// list any pointer log row and keep every restatement at `TokenResource`. Reads of a name or its
 /// resources list a pointer log row only by its name, so they leave a restatement out only when
 /// they select its name: they keep a nameless one, and one carrying a name the registration no
-/// longer has.
+/// longer has. The address walk's `scope=both` does the same with the names it lists by.
 /// An address read whose anchors are resources only cannot list any pointer log row either, and
 /// keeps every restatement. Every other read and the stored event counts list the pointer log's
 /// row, or no copy, and leave every restatement out.
 #[test]
 fn only_registration_keyed_reads_keep_the_pointer_restatement() {
     use super::super::{
-        EventHistoryResolverFilter, HistoryScope, count_contract::block_event_counts_sql,
-        duplicates::push_fixed_product_history_duplicate_filter, resolver_source,
+        EventHistoryResolverFilter, HistoryScope,
+        count_contract::block_event_counts_sql,
+        duplicates::{WalkNames, push_fixed_product_history_duplicate_filter},
+        resolver_source,
         selectors::product_registration_history_selector,
     };
     const OWNER: &str = "0x00000000000000000000000000000000000000a7";
@@ -700,20 +702,42 @@ fn only_registration_keyed_reads_keep_the_pointer_restatement() {
             bound.is_some()
         );
     }
-    for (scope, clause) in [
-        (HistoryScope::Surface, Clause::Strict),
-        (HistoryScope::Both, Clause::KeepUnlisted(Names::Ctes)),
-        (HistoryScope::Resource, Clause::None),
+    // The walk's `scope=both` keeps a restatement whose name is not one it lists by, read from
+    // the set of the statement's mode. Its other scopes read no set.
+    let bounds = std::collections::BTreeMap::from([("ethereum-sepolia".to_owned(), 10_i64)]);
+    for (names, listed) in [
+        (
+            WalkNames::Ctes {
+                canonical_only: true,
+                published: Some(&bounds),
+            },
+            Names::Ctes,
+        ),
+        (WalkNames::CatalogueAnchors, Names::CatalogueAnchors),
+        (
+            WalkNames::Catalogue {
+                address: OWNER,
+                namespace: Some("ens"),
+                relation_mask: 7,
+            },
+            Names::Catalogue,
+        ),
     ] {
-        let mut walk =
-            QueryBuilder::<Postgres>::new("SELECT 1 FROM normalized_events ne WHERE TRUE");
-        push_fixed_product_history_duplicate_filter(&mut walk, scope);
-        assert_eq!(
-            restatement_clause(walk.sql(), "ne"),
-            clause,
-            "address walk scope={}",
-            scope.as_str()
-        );
+        for (scope, clause) in [
+            (HistoryScope::Surface, Clause::Strict),
+            (HistoryScope::Both, Clause::KeepUnlisted(listed)),
+            (HistoryScope::Resource, Clause::None),
+        ] {
+            let mut walk =
+                QueryBuilder::<Postgres>::new("SELECT 1 FROM normalized_events ne WHERE TRUE");
+            push_fixed_product_history_duplicate_filter(&mut walk, scope, names);
+            assert_eq!(
+                restatement_clause(walk.sql(), "ne"),
+                clause,
+                "address walk scope={} {listed:?}",
+                scope.as_str()
+            );
+        }
     }
     assert_eq!(
         restatement_clause(&block_event_counts_sql(), "ne"),

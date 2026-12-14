@@ -57,7 +57,7 @@ fn push_arm<'a>(
     limit: Option<i64>,
 ) {
     query.push("SELECT 1 FROM bigname_phase.project_address_history_anchor anchor CROSS JOIN LATERAL (SELECT 1 FROM normalized_events ne");
-    source::push_arm_filters(query, read, filter, None);
+    source::push_arm_filters(query, read, filter, None, false);
     query
         .push(" AND ")
         .push(crate::history::direct_accounts::ANCHORED_EVENT)

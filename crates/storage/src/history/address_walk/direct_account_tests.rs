@@ -220,13 +220,15 @@ async fn direct_account_dense_address_reader_and_bucket_plans_are_participant_ke
         walk::collect(&mut conn,&read,&filter,None,None,&mut Membership::new(),&mut exact).await?;
         assert_eq!(exact.count,132);assert_eq!(exact.ids.len(),2);
         sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await?;
+        // The catalogue statements run under a catalogue read, as the walk runs them.
+        let catalogue=AddressRead {catalogue:true,..read};
         for label in ["bounded-and-count","catalogue-page","catalogue-first-bucket","catalogue-next-bucket"] {
             let mut query=QueryBuilder::<Postgres>::new("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) ");
             match label {
                 "bounded-and-count"=>source::push_candidate_query(&mut query,&read,&filter,None),
-                "catalogue-page"=>catalogue_source::push_candidate_query(&mut query,&read,&filter,None,0,None,2),
-                "catalogue-first-bucket"=>catalogue_source::push_seek_query(&mut query,&read,&filter,None),
-                _=>catalogue_source::push_seek_query(&mut query,&read,&filter,Some(0)),
+                "catalogue-page"=>catalogue_source::push_candidate_query(&mut query,&catalogue,&filter,None,0,None,2),
+                "catalogue-first-bucket"=>catalogue_source::push_seek_query(&mut query,&catalogue,&filter,None),
+                _=>catalogue_source::push_seek_query(&mut query,&catalogue,&filter,Some(0)),
             }
             let sql=query.sql().to_owned();
             let custom:Value=query.build_query_scalar().persistent(false).fetch_one(&mut *conn).await?;

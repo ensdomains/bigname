@@ -7707,3 +7707,28 @@ Checks after the redo:
 
 A served-data comparison against a deployment that still serves the 2026-10-01 set differs on
 Sepolia `.eth` names by design.
+
+## An address's history lists a registration's first pointer change after its registry moves
+
+An ENSv2 registration whose pointer logs come before its `TokenResource` keeps each pointer change
+twice: the pointer log's row, with the name the token had then, and its restatement at
+`TokenResource`, with that name and the resource. When the registry is later mounted somewhere
+else, the token takes a new name, and the stored rows keep the old one.
+
+- Before this build, `GET /v1/addresses/{address}/history?scope=both` and
+  `GET /v1/events?address=` left the restatement out whenever it had a name. An address that took
+  the token, or a role on it, after the move holds only the new name, so it reached the change only
+  through the restatement and listed no copy of it. `scope=registration` listed it.
+- The walk now keeps the restatement when its name is not one it reads the address's history by:
+  the names the address held, and its current names whose binding is open at the served
+  publication, under the request's relations. A binding Interpret has closed after that
+  publication still counts as open, as it does for the served names. Such an address lists the
+  change once, at the `TokenResource` log. An address that held the old name still lists the
+  pointer log's row, once. `total_count` follows the rows.
+- A name with events on two chains is matched without its chain, as the walk's name reads
+  already are.
+- Neither content hash rotates. The change is in the address walk's reader, which is an input of
+  neither. No redo is needed.
+- It adds no schema-migration, index, table, manifest or setting. The manifest-authority
+  fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
+- The change ships as an image swap.

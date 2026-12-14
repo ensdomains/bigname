@@ -385,6 +385,23 @@ jobs:
           cargo test ${{ matrix.packages }} --features bigname-adapters/test-activation,bigname-storage/test-support ${{ matrix.test_args }} | tee "$RUNNER_TEMP/cargo-test.log"
           grep -Eq '^test result: .* [1-9][0-9]* passed;' "$RUNNER_TEMP/cargo-test.log" || { echo "::error::cargo test passed no test. Check the entry's test_args filter."; exit 1; }
 
+      # The address walk's candidate statements at a larger size than core's 32-name run:
+      # 6,000 names held by one address and ten unrelated names for each, sized to take about
+      # two minutes. It asserts the same plan shapes. It runs in core-arms, which runs one other
+      # test, so core's wall time does not grow, and it takes the job's packages and features, so
+      # it reuses the build above. BIGNAME_HISTORY_PLAN_NAMES sizes the fixture, and the step's
+      # time grows about linearly with it. BIGNAME_HISTORY_PLAN_UNRELATED, unset here, defaults
+      # to ten times it.
+      - name: cargo test (address history plans at size)
+        if: matrix.name == 'core-arms' && (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/'))
+        timeout-minutes: 10
+        shell: bash
+        env:
+          BIGNAME_HISTORY_PLAN_NAMES: "6000"
+        run: |
+          cargo test ${{ matrix.packages }} --features bigname-adapters/test-activation,bigname-storage/test-support --lib history::address_walk::plan_tests::address_history_representative_candidate_plans -- --ignored --exact --nocapture | tee "$RUNNER_TEMP/history-plans.log"
+          grep -Eq '^test result: ok\. 1 passed;' "$RUNNER_TEMP/history-plans.log" || { echo "::error::The address history plan test at size did not run."; exit 1; }
+
       - name: Report stalled test databases
         if: always() && (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/'))
         run: |
