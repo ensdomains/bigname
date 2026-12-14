@@ -2,12 +2,14 @@
 //! writer. Every block before the first replayed migration is written as one batch, then the
 //! rest, with each child transaction, as a second. The second batch must write, and every
 //! migration it carries must be stored in the state the adapter replays name: activated, or for
-//! an unwrapped unlocked name the candidate its stored refusal leaves. A locked name's NameWrapper
-//! binding is closed and its ENSv2 binding open.
+//! an unwrapped unlocked name the candidate its stored refusal leaves. For a locked name, a child
+//! and a wrapped unlocked name the only binding left open is the boundary's ENSv2 successor: the
+//! close left no ENSv1 binding, NameWrapper or other, and no second ENSv2 binding.
 
 use anyhow::Result;
 use bigname_adapters::schema_v2::{BatchInput, BatchOutput, StateCacheCapacity};
 use bigname_test_support::fixture_logs::{allow_unmatched, prepare_checked, unmatched};
+use sqlx::types::Uuid;
 
 use super::locked_controller_migrations_fixture as real;
 use super::numeric_short_lease_connected::{database, write};
@@ -16,6 +18,22 @@ use super::numeric_short_lease_fixture::range;
 bigname_test_support::fixture_log_views!(BatchInput, BatchOutput);
 
 const UNDECLARED: &str = "captured on-chain receipt; production drops this emitter identically";
+
+/// A binding of a name still open after the batch: its id and authority arm.
+type OpenBinding = (Uuid, String);
+
+/// Wrapped unlocked names whose lease before their first wrap is constructed, as each fixture's
+/// `provenance` says, so the bindings the writer's lease close leaves depend on that construction.
+/// Their stored boundary is pinned and their open bindings are not. Every other wrapped unlocked
+/// name was registered straight into the NameWrapper, so its lease history is captured whole.
+const CONSTRUCTED_LEASE_RIDERS: &[&str] = &[
+    "husker.eth",
+    "zmlee.eth",
+    "kevins.eth",
+    "borndao.eth",
+    "digital-nation.eth",
+    "mentalcode.eth",
+];
 
 /// The visibility of the name's boundary in `output`.
 fn visibility(output: &BatchOutput, logical: &str) -> Option<String> {
@@ -91,22 +109,31 @@ async fn replay(parts: &[&str]) -> Result<()> {
                 migration.path,
                 migration.fuses
             );
-            if migration.path == "locked_wrapped" {
-                let open: Vec<String> = sqlx::query_scalar(
-                    "SELECT authority_arm FROM surface_bindings
+            let pinned = match migration.path.as_str() {
+                "locked_wrapped" | "locked_child" | "emancipated_child" => true,
+                "unlocked_wrapped" => !CONSTRUCTED_LEASE_RIDERS.contains(&name.as_str()),
+                _ => false,
+            };
+            if pinned {
+                let successor = output
+                    .migration_authority_transitions
+                    .iter()
+                    .find(|transition| transition.logical_name_id == *logical)
+                    .map(|transition| transition.successor_surface_binding_id)
+                    .unwrap_or_else(|| panic!("{name}: no authority transition"));
+                let open: Vec<OpenBinding> = sqlx::query_as(
+                    "SELECT surface_binding_id, authority_arm FROM surface_bindings
                      WHERE logical_name_id = $1 AND active_to IS NULL
-                     ORDER BY authority_arm",
+                     ORDER BY surface_binding_id",
                 )
                 .bind(logical)
                 .fetch_all(pool)
                 .await?;
-                assert!(
-                    !open.iter().any(|arm| arm == "ens_v1"),
-                    "{name}: an ENSv1 binding is still open: {open:?}"
-                );
-                assert!(
-                    open.iter().any(|arm| arm == "ens_v2"),
-                    "{name}: no ENSv2 binding is open: {open:?}"
+                assert_eq!(
+                    open,
+                    [(successor, "ens_v2".to_owned())],
+                    "{name} ({}): the bindings left open",
+                    migration.path
                 );
             }
         }
