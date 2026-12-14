@@ -38,10 +38,14 @@ registrar interval through cleanup and removes every intervening ENSv1 opening,
 including the reopening at registrar cleanup. Incomplete or ambiguous proof leaves
 ordinary interpretation unchanged, and the boundary stays a candidate with an
 [activation refusal](glossary.md#activation-refusal) instead of activating. Its batch
-commits. The writer still rejects zero or multiple matching predecessors of an activated
-boundary. Only `unwrapped` and `unlocked_wrapped` boundaries are checked before activation.
-`unlocked_wrapped`, `locked_wrapped` and child boundaries are not checked against their
-predecessor before activation. The ownership and cleanup observations remain auditable.
+commits. Before activation, an `unwrapped` boundary needs its cleanup proof, and an
+`unwrapped` or `unlocked_wrapped` boundary needs to name the `.eth` name of its token's label
+with a recorded registrar cleanup. Nothing checks an `unlocked_wrapped`, `locked_wrapped` or
+child boundary against its ENSv1 predecessor before activation. For those boundaries the
+identity writer's predecessor check is the only one, and its stops stay reachable: the writer
+rejects zero or multiple matching predecessors of an activated boundary, and on the
+`unlocked_wrapped` path an ENSv1 binding still open at the recorded cleanup. The ownership and
+cleanup observations remain auditable.
 The controller's reclaim, registry cleanup, registrar cleanup, and injection order,
 including conditional resolver/TTL logs, follows the pinned sources:
 (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L111-L119 @ ens_v2@a971bd64)
