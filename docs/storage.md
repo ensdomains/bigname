@@ -2205,10 +2205,11 @@ emitted resolver/TTL clears, the matching registrar transfer to Graveyard,
 and exactly one complete ENSv2 successor for the same name and transaction.
 A complete successor is the registry's registration with one mint to the
 registrant by the controller, one link of the token to its resource, and the
-first role grant on that resource, to the registrant. The link precedes the
-grant. The mint precedes the link, or follows the grant with no other role
-change on the token between them. These are the two orders the declared
-registries emit.
+first role grant on that resource, to the registrant. The proof counts the
+resource's links from the registration to the end of the transaction and
+requires exactly one. The link precedes the grant. The mint precedes the
+link, or follows the grant with no other role change on the token between
+them. These are the two orders the declared registries emit.
 (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L501-L506 @ ens_v2_mainnet_20261002@4f47cbcc)
 (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L503-L516 @ ens_v2_sepolia_20261207@2d1a5f27)
 The controller entry and selected cleanup must be the unique terminal pair
@@ -2221,9 +2222,11 @@ the token before transferring it into the controller in the same transaction.
 The name may enter the transaction bound to its lease or, after a registrar
 transfer without `reclaim`, to the registry-only resource the lease goes on
 under; the registrar state is the lease either way.
-The successor proof ends at the last of its registration's mint, resource link
-and role grant. Subsequent same-transaction token transfers and role changes
-remain ordinary.
+The successor proof's mint and role checks stop once its registration's mint
+and role grant have both occurred. Subsequent same-transaction token transfers
+and role changes remain ordinary. The resource-link count does not stop there.
+It runs from the registration to the end of the transaction, requires exactly
+one link, and checks that link's position.
 (upstream: .refs/ens_v2/contracts/deployments/sepolia-20260629-r1/ETHRegistry.json:L2347 @ ens_v2@a971bd64)
 Reconciliation retains raw facts and normalized ownership/cleanup observations,
 but removes intervening ENSv1 authority bindings and the permission grants
