@@ -477,7 +477,7 @@ field requires no schema migration or replay.
 | `label_preimages` | Interpret and `phase-runner label-preimages import-ens-rainbow` | Verified labelhash-to-label observations from chain events and the proof-checked rainbow import. |
 | `ens_names` | operator rainbow load, and the API's [label candidates](deployment.md#api-label-candidates) | Unverified rainbow-table candidates consumed by the import command. No serving path reads them. |
 | `normalized_events` | Interpret; manifest synchronization for `SourceManifestUpdated` only | Protocol events normalized transactionally with identity output, plus retained manifest-authority history. Manifest synchronization's rows must not be deleted or rebuilt as Interpret output: [discovery-rule widening checks](glossary.md#discovery-rule-widening-and-narrowing) reconstruct historical declaration floors from them. |
-| `discovery_watch_admissions` | Interpret | The last acknowledged [discovery-watch admission snapshot](glossary.md#discovery-watch-admission-snapshot) for each active manifest-authority fingerprint and lineage-orphaning epoch. This is replay coordination state, never fetched-fact evidence, redo authority, projection, or serving data. |
+| `discovery_watch_admissions` | Interpret | The last acknowledged [discovery-watch admission snapshot](glossary.md#discovery-watch-admission-snapshot) for the active manifest-authority fingerprint. Each row also records the lineage-orphaning epoch current when it was written, which does not scope the comparison. This is replay coordination state, never fetched-fact evidence, redo authority, projection, or serving data. |
 | `interpret_decode_skips` | Interpret | Append-only operator diagnostics for selected event logs from undeclared emitters skipped after malformed ABI decoding or because they contradict themselves or their emitter's earlier logs, and for logs that preceded their emitter's same-batch discovery admission; never identity, normalized-event, projection, or serving data. |
 | `migration_event_associations`, `migration_discovery_associations`, `migration_candidate_identity_effects`, `migration_candidate_discovery_effects` | Interpret | Correlation-versioned diagnostic associations and effects that slice 1 must not use to alter independently admitted normalized events, identity rows, or [discovery edges](glossary.md#discovery-graph--discovery-edge). The ordinary `registry_announcement` indexability edge remains a watch-plan input. |
 | `child_registration_events` | Project | Historical membership of each name's [direct child registration](glossary.md#direct-child-registration) events, rebuildable from canonical interpreted input; name history selects rows through it and reads the events themselves from `normalized_events`. |
@@ -1458,20 +1458,29 @@ writer remains available to non-API lookup callers.
 Interpret finalizes the discovery-watch admission snapshot in the same database
 transaction as the completed pass's discovery/address writes and any required
 Ingest stamp. It compares the complete normalized union of concrete
-address/topic intervals rather than a cursor-clipped view. An absent snapshot,
-an active manifest-authority fingerprint change, or a lineage-orphaning epoch
-change is a conservative empty baseline: existing discovery rows do not prove
-that earlier intake fetched their address-scoped logs. The snapshot records
-only that Interpret acknowledged the coverage demand; `chain_phase_state`
-remains the sole work and redo authority.
+address/topic intervals rather than a cursor-clipped view. An absent snapshot
+or an active manifest-authority fingerprint change is a conservative empty
+baseline: existing discovery rows do not prove that earlier intake fetched the
+address-scoped logs the active authority asks for. The admission's
+acknowledgement is kept across a lineage orphaning, so a changed
+lineage-orphaning epoch is not an empty baseline. Blocks below the orphaned
+range are unchanged, and the replacement blocks were loaded with the watch
+filter current at load time. An announcement on the orphaned branch leaves the
+discovered union, and its acknowledgement leaves the snapshot, at the next
+completed pass. An announcement first seen on the new branch, or one repeated
+at an earlier block, is new demand from its own announcement block. The
+snapshot records only that Interpret acknowledged the coverage demand;
+`chain_phase_state` remains the sole work and redo authority.
 
 Interpret redo may temporarily orphan and restage discovery rows without
 creating repeated intake work because the acknowledged snapshot survives that
-restaging. The row set is replaced only when a completed Interpret pass commits
-under the same active authority and lineage epoch. Dropping and recreating a
-chain starts a fresh comparison scope only when the wipe also clears that
-chain's rows from `discovery_watch_admissions`; changing its active authority
-fingerprint or advancing its lineage-orphaning epoch also starts a fresh scope.
+restaging. The row set is replaced only when a completed Interpret pass finds
+a union different from the one acknowledged under the active authority, and
+each row it writes records the lineage-orphaning epoch current at that pass.
+Dropping and recreating a chain starts a fresh comparison scope only when the
+wipe also clears that chain's rows from `discovery_watch_admissions`; changing
+its active authority fingerprint also starts a fresh scope. Advancing its
+lineage-orphaning epoch does not.
 Rollback leaves discovery writes, the snapshot, and the required Ingest stamp
 unchanged together. Neither Project nor API code reads the snapshot.
 

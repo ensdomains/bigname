@@ -511,10 +511,13 @@ a name or authorize resolver reads.
 
 Interpret-owned coordination state
 that records the last acknowledged normalized union of concrete
-discovery-derived address/topic intervals for one chain, active
-manifest-authority fingerprint, and lineage-orphaning epoch. It lets a replayed
-Interpret pass distinguish genuinely new historical intake demand from the
-same discovery coverage being restaged. It is not evidence that raw facts were
+discovery-derived address/topic intervals for one chain and active
+manifest-authority fingerprint. The acknowledgement is kept across a lineage
+orphaning: each row records the [lineage orphaning epoch](#lineage-orphaning-epoch)
+current when it was written, and a changed epoch does not reset the
+comparison. It lets a replayed Interpret pass distinguish genuinely new
+historical intake demand from the same discovery coverage being restaged. It
+is not evidence that raw facts were
 fetched and is not a second redo queue; `chain_phase_state` remains the sole
 work and redo authority.
 
