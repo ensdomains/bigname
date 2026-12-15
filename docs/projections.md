@@ -1012,7 +1012,12 @@ registration. History of a name or its resources, a name's or an address's `scop
 leaves the restated row out only when it reads that name. It lists the restated row of a token
 with no name, whose pointer log row has neither a name nor a resource, and of a registration
 read under a later name once its registry is mounted somewhere else, as registration-keyed
-history does. An address's `scope=both` history keeps it for a token with no name only. Raw
+history does. An address's `scope=both` history reads the pointer log's row by the address's
+names: the names it held, and its current names whose binding is open at the publication,
+under the read's relations. It keeps the restated row when the row's name is not one of them,
+so an address that took the token after its registry was mounted somewhere else lists the
+change once. A catalogue page's exact `total_count` reads the catalogue's names, so it counts
+the rows the page lists. Raw
 diagnostics returns both. Consumer visibility is applied before candidate evidence can
 contribute an address anchor and again when rows are selected. Name and resource
 anchors are constructed from readable bindings before row selection. Product
