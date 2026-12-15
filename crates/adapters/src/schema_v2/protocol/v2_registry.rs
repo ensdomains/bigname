@@ -1,5 +1,6 @@
 pub(in crate::schema_v2) mod boundary;
 mod expiry;
+pub(in crate::schema_v2) mod reachability;
 mod registrar;
 mod topology;
 mod transfer;
@@ -19,7 +20,7 @@ use crate::{
         state::{State, V2NameTransition, V2RawNameState, V2TokenState, v2_expiry_is_live},
     },
 };
-use alloy_primitives::{Address, U256, hex, keccak256};
+use alloy_primitives::{Address, U256, hex};
 use alloy_sol_types::sol;
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
@@ -102,7 +103,7 @@ fn registry(
             )?;
             let token_id = u256_word_hex(e.tokenId);
             let Some(before) = state.v2_token(&raw.emitting_address, &token_id) else {
-                return expiry::tokenless(selected, initial_output, &e);
+                return expiry::tokenless(selected, initial_output, &e, state);
             };
             state.set_v2_expiry(&raw.emitting_address, &token_id, e.newExpiry);
             let transitions = state.refresh_dirty_v2_names(raw.block_timestamp.unix_timestamp());
@@ -200,7 +201,6 @@ fn registry(
                 &raw.data,
                 "ResolverUpdated log is malformed",
             )?;
-            let address = address_hex(e.resolver);
             let mut output = token_event(
                 selected,
                 raw,
@@ -209,24 +209,19 @@ fn registry(
                 e.tokenId,
                 json!({"source_event":"ResolverUpdated","resolver":nullable_address(e.resolver),"sender":address_hex(e.sender)}),
             )?;
-            let aliases = state.set_v2_resolver(
+            let aliases = state.write_v2_resolver_link(
                 &raw.emitting_address,
                 &u256_word_hex(e.tokenId),
-                (e.resolver != Address::ZERO).then(|| address.clone()),
+                (e.resolver != Address::ZERO).then(|| address_hex(e.resolver)),
             );
             let protected_tokens =
                 state.live_v2_resolver_tokens_sharing(&raw.emitting_address, &aliases);
             let protected = topology::resolver_discovery_keys(raw, None, &protected_tokens)?;
             append_resolver_discovery_closures(&mut output, raw, None, &aliases, &protected)?;
-            output.discovery.push(DiscoveryDraft::Edge {
-                edge_kind: "resolver".to_owned(),
-                to_address: address,
-                admission_basis: "protocol_event".to_owned(),
-                observation_key: discovery_observation_key(raw, e.tokenId, true),
-            });
+            reachability::push_resolver_edge(&mut output, selected, state, raw, &e);
             Ok(output)
         }
-        "TokenResource" => transfer::token_resource(selected, raw, state),
+        "TokenResource" => transfer::pointer_link::token_resource(selected, raw, state),
         "TransferSingle" => transfer::transfer_single(selected, raw, state),
         "TransferBatch" => transfer::transfer_batch(selected, raw, state),
         "EACRolesChanged" => transfer::permission(selected, raw, state),
@@ -285,6 +280,9 @@ fn registry(
         name => bail!("unsupported ENSv2 registry event {name}"),
     }?;
     initial_output.append(&mut output);
+    initial_output
+        .discovery
+        .extend(reachability::reachability_drafts(state)?);
     Ok(initial_output)
 }
 fn label_event(
@@ -322,9 +320,7 @@ fn label_event(
             json!({"source_event":"LabelReserved","expiry":e.expiry,"sender":address_hex(e.sender)}),
         )
     };
-    if keccak256(&label) != label_hash {
-        bail!("{} label does not hash to labelHash", selected.event.name);
-    }
+    crate::evm_abi::ensure_label_hash(&label, label_hash, &selected.event.name)?;
     let decoded_label = decoded_label(&label);
     let surface_label = admitted_label(&label);
     let kind = if registered {
@@ -431,13 +427,13 @@ fn label_event(
     if let (Some(upstream_resource), Some(resource_id)) =
         (linked.upstream_resource.as_ref(), linked.resource_id)
     {
+        // A restore reads resource, lineage and registration from this row. The live token matches.
+        let token_lineage_id = linked.token_lineage_id.map(|id| id.to_string());
         event_state = merge(
             event_state,
-            json!({
-                "upstream_resource":upstream_resource,
-                "resource_id":resource_id.to_string(),
-            }),
+            json!({"upstream_resource":upstream_resource,"resource_id":resource_id.to_string(),"token_lineage_id":token_lineage_id}),
         );
+        state.set_v2_registration(&raw.emitting_address, &token_id, event_state.clone());
     }
     let mut output = single_event(kind, name_id.clone(), linked.resource_id, event_state);
     if let Some(resource_id) = linked.resource_id {

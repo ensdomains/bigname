@@ -130,7 +130,7 @@ pub(super) fn raw_name_observation(
     raw_name: &[u8],
     source_kind: &str,
 ) -> (Vec<LabelDraft>, Vec<ShadowNameDraft>) {
-    if raw_name.is_empty() {
+    if raw_name.is_empty() || super::common::exceeds_name_segment_cap(raw_name) {
         return (Vec::new(), Vec::new());
     }
     let raw_labels = raw_name
@@ -212,6 +212,17 @@ pub(super) enum DiscoveryDraft {
         admission_basis: String,
         observation_key: String,
     },
+    /// An ENSv2 registry token's resolver pointer, opened or closed when the registry's
+    /// reachability changes. It runs from that registry, whichever log or block boundary moved it.
+    RegistryResolverEdge {
+        registry: String,
+        observation_key: String,
+        to_address: String,
+    },
+    RegistryResolverClose {
+        registry: String,
+        observation_key: String,
+    },
     /// A proxy announcing its implementation. Admits the proxy as a resolver only when the
     /// implementation is declared in a same-deployment `resolver_implementations` list.
     ResolverAnnouncement {
@@ -273,7 +284,7 @@ pub(super) fn reconcile_block(
     committed_state: &super::state::State,
     block_state: &mut super::state::State,
     output: &mut super::model::BatchOutput,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<super::migration::UnwrappedVerdict>> {
     v1::reconcile_block(
         catalog,
         block,

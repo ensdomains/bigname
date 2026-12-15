@@ -8,6 +8,9 @@ mod catalogue_count_plans;
 #[cfg(test)]
 mod catalogue_count_tests;
 mod catalogue_direct_count;
+mod catalogue_fence;
+#[cfg(test)]
+mod catalogue_fence_tests;
 #[cfg(test)]
 mod catalogue_layout_tests;
 #[cfg(test)]
@@ -25,6 +28,8 @@ pub use entry::{
 mod matches;
 #[cfg(test)]
 mod plan_tests;
+#[cfg(test)]
+mod restatement_tests;
 pub(crate) mod seams;
 mod source;
 mod walk;
@@ -46,6 +51,22 @@ struct AddressRead<'a> {
     canonical_only: bool,
     published: Option<&'a BTreeMap<String, i64>>,
     catalogue: bool,
+    /// An authoritative walk whose restatement rule reads the catalogue's name set
+    /// (`duplicates.rs` `WalkNames::Catalogue`): the exact recount of a catalogue page.
+    catalogue_names: bool,
+}
+
+impl AddressRead<'_> {
+    /// The read that recounts a catalogue page's exact `total_count`: the authoritative walk,
+    /// whose events and validation are exact, with the page's own name set, so the count leaves
+    /// out exactly the restatements the page leaves out.
+    fn exact_recount(self) -> Self {
+        Self {
+            catalogue: false,
+            catalogue_names: true,
+            ..self
+        }
+    }
 }
 
 /// A single possible reason an event belongs to an address. This carries no event payload,
@@ -145,11 +166,13 @@ pub(super) async fn load_page_on(
     let read = AddressRead {
         address,
         namespace,
-        relations,
+        // An empty relation list filters nothing, as `None` does, for every reader below.
+        relations: relations.filter(|relations| !relations.is_empty()),
         scope,
         canonical_only: true,
         published: options.publication_block_bounds.as_ref(),
         catalogue,
+        catalogue_names: false,
     };
     let filter = EventHistoryReadFilter::default().with_page_options(options);
     let mut membership = matches::Membership::new();
@@ -202,15 +225,25 @@ pub(super) async fn load_page_on(
     let count_limit = match summary_mode {
         HistorySummaryMode::None => Some(0),
         HistorySummaryMode::Count => None,
-        HistorySummaryMode::CappedCount(cap) => Some(u64::try_from(
-            i64::try_from(cap.saturating_add(1))
-                .context("history total_count cap exceeds SQL limit")?,
-        )?),
+        HistorySummaryMode::CappedCount(cap) | HistorySummaryMode::StoredOrCapped(cap) => {
+            Some(u64::try_from(
+                i64::try_from(cap.saturating_add(1))
+                    .context("history total_count cap exceeds SQL limit")?,
+            )?)
+        }
         HistorySummaryMode::Full => {
             anyhow::bail!("bounded address history requires count-only summary")
         }
     };
-    let count_outcome = if catalogue {
+    // Every probe tests the emitter on its rows, so a contract that emitted nothing would read the
+    // address's whole history to find no row. One probe of the emitter's own index settles it.
+    let emitter_silent = match filter.contract_address.as_deref() {
+        Some(contract) => !emitter_has_events(transaction, contract).await?,
+        None => false,
+    };
+    let count_outcome = if emitter_silent {
+        catalogue_count::CountOutcome::Exact(0)
+    } else if catalogue {
         catalogue_count::count(transaction, &read, &filter, summary_mode).await?
     } else {
         catalogue_count::CountOutcome::Unknown
@@ -228,28 +261,28 @@ pub(super) async fn load_page_on(
         },
     );
     let page_timer = seams::Timer::new("address_history_page_walk_micros");
-    walk::collect(
-        transaction,
-        &read,
-        &filter,
-        keyset.as_ref(),
-        None,
-        &mut membership,
-        &mut output,
-    )
-    .await?;
+    if !emitter_silent {
+        walk::collect(
+            transaction,
+            &read,
+            &filter,
+            keyset.as_ref(),
+            None,
+            &mut membership,
+            &mut output,
+        )
+        .await?;
+    }
     drop(page_timer);
     let total = if let Some(count) = proved_count {
         count
     } else if authoritative_count {
         // Mixed exact counts must exhaust eligibility. The existing authoritative cursor
         // enumerates it once, avoiding a new planned portal for every catalogue prefix.
-        // Its filters, publication bounds and validation share this repeatable-read snapshot.
+        // Its filters, publication bounds and validation share this repeatable-read snapshot,
+        // and it reads the page's name set, so it leaves out the restatements the page does.
         let _timer = seams::Timer::new("address_history_exact_cursor_micros");
-        let authoritative = AddressRead {
-            catalogue: false,
-            ..read
-        };
+        let authoritative = read.exact_recount();
         let mut count = walk::Accumulator::new(0, None);
         walk::collect(
             transaction,
@@ -311,7 +344,34 @@ pub(super) async fn load_page_on(
             manifest_versions: Vec::new(),
             chain_position_samples: Vec::new(),
             last_updated: None,
+            count_cap: summary_mode.cap(),
         }),
         interpret_redo_fence: fence.cloned(),
     })
+}
+
+/// Whether `contract` emitted any readable event, by the leading key of
+/// `normalized_events_emitter_history_idx` and the terms that index is partial on. The walk's
+/// filters imply all three, so `false` means no row of any page can match.
+async fn emitter_has_events(
+    connection: &mut sqlx::PgConnection,
+    contract: &str,
+) -> anyhow::Result<bool> {
+    use anyhow::Context;
+
+    let emitted = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM normalized_events ne
+         WHERE lower(ne.raw_fact_ref ->> 'emitting_address') = $1
+           AND ne.raw_fact_ref ->> 'emitting_address' IS NOT NULL
+           AND ne.canonicality_state IN ('canonical', 'safe', 'finalized'))",
+    )
+    .bind(contract)
+    .persistent(false)
+    .fetch_one(connection)
+    .await
+    .context("failed to probe the requested contract's events")?;
+    if !emitted {
+        seams::count("contract_without_events", 1);
+    }
+    Ok(emitted)
 }

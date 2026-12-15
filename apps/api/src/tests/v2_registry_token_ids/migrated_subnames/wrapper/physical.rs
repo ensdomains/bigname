@@ -10,7 +10,7 @@ const LEAF: &str = "leaf.native105.eth";
 const DEEP: &str = "deep.branch.native105.eth";
 const RESET: &str = "reset.branch.native105.eth";
 const SIDE_DEEP: &str = "deep.side105.eth";
-const USER: &str = "0x9bd8a88719068d09ecee662f36c0e3856708366a";
+const USER: &str = "0xfbf40d9eb1938c88609144c0307343a0ff42d1f1";
 const X: &str = "0x0000000000000000000000000000000000001055";
 const T: u64 = RESERVATION_EXPIRY;
 
@@ -595,8 +595,15 @@ async fn empty_clock(database: &TestDatabase, block: i64, clock: u64) -> Result<
     seed_and_run_with(database, &[], block, block, &[], Some(clock as i64)).await
 }
 
+/// `tokio::test` pins a test's future on the 2 MiB test-thread stack. This test's future is the
+/// largest in the module, and its deepest call comes within a few KiB of the limit, so its body
+/// runs boxed.
 #[tokio::test]
 async fn migrated_subname_canonical_expiry_moves_the_registry_to_its_live_mount() -> Result<()> {
+    Box::pin(canonical_expiry_moves_the_registry_to_its_live_mount()).await
+}
+
+async fn canonical_expiry_moves_the_registry_to_its_live_mount() -> Result<()> {
     eprintln!(
         "TYR105 physical fingerprint {}",
         bigname_content_hash::INTERPRETER_CONTENT_HASH

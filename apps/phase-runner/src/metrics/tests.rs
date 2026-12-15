@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use bigname_ingest::RpcCountKind;
 
 use super::*;
@@ -40,6 +42,7 @@ fn registers_the_pipeline_metric_families_with_build_identity() -> Result<()> {
         chain_id: "ethereum-mainnet".to_owned(),
         observed_head_block_number: Some(104),
         publication_block_number: Some(100),
+        publication_gap_blocks: Some(0),
     }]);
     metrics
         .universal_resolver
@@ -66,6 +69,7 @@ fn registers_the_pipeline_metric_families_with_build_identity() -> Result<()> {
         "# TYPE phase_runner_served_publication_block gauge",
         "# TYPE phase_runner_universal_resolver_cut_over gauge",
         "# TYPE phase_runner_universal_resolver_unadmitted gauge",
+        "# TYPE phase_runner_walk_index_capacity_blocked gauge",
     ] {
         assert!(scrape.contains(metric_type), "missing {metric_type}");
     }
@@ -76,6 +80,7 @@ fn registers_the_pipeline_metric_families_with_build_identity() -> Result<()> {
     for gauge in [
         "phase_runner_universal_resolver_cut_over",
         "phase_runner_universal_resolver_unadmitted",
+        "phase_runner_walk_index_capacity_blocked",
     ] {
         let line = format!("{gauge}{{chain=\"ethereum-mainnet\"}} 0\n");
         assert!(
@@ -85,6 +90,29 @@ fn registers_the_pipeline_metric_families_with_build_identity() -> Result<()> {
     }
     assert!(scrape.contains("build_sha="));
     assert!(scrape.contains("interpreter_content_hash="));
+    Ok(())
+}
+
+#[test]
+fn exports_a_walk_index_rebuild_blocked_on_storage_capacity() -> Result<()> {
+    let loop_heartbeat = RunnerLoopHeartbeat::default();
+    let metrics =
+        PipelineMetrics::new(900, loop_heartbeat.clone(), RunnerPhaseProgress::default())?;
+    let line = |value: i64| {
+        format!("phase_runner_walk_index_capacity_blocked{{chain=\"ethereum-mainnet\"}} {value}\n")
+    };
+    for (blocked, value) in [(false, 0), (true, 1), (false, 0)] {
+        loop_heartbeat.set_walk_index_capacity_blocked("ethereum-mainnet", blocked);
+        metrics.apply_rows(&[metric_row("interpret")])?;
+        let scrape = metrics.registry.encode()?;
+        assert!(scrape.contains(&line(value)), "{scrape}");
+    }
+    metrics.apply_rows(&[])?;
+    let scrape = metrics.registry.encode()?;
+    assert!(
+        !scrape.contains("phase_runner_walk_index_capacity_blocked{"),
+        "a removed chain's gauge is removed: {scrape}"
+    );
     Ok(())
 }
 
@@ -214,10 +242,13 @@ fn served_gauges_reconcile_chains_the_query_no_longer_returns() -> Result<()> {
         RunnerLoopHeartbeat::default(),
         RunnerPhaseProgress::default(),
     )?;
-    metrics.served_lag.configure(&[
-        "project-row-gone".to_owned(),
-        "configured-emptied".to_owned(),
-    ]);
+    metrics.served_lag.configure(
+        &[
+            "project-row-gone".to_owned(),
+            "configured-emptied".to_owned(),
+        ],
+        0,
+    );
     let phase = |chain: &str, phase: &str| PhaseMetricRow {
         chain_id: chain.to_owned(),
         ..metric_row(phase)
@@ -226,6 +257,7 @@ fn served_gauges_reconcile_chains_the_query_no_longer_returns() -> Result<()> {
         chain_id: chain.to_owned(),
         observed_head_block_number: Some(104),
         publication_block_number: Some(100),
+        publication_gap_blocks: Some(0),
     };
     metrics.apply_rows(&[
         phase("configured-emptied", "project"),
@@ -651,6 +683,68 @@ fn ingest_rpc_counters_follow_the_engine_totals() -> Result<()> {
         "phase_runner_ingest_rpc_requests_total{chain=\"ethereum-mainnet\",outcome=\"ok\",source=\"primary\"} 3\n",
         "phase_runner_ingest_rpc_calls_total{chain=\"ethereum-mainnet\",method=\"eth_getTransactionReceipt\",source=\"primary\"} 258\n",
         "phase_runner_ingest_provider_null_results_total{chain=\"ethereum-mainnet\",method=\"eth_getTransactionReceipt\",source=\"primary\"} 2\n",
+    ] {
+        assert!(scrape.contains(line), "missing {line}");
+    }
+    Ok(())
+}
+
+#[test]
+fn interpret_inconsistent_log_skips_add_up_across_committed_batches() -> Result<()> {
+    let metrics = PipelineMetrics::new(
+        900,
+        RunnerLoopHeartbeat::default(),
+        RunnerPhaseProgress::default(),
+    )?;
+    let feed = RunnerMetricsFeed::default();
+    feed.interpret_inconsistent_log_skips(
+        "ethereum-sepolia",
+        &BTreeMap::from([("label_hash_mismatch", 2), ("token_resource_conflict", 1)]),
+    );
+    metrics.apply_feed(&feed);
+    feed.interpret_inconsistent_log_skips(
+        "ethereum-sepolia",
+        &BTreeMap::from([("label_hash_mismatch", 1)]),
+    );
+    feed.interpret_inconsistent_log_skips("ethereum-sepolia", &BTreeMap::new());
+    metrics.apply_feed(&feed);
+
+    let scrape = metrics.registry.encode()?;
+    for line in [
+        "# TYPE phase_runner_interpret_inconsistent_log_skips_total counter",
+        "phase_runner_interpret_inconsistent_log_skips_total{chain=\"ethereum-sepolia\",site=\"label_hash_mismatch\"} 3\n",
+        "phase_runner_interpret_inconsistent_log_skips_total{chain=\"ethereum-sepolia\",site=\"token_resource_conflict\"} 1\n",
+    ] {
+        assert!(scrape.contains(line), "missing {line}");
+    }
+    Ok(())
+}
+
+#[test]
+fn interpret_migration_activation_refusals_add_up_across_committed_batches() -> Result<()> {
+    let metrics = PipelineMetrics::new(
+        900,
+        RunnerLoopHeartbeat::default(),
+        RunnerPhaseProgress::default(),
+    )?;
+    let feed = RunnerMetricsFeed::default();
+    let clause = "complete ENSv2 successor";
+    feed.interpret_migration_activation_refusals(
+        "ethereum-sepolia",
+        &BTreeMap::from([(clause.to_owned(), 2)]),
+    );
+    metrics.apply_feed(&feed);
+    feed.interpret_migration_activation_refusals(
+        "ethereum-sepolia",
+        &BTreeMap::from([(clause.to_owned(), 1)]),
+    );
+    feed.interpret_migration_activation_refusals("ethereum-sepolia", &BTreeMap::new());
+    metrics.apply_feed(&feed);
+
+    let scrape = metrics.registry.encode()?;
+    for line in [
+        "# TYPE phase_runner_interpret_migration_activation_refusals_total counter",
+        "phase_runner_interpret_migration_activation_refusals_total{chain=\"ethereum-sepolia\",clause=\"complete ENSv2 successor\"} 3\n",
     ] {
         assert!(scrape.contains(line), "missing {line}");
     }

@@ -9,6 +9,9 @@
 #[allow(dead_code)]
 mod support;
 
+#[path = "bounded_adoption/migration.rs"]
+mod migration;
+
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -23,6 +26,7 @@ use alloy_sol_types::{SolEvent, sol};
 use anyhow::{Context, Result, ensure};
 use bigname_interpret::AdaptiveBatchConfig;
 use bigname_manifests::{load_repository, sync_schema_v2_repository};
+use bigname_test_support::fixture_logs::allow_unmatched_in;
 use phase_runner::{
     CREATE_STAMP, EXTEND_STAMP, INTERPRETER_CONTENT_HASH, PROJECTION_CONTENT_HASH,
     REQUIRED_REDO_PREFIX,
@@ -90,7 +94,7 @@ const INTERPRET_TABLES: [&str; 13] = [
 /// rows are keyed upserts, so the family half of the snapshot catches only content changes: a
 /// Project start too low shows in the recorded driver request and in the repair record's trusted
 /// base (row 41).
-const UNDATED: [(&str, &str); 17] = [
+const UNDATED: [(&str, &str); 22] = [
     ("contract_instances", "no block column"),
     ("name_search_documents", "no block column"),
     ("name_search_postings", "no block column"),
@@ -105,9 +109,14 @@ const UNDATED: [(&str, &str); 17] = [
     ("project_lookup_record", "no block column"),
     ("project_lookup_dependency", "no block column"),
     ("project_name_summary", "no block column"),
+    ("project_child_listing", "no block column"),
+    ("project_child_listing_count", "no block column"),
+    ("project_child_preimage_watermark", "no block column"),
+    ("project_address_listing", "no block column"),
     ("project_address_history_anchor", "no block column"),
     ("project_history_source", "no block column"),
     ("project_history_source_edge", "no block column"),
+    ("project_event_count", "no block column"),
     ("project_address_name_index", "no block column"),
     ("project_address_record_node_index", "no block column"),
     ("project_address_record_id_index", "no block column"),
@@ -302,6 +311,16 @@ async fn an_ens_v2_manifest_change_is_refused_whole() -> Result<()> {
             "ens_v2_migration_l1",
             json!([{"role": "migration_controller", "address": SECOND_RESOLVER,
                 "proxy_kind": "none", "start_block": START + 5}]),
+        ),
+        // A further registry implementation pair, two declarations under one repeatable role.
+        (
+            "ens_v2_migration_l1",
+            json!([
+                {"role": "wrapper_registry_implementation", "address": SECOND_RESOLVER,
+                    "proxy_kind": "none", "start_block": START + 5},
+                {"role": "wrapper_registry_implementation", "address": RESOLVER,
+                    "proxy_kind": "none", "start_block": START + 6},
+            ]),
         ),
     ] {
         let planted = fixture.plant_manifest(family, contracts).await?;
@@ -1032,6 +1051,15 @@ async fn a_retired_match_all_family_redoes_from_its_first_watched_log() -> Resul
         resolver_starts_at(profile, START + 30)
     })
     .await?;
+    let _dropped = allow_unmatched_in(
+        fixture.pool(),
+        &[(
+            UNDECLARED,
+            "the retired family's all-emitter watch was this emitter's only admission, and the \
+             test proves the redo drops its log",
+        )],
+    )
+    .await;
     fixture
         .log(START + 5, 0, UNDECLARED, &addr_changed()?)
         .await?;
@@ -1063,6 +1091,15 @@ async fn a_removed_discovery_rule_redoes_from_its_source_floor() -> Result<()> {
         registry_with_resolver_rule(profile, None, START + 30)
     })
     .await?;
+    let _below_role_start = allow_unmatched_in(
+        fixture.pool(),
+        &[(
+            REGISTRY,
+            "the registry is admitted only by its root below the rule's role start, so its \
+             registry-role logs there are dropped on the full pair too",
+        )],
+    )
+    .await;
     fixture
         .log(START + 10, 0, REGISTRY, &new_resolver(RESOLVER)?)
         .await?;
@@ -1122,6 +1159,15 @@ async fn a_removed_rule_after_a_raised_start_redoes_from_the_kept_floor() -> Res
         registry_with_resolver_rule(profile, Some(floor), floor)
     })
     .await?;
+    let _below_floor = allow_unmatched_in(
+        fixture.pool(),
+        &[(
+            REGISTRY,
+            "the test starts the registry's admission above the fixture's registration, so the \
+             full pair drops that log too",
+        )],
+    )
+    .await;
     fixture
         .log(START + 10, 0, REGISTRY, &new_resolver(RESOLVER)?)
         .await?;
@@ -1226,6 +1272,15 @@ async fn a_removed_rule_redoes_from_an_edge_it_produced_below_the_floor() -> Res
         registry_with_resolver_rule(profile, Some(floor), floor)
     })
     .await?;
+    let _below_floor = allow_unmatched_in(
+        fixture.pool(),
+        &[(
+            REGISTRY,
+            "the test starts the registry's admission above the fixture's registration, so the \
+             full pair drops that log too",
+        )],
+    )
+    .await;
     fixture
         .log(START + 10, 0, REGISTRY, &new_resolver(RESOLVER)?)
         .await?;
@@ -2613,8 +2668,8 @@ impl Fixture {
         Ok(())
     }
 
-    /// A redo requested from `START + 1` is refused with the full range and the bounded start
-    /// `from`, not with a reason for keeping the full range.
+    /// A redo requested from the block above the bounded start `from` is refused with the full
+    /// range and `from`, not with a reason for keeping the full range.
     async fn assert_bounded_refusal(&self, token: &str, from: i64) -> Result<()> {
         let run = self.run(Some(token), None);
         let error = run
@@ -2622,7 +2677,7 @@ impl Fixture {
             .redo(
                 &chain()?,
                 RedoPhase::Phase(PhaseName::Interpret),
-                BlockRange::new(START + 1, self.head)?,
+                BlockRange::new(from + 1, self.head)?,
                 CancellationToken::new(),
             )
             .await

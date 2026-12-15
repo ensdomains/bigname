@@ -1,5 +1,6 @@
 use std::{
-    collections::HashMap,
+    any::Any,
+    collections::{BTreeMap, HashMap},
     net::{IpAddr, SocketAddr},
     sync::{
         Arc, Mutex,
@@ -10,9 +11,9 @@ use std::{
 
 use anyhow::{Result, ensure};
 use axum::{
-    BoxError, Router,
+    BoxError, Json, Router,
     error_handling::HandleErrorLayer,
-    extract::{ConnectInfo, Request, State},
+    extract::{ConnectInfo, MatchedPath, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -23,12 +24,19 @@ use tower::{
     ServiceBuilder, limit::GlobalConcurrencyLimitLayer, load_shed::LoadShedLayer,
     timeout::TimeoutLayer,
 };
+use tower_http::catch_panic::CatchPanicLayer;
 
-use crate::ApiError;
+use crate::{
+    ApiError,
+    errors::{ErrorBody, ErrorResponse},
+};
 
 #[path = "bounds/classification.rs"]
 mod classification;
+#[path = "bounds/fill.rs"]
+mod fill;
 use classification::is_verified_execution_request;
+pub(crate) use fill::FillAdmission;
 
 const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;
 const DEFAULT_DB_STATEMENT_TIMEOUT_MS: u64 = 25_000;
@@ -121,6 +129,15 @@ impl ApiBoundsConfig {
             self.request_timeout_ms > 0,
             "BIGNAME_API_REQUEST_TIMEOUT_MS must be greater than zero"
         );
+        ensure!(
+            self.request_timeout_ms <= bigname_storage::MAX_REQUEST_DEADLINE_MS,
+            "BIGNAME_API_REQUEST_TIMEOUT_MS must be at most {} ms: each database connection's \
+             idle_in_transaction_session_timeout is that deadline plus {} ms, and PostgreSQL \
+             accepts at most {} ms",
+            bigname_storage::MAX_REQUEST_DEADLINE_MS,
+            bigname_storage::IDLE_IN_TRANSACTION_MARGIN_MS,
+            i32::MAX
+        );
         if let Some(grace) = self.stop_grace_ms {
             ensure!(
                 grace.saturating_sub(self.request_timeout_ms) >= 5_000,
@@ -185,8 +202,13 @@ where
         .layer(GlobalConcurrencyLimitLayer::new(
             config.health_max_in_flight,
         ));
+    let timeout_ms = config.request_timeout_ms;
+    let on_timeout = move |route: Option<MatchedPath>, error: BoxError| {
+        handle_request_timeout(route, timeout_ms, error)
+    };
     let request_timeout = ServiceBuilder::new()
-        .layer(HandleErrorLayer::new(handle_global_bound_error))
+        .layer(CatchPanicLayer::custom(panic_response))
+        .layer(HandleErrorLayer::new(on_timeout))
         .layer(TimeoutLayer::new(config.request_timeout()));
 
     let bounded_router = bounded_router
@@ -204,14 +226,28 @@ where
         .layer(request_timeout)
 }
 
-async fn handle_global_bound_error(error: BoxError) -> Response {
+async fn handle_request_timeout(
+    route: Option<MatchedPath>,
+    timeout_ms: u64,
+    error: BoxError,
+) -> Response {
     if error.is::<tower::timeout::error::Elapsed>() {
+        tracing::warn!(
+            service = "api",
+            route = route.as_ref().map_or("unmatched", MatchedPath::as_str),
+            timeout_ms,
+            "request exceeded the configured time limit"
+        );
         return bound_error(
             StatusCode::REQUEST_TIMEOUT,
             "request_timeout",
             "request exceeded the configured time limit",
         );
     }
+    handle_global_bound_error(error).await
+}
+
+async fn handle_global_bound_error(error: BoxError) -> Response {
     if error.is::<tower::load_shed::error::Overloaded>() {
         return overloaded_response();
     }
@@ -246,15 +282,20 @@ impl VerifiedExecutionAdmission {
 
 async fn enforce_verified_execution_bounds(
     State(admission): State<VerifiedExecutionAdmission>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
+    let client = client_key(&request, admission.trust_x_forwarded_for);
+    request.extensions_mut().insert(FillAdmission {
+        admission: admission.clone(),
+        client,
+    });
     if !is_verified_execution_request(request.method(), request.uri()) {
         return next.run(request).await;
     }
 
     if let Some(rate_limiter) = admission.rate_limiter.as_ref() {
-        match rate_limiter.check(client_key(&request, admission.trust_x_forwarded_for)) {
+        match rate_limiter.check(client) {
             RateLimitDecision::Allowed => {}
             RateLimitDecision::Limited => return rate_limited_response(),
             RateLimitDecision::TableFull {
@@ -311,6 +352,39 @@ fn bound_error(status: StatusCode, code: &'static str, message: &'static str) ->
         message: message.to_owned(),
     }
     .into_response();
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    response
+}
+
+/// Runs outside the CORS route layer, so it adds the wildcard origin itself, as `bound_error`
+/// does. The payload goes to the log only: panic text can carry file paths and internal values.
+fn panic_response(payload: Box<dyn Any + Send + 'static>) -> Response {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let panic = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("panic payload is not a string");
+    tracing::error!(
+        service = "api",
+        request_id = %request_id,
+        panic,
+        "request handler panicked"
+    );
+    let mut response = (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(ErrorResponse {
+            error: ErrorBody {
+                code: "internal_error".to_owned(),
+                message: "request handler panicked".to_owned(),
+                details: BTreeMap::from([("request_id".to_owned(), request_id)]),
+            },
+        }),
+    )
+        .into_response();
     response.headers_mut().insert(
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
         HeaderValue::from_static("*"),

@@ -1,7 +1,6 @@
 //! The served registration and control values of one name, from its loaded facts. Each function
 //! derives one part of the composed registration or control block from the retained events;
-//! every "latest" is
-//! the latest under the facts' order, the canonical order in every read.
+//! every "latest" is the latest under the facts' order, the canonical order in every read.
 use std::collections::BTreeMap;
 
 use anyhow::Result;
@@ -10,11 +9,11 @@ use serde_json::{Map, Value, json};
 use super::{
     Clock, NameFacts, ShadowName,
     admission::{Authority, Probe, REGISTRAR, StagedName},
-    control::{control_owner, served_owner},
+    control::{control_owner, released_control, served_owner},
     expiry::{choose, classify_expiry, live_entry},
     laterals::{
-        authority_context, expiry_event, latest_event_kind, migrated_lease, registered_at,
-        registrant, registrar_resource,
+        authority_context, expiry_event, implied_registered_at, latest_event_kind, registrant,
+        registrar_resource, registration_start,
     },
     select::select_v2,
     tombstone::deciding_fact,
@@ -74,32 +73,13 @@ fn opt_text(value: Option<&str>) -> Value {
     value.map_or(Value::Null, |text| Value::String(text.to_owned()))
 }
 
-/// The admission inputs of one name: its selection, binding candidates, selected binding,
-/// wrapper modifier and retained events.
+/// The admission inputs of one name (`Authority::of`).
 pub(super) fn authority_of(facts: &NameFacts) -> Authority<'_> {
-    let selection = &facts.input.selection;
-    Authority {
-        name: &facts.input.logical_name_id,
-        selection,
-        candidates: &facts.candidates,
-        lease_candidates: &facts.lease_candidates,
-        binding: selection.surface_binding_id.as_deref().and_then(|id| {
-            facts
-                .candidates
-                .iter()
-                .find(|candidate| candidate.surface_binding_id == id)
-        }),
-        wrapper_modifier: selection
-            .resource_id
-            .as_deref()
-            .and_then(|resource| facts.wrappers.get(resource))
-            .is_some_and(|wrapper| wrapper.has_modifier),
-        events: &facts.events,
-    }
+    Authority::of(facts)
 }
 
 /// Every retained event of the name with its staged name, admission and ENSv2 lifecycle key.
-fn tag<'a>(facts: &'a NameFacts, authority: &Authority<'a>) -> Vec<Tagged<'a>> {
+pub(super) fn tag<'a>(facts: &'a NameFacts, authority: &Authority<'a>) -> Vec<Tagged<'a>> {
     let triple_targets: BTreeMap<String, Option<String>> = facts
         .triples
         .iter()
@@ -147,6 +127,9 @@ pub(super) fn evaluate(facts: &NameFacts, clock: &Clock) -> Result<ShadowName> {
     let tagged = tag(facts, &authority);
 
     let mut trace = Map::new();
+    if let Some(lease) = authority.implied_lease {
+        trace.insert("implied_lease".into(), json!(lease.resource));
+    }
     // A released ENSv2 tombstone serves the fact that decided it, on the tombstone's resource;
     // every other ENSv2 name the registration fold.
     let tombstone = deciding_fact(facts, clock)?;
@@ -270,12 +253,12 @@ pub(super) fn evaluate(facts: &NameFacts, clock: &Clock) -> Result<ShadowName> {
         |tagged| &tagged.event.position,
     )
     .map(|tagged| tagged.event);
-    let registered_at = grant.map_or(Value::Null, |grant| {
-        registered_at(
-            facts,
-            migrated_lease(facts, &tagged, grant).unwrap_or(grant),
-        )
-    });
+    let registered_at = match authority.implied_lease {
+        Some(lease) => implied_registered_at(facts, lease, &tagged, &in_scope, &mut trace),
+        None => grant.map_or(Value::Null, |grant| {
+            registration_start(facts, &tagged, grant).time(facts, &mut trace)
+        }),
+    };
 
     let wrapper_row = event_resource.and_then(|resource| facts.wrappers.get(resource));
     let effective = wrapper_row.map(|row| effective_wrapper(row, clock.timestamp_seconds));
@@ -390,7 +373,11 @@ pub(super) fn evaluate(facts: &NameFacts, clock: &Clock) -> Result<ShadowName> {
             event.released_at.clone()
         }
     });
-    let status = if selection.ownerless_registry {
+    // A cleared ENSv1 registry record does not end the BaseRegistrar lease: an ownerless name
+    // with an implied lease serves it and its holder as owner, with no authority kind, registry
+    // owner or manager.
+    let unleased = super::unleased::of(facts, &authority, &selected, &tagged, &mut trace)?;
+    let status = if unleased {
         json!("unregistered")
     } else {
         match selected_kind {
@@ -433,10 +420,19 @@ pub(super) fn evaluate(facts: &NameFacts, clock: &Clock) -> Result<ShadowName> {
     // the trace records that difference under its own cause.
     let v2_release = selected_kind == Some("RegistrationReleased") && is_v2;
     let mut unreleased = None;
-    if selection.ownerless_registry {
-        for field in ["authority_kind", "authority_key", "registrant", "expiry"] {
-            registration.insert(field.into(), Value::Null);
+    if selection.ownerless_registry || unleased {
+        // The registrant is a lease field: the token holder the lease's registrar rows record.
+        let fields: &[&str] = if unleased {
+            &["authority_kind", "authority_key", "registrant", "expiry"]
+        } else {
+            &["authority_kind", "authority_key"]
+        };
+        for field in fields {
+            registration.insert((*field).into(), Value::Null);
         }
+    }
+    if unleased {
+        // A name that serves no registration has none to lapse.
     } else if selection.released_tombstone {
         registration.insert("authority_kind".into(), Value::Null);
         registration.insert("authority_key".into(), Value::Null);
@@ -516,9 +512,11 @@ pub(super) fn evaluate(facts: &NameFacts, clock: &Clock) -> Result<ShadowName> {
             registration.get("authority_kind").and_then(Value::as_str),
             Some("registrar" | "registry_only")
         );
-    let serves_control =
-        !(selection.ownerless_registry || selection.released_tombstone || v2_release);
-    let owner = served_owner(facts, folded, owner_required && serves_control)?;
+    let serves_control = !(unleased || selection.released_tombstone || v2_release);
+    let lease_control = selection.ownerless_registry && serves_control;
+    // The ownerless profile's zero registry owner names nobody.
+    let owner = served_owner(facts, folded, owner_required && serves_control)?
+        .filter(|_| !selection.ownerless_registry);
     // A wrapper grant's control is built like any other grant's.
     let live_control = || {
         let mut control = Map::new();
@@ -578,7 +576,7 @@ pub(super) fn evaluate(facts: &NameFacts, clock: &Clock) -> Result<ShadowName> {
         control.insert("latest_event_kind".into(), opt_text(owner_kind.as_deref()));
         control
     };
-    let control = if serves_control {
+    let mut control = if serves_control {
         live_control()
     } else {
         Map::from_iter([("status".to_owned(), json!("unregistered"))])
@@ -592,6 +590,8 @@ pub(super) fn evaluate(facts: &NameFacts, clock: &Clock) -> Result<ShadowName> {
         );
     }
     super::canonical::apply(facts, &tagged, clock, &mut registration, &mut trace)?;
+    super::graveyard::apply(facts, &tagged, &mut registration, &mut control);
+    released_control(&registration, &mut control, lease_control);
     Ok(ShadowName {
         registration,
         control,

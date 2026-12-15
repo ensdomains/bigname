@@ -387,3 +387,216 @@ fn events_filter_builds_storage_filter_and_cursor_filters() {
         None
     );
 }
+
+fn summary_mode_for(raw: RawQueryParams) -> HistorySummaryMode {
+    let params = QueryParams::try_from(raw).expect("params must parse");
+    let parsed = parse_events_filter(&params, Some("ens")).expect("filter must parse");
+    events_summary_mode(&params, parsed.anchored)
+}
+
+#[tokio::test]
+async fn events_summary_mode_caps_only_emitter_anchored_opt_ins() {
+    const RESOLVER: &str = "1:0x0000000000000000000000000000000000000abc";
+    const CONTRACT: &str = "0x0000000000000000000000000000000000000abc";
+    let some = |value: &str| Some(value.to_owned());
+    let flag = || some("total_count");
+    let cases = [
+        (
+            "resolver",
+            RawQueryParams {
+                resolver: some(RESOLVER),
+                include: flag(),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::StoredOrCapped(12_345),
+        ),
+        (
+            "contract_address",
+            RawQueryParams {
+                contract_address: some(CONTRACT),
+                include: flag(),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::StoredOrCapped(12_345),
+        ),
+        (
+            "resolver and contract_address",
+            RawQueryParams {
+                resolver: some(RESOLVER),
+                contract_address: some(CONTRACT),
+                include: some("data,raw,total_count"),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::StoredOrCapped(12_345),
+        ),
+        // A record key or a block or time window keeps the row count under the cap.
+        (
+            "resolver and record_key",
+            RawQueryParams {
+                resolver: some(RESOLVER),
+                record_key: some("addr:60"),
+                include: flag(),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::CappedCount(12_345),
+        ),
+        (
+            "contract_address and from_block",
+            RawQueryParams {
+                contract_address: some(CONTRACT),
+                from_block: some("100"),
+                include: flag(),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::CappedCount(12_345),
+        ),
+        (
+            "contract_address and to_block",
+            RawQueryParams {
+                contract_address: some(CONTRACT),
+                to_block: some("100"),
+                include: flag(),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::CappedCount(12_345),
+        ),
+        (
+            "resolver and from_timestamp",
+            RawQueryParams {
+                resolver: some(RESOLVER),
+                from_timestamp: some("1700000100"),
+                include: flag(),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::CappedCount(12_345),
+        ),
+        (
+            "resolver and to_timestamp",
+            RawQueryParams {
+                resolver: some(RESOLVER),
+                to_timestamp: some("1700000100"),
+                include: flag(),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::CappedCount(12_345),
+        ),
+        (
+            "resolver and name",
+            RawQueryParams {
+                resolver: some(RESOLVER),
+                name: some("alice.eth"),
+                include: flag(),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::Count,
+        ),
+        (
+            "contract_address and address",
+            RawQueryParams {
+                contract_address: some(CONTRACT),
+                address: some(ADDRESS),
+                include: flag(),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::Count,
+        ),
+        (
+            "name",
+            RawQueryParams {
+                name: some("alice.eth"),
+                include: flag(),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::Count,
+        ),
+        (
+            "registration_id",
+            RawQueryParams {
+                registration_id: some(REGISTRATION_ID),
+                include: flag(),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::Count,
+        ),
+        (
+            "address",
+            RawQueryParams {
+                address: some(ADDRESS),
+                include: flag(),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::Count,
+        ),
+        (
+            "no anchor",
+            RawQueryParams {
+                include: flag(),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::None,
+        ),
+        // Without the flag no read counts, whatever anchors it.
+        (
+            "resolver without the flag",
+            RawQueryParams {
+                resolver: some(RESOLVER),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::None,
+        ),
+        (
+            "contract_address without the flag",
+            RawQueryParams {
+                contract_address: some(CONTRACT),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::None,
+        ),
+        (
+            "name without the flag",
+            RawQueryParams {
+                name: some("alice.eth"),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::None,
+        ),
+        (
+            "registration_id without the flag",
+            RawQueryParams {
+                registration_id: some(REGISTRATION_ID),
+                include: some("data,raw"),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::None,
+        ),
+        (
+            "address without the flag",
+            RawQueryParams {
+                address: some(ADDRESS),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::None,
+        ),
+        (
+            "resolver and name without the flag",
+            RawQueryParams {
+                resolver: some(RESOLVER),
+                name: some("alice.eth"),
+                ..RawQueryParams::default()
+            },
+            HistorySummaryMode::None,
+        ),
+    ];
+    with_emitter_count_cap(12_345, async {
+        for (label, raw, expected) in cases {
+            assert_eq!(summary_mode_for(raw.clone()), expected, "{label}");
+            let walked = match expected {
+                HistorySummaryMode::StoredOrCapped(cap) => HistorySummaryMode::CappedCount(cap),
+                other => other,
+            };
+            let rows_only = with_row_counts_only(async { summary_mode_for(raw) }).await;
+            assert_eq!(rows_only, walked, "{label} with row counts only");
+        }
+    })
+    .await;
+}

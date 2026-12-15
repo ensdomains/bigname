@@ -256,9 +256,9 @@ COMMENT ON COLUMN project_repair_record.reset_sequence IS
 COMMENT ON COLUMN project_repair_record.composed_block IS
     'This value is the block a rebuild''s composition pass composed at, -1 when it composed nothing; null before the pass and for an undo-then-replay. Every rebuild generation above it composes and journals.';
 COMMENT ON COLUMN project_repair_record.compose_stream IS
-    'This value is the composition pass stream under way: 0 names, 1 record nodes, 2 record ids, 4 lookup inventories, 3 history catalogue build, run in that order; null outside a pass.';
+    'This value is the composition pass stream under way: 0 names, 7 address listing leads, 5 child listing parents, 1 record nodes, 2 record ids, 4 lookup inventories, 6 event counts, 3 history catalogue build, run in that order; null outside a pass.';
 COMMENT ON COLUMN project_repair_record.compose_cursor IS
-    'This value is the last key the composition pass committed in its stream: the last resolver and node pair, as a JSON array, in the record node stream, the last resolver and record id pair, as a JSON array, in the record id stream, a lookup name in the lookup inventories stream, and the last step and partition with the partition counts and server version in the history catalogue build; null throughout the names stream, whose workers claim the work list''s names not yet composed, at a stream''s start and outside a pass.';
+    'This value is the last key the composition pass committed in its stream: the last parent, as a JSON array of namespace and node, in the child listing parents stream, the last resolver and node pair, as a JSON array, in the record node stream, the last resolver and record id pair, as a JSON array, in the record id stream, a lookup name in the lookup inventories stream, and the last step and partition with the partition counts and server version in the address listing leads, event count and history catalogue streams; null throughout the names stream, whose workers claim the work list''s names not yet composed, at a stream''s start and outside a pass.';
 COMMENT ON COLUMN project_repair_record.compose_chunks IS
     'This value is how many chunks the latest composition pass committed; zero before a pass. The pass refreshes the planner statistics of the composed tables after 1, 2, 4, 8, ... chunks.';
 COMMENT ON COLUMN project_repair_record.prefix_recorded IS
@@ -338,6 +338,42 @@ COMMENT ON COLUMN project_compose_history_work.event_mask IS
     'This value is the event-kind bit union of the span''s events the catalogue reads, null when the span has none.';
 COMMENT ON COLUMN project_compose_history_work.key_bloom IS
     'This value is the record-key summary union of the span''s events the catalogue reads, null when the span has none.';
+
+CREATE TABLE IF NOT EXISTS project_compose_event_count_work (
+    chain_id text NOT NULL,
+    part smallint NOT NULL,
+    key_partition smallint NOT NULL,
+    anchor_kind smallint NOT NULL,
+    anchor text NOT NULL,
+    namespace text NOT NULL,
+    event_kind text NOT NULL,
+    delta bigint NOT NULL,
+    PRIMARY KEY (chain_id, part, anchor_kind, anchor, namespace, event_kind),
+    CHECK (part >= 0),
+    CHECK (key_partition >= 0),
+    CHECK (anchor_kind BETWEEN 0 AND 2),
+    CHECK (delta > 0)
+);
+CREATE INDEX IF NOT EXISTS project_compose_event_count_work_partition_idx
+    ON project_compose_event_count_work (chain_id, key_partition);
+COMMENT ON TABLE project_compose_event_count_work IS
+    'Project-owned work table of a rebuild''s event count stream: the per-key counts of the events of each block span at or below the pass block, as each block counts its own range. The stream sums them into project_event_count by key partition. The pass''s beginning, the stream''s last partition, the pass end and a family reset clear the chain''s rows.';
+COMMENT ON COLUMN project_compose_event_count_work.chain_id IS
+    'This value is the chain whose rebuild counts the events.';
+COMMENT ON COLUMN project_compose_event_count_work.part IS
+    'This value is the block span whose events this row counts, from 0.';
+COMMENT ON COLUMN project_compose_event_count_work.key_partition IS
+    'This value is the key partition of the anchor, its hashtext under the stream''s partition mask.';
+COMMENT ON COLUMN project_compose_event_count_work.anchor_kind IS
+    'This value is how the anchor reads the events, as project_event_count.anchor_kind holds it.';
+COMMENT ON COLUMN project_compose_event_count_work.anchor IS
+    'This value is the lower-case contract address the anchor kind names.';
+COMMENT ON COLUMN project_compose_event_count_work.namespace IS
+    'This value is the namespace of the counted events.';
+COMMENT ON COLUMN project_compose_event_count_work.event_kind IS
+    'This value is the event kind of the counted events.';
+COMMENT ON COLUMN project_compose_event_count_work.delta IS
+    'This value is the number of the span''s events the key covers.';
 
 CREATE TABLE IF NOT EXISTS project_name_state (
     namespace text NOT NULL,
@@ -1137,7 +1173,7 @@ COMMENT ON COLUMN project_resolver_classification.classification IS
 COMMENT ON COLUMN project_resolver_classification.support_status IS
     'This value is supported or unsupported.';
 COMMENT ON COLUMN project_resolver_classification.unsupported_reason IS
-    'This value is the reason when unsupported: resolver_not_declared, resolver_implementation_unknown, resolver_implementation_not_declared, or resolver_manifest_not_active for a resolver with candidates but no active manifest of its family, which the served build leaves out (one such row per resolver).';
+    'This value is the reason when unsupported: resolver_not_declared, resolver_implementation_unknown, resolver_implementation_not_declared, composite_resolver_not_projected for a declared ENSV2Resolver, or resolver_manifest_not_active for a resolver with candidates but no active manifest of its family, which the served build leaves out (one such row per resolver).';
 COMMENT ON COLUMN project_resolver_classification.manifest_id IS
     'This value is the declaring manifest.';
 COMMENT ON COLUMN project_resolver_classification.manifest_event_id IS
@@ -1171,6 +1207,7 @@ CREATE TABLE IF NOT EXISTS project_registry_pointer (
     CHECK ((transaction_index IS NULL) = (log_index IS NULL))
 );
 CREATE INDEX IF NOT EXISTS project_registry_pointer_resolver_idx ON project_registry_pointer (chain_id, resolver_address);
+CREATE INDEX IF NOT EXISTS project_registry_pointer_resource_idx ON project_registry_pointer (chain_id, resource_id);
 COMMENT ON TABLE project_registry_pointer IS
     'Project-owned ENSv1 registry-node resolver pointer of family F4: the latest ResolverChanged per node, clears included, from the ENSv1 registry, registrar and wrapper families only (record_inventory/mirror.rs:100). A ResolverChanged of another family with no resource, such as a Basenames reverse node pointer, lands in neither F4 nor F5, where the served reverse-claim resolver (builders/primary_names.rs:103-113) reads the latest ResolverChanged at the node from any family.';
 COMMENT ON COLUMN project_registry_pointer.chain_id IS
@@ -1218,6 +1255,7 @@ CREATE TABLE IF NOT EXISTS project_resource_pointer (
     CHECK ((transaction_index IS NULL) = (log_index IS NULL))
 );
 CREATE INDEX IF NOT EXISTS project_resource_pointer_resolver_idx ON project_resource_pointer (chain_id, resolver_address, resource_id);
+CREATE INDEX IF NOT EXISTS project_resource_pointer_namehash_resolver_idx ON project_resource_pointer (chain_id, namehash, resolver_address);
 CREATE INDEX IF NOT EXISTS project_resource_pointer_root_node_idx
     ON project_resource_pointer (chain_id, namespace, namehash)
     WHERE source_family = 'ens_v2_root_l1';
@@ -1609,6 +1647,14 @@ COMMENT ON COLUMN project_resolver_link.record_id IS
     'This value is the linked record id, 0 for an unlink.';
 COMMENT ON COLUMN project_resolver_link.storage_model IS
     'This value is the after-state storage_model.';
+
+-- The resolver links page (load_resolver_links_shadow in
+-- crates/storage/src/families/topology/collections.rs) reads a resolver's links with a
+-- non-zero record in this order from its cursor and stops at the page size, so it needs no
+-- sort. Keep it identical to migrations/20261103130000_project_resolver_link_order_index.sql.
+CREATE INDEX IF NOT EXISTS project_resolver_link_order_idx
+    ON project_resolver_link (chain_id, resolver_address, lpad(record_id, 78, '0'), node)
+    WHERE record_id <> '0';
 
 CREATE TABLE IF NOT EXISTS project_grant (
     chain_id text NOT NULL,
@@ -2421,6 +2467,291 @@ CREATE INDEX IF NOT EXISTS project_name_summary_bound_exempt_order_idx
     WHERE resolver_listing_eligible AND resolver_support_exempt
       AND octet_length(order_name) <= 2000;
 
+-- The child listing family F17 and its counts (crates/project families/derived/children.rs),
+-- with the reverse subregistry lookup and the edge labelhash lookup its work list reads.
+CREATE TABLE IF NOT EXISTS project_child_listing (
+    chain_id text NOT NULL,
+    parent_logical_name_id text NOT NULL,
+    child_logical_name_id text COLLATE "C" NOT NULL,
+    namespace text NOT NULL,
+    display_key text COLLATE "C" NOT NULL,
+    display_name text NOT NULL,
+    namehash text NOT NULL,
+    labelhash text,
+    owner text,
+    registrant text,
+    registry_authority text,
+    lifecycle_shadow boolean NOT NULL,
+    wrapper_held boolean NOT NULL,
+    released_lease boolean NOT NULL,
+    token_holder text,
+    registry_address text,
+    summary_owner text,
+    registration_status text,
+    expires_key numeric NOT NULL,
+    registered_key numeric NOT NULL,
+    recompose_at numeric,
+    unhealed_labelhashes text[] NOT NULL DEFAULT '{}',
+    PRIMARY KEY (chain_id, child_logical_name_id)
+);
+COMMENT ON TABLE project_child_listing IS
+    'Project-owned child listing of family F17: one row per child a parent lists at the publication, composed by the children relation (crates/storage families/topology/children.rs) for the block Project publishes and journalled for undo. The subnames page, the registry labels page and the child counts read it through its indexes.';
+COMMENT ON COLUMN project_child_listing.chain_id IS
+    'This value is the chain.';
+COMMENT ON COLUMN project_child_listing.parent_logical_name_id IS
+    'This value is the parent that lists the child.';
+COMMENT ON COLUMN project_child_listing.child_logical_name_id IS
+    'This value is the child; a child is listed by at most one parent.';
+COMMENT ON COLUMN project_child_listing.namespace IS
+    'This value is the child''s namespace.';
+COMMENT ON COLUMN project_child_listing.display_key IS
+    'This value is the sort and cursor key of the name sort: display_name, cut to its first 500 characters when it is longer than 2000 bytes, compared bytewise.';
+COMMENT ON COLUMN project_child_listing.display_name IS
+    'This value is the child name spelled from chain-observed label preimages only; the served name also applies imported preimages at read.';
+COMMENT ON COLUMN project_child_listing.namehash IS
+    'This value is the child node.';
+COMMENT ON COLUMN project_child_listing.labelhash IS
+    'This value is the child''s labelhash.';
+COMMENT ON COLUMN project_child_listing.owner IS
+    'This value is the owner the child row serves.';
+COMMENT ON COLUMN project_child_listing.registrant IS
+    'This value is the ENSv2 registrant of the child''s registration.';
+COMMENT ON COLUMN project_child_listing.registry_authority IS
+    'This value is the authority a child with no name row serves (ens_v1 or ens_v0).';
+COMMENT ON COLUMN project_child_listing.lifecycle_shadow IS
+    'This value is whether the child''s only surface is a shadow one a NameWrapper or ENSv1 registrar event observed.';
+COMMENT ON COLUMN project_child_listing.wrapper_held IS
+    'This value is whether that lifecycle shadow''s registry owner is the NameWrapper that observed it.';
+COMMENT ON COLUMN project_child_listing.released_lease IS
+    'This value is whether the child has no name surface and its registrar lease has been released.';
+COMMENT ON COLUMN project_child_listing.token_holder IS
+    'This value is the holder of the child''s registrar lease when it has no name surface.';
+COMMENT ON COLUMN project_child_listing.registry_address IS
+    'This value is the ENSv2 registry whose label the child is: its registration''s emitter while that is the parent''s current subregistry; null otherwise.';
+COMMENT ON COLUMN project_child_listing.summary_owner IS
+    'This value is project_name_summary.owner of the child, which the registry labels'' owner filters read.';
+COMMENT ON COLUMN project_child_listing.registration_status IS
+    'This value is project_name_summary.registration_status of the child, which the subnames expiry fence reads.';
+COMMENT ON COLUMN project_child_listing.expires_key IS
+    'This value is project_name_summary.expires_at of the child in Unix seconds, -1 when it has none, the expires_at sort key.';
+COMMENT ON COLUMN project_child_listing.registered_key IS
+    'This value is project_name_summary.registered_at of the child in Unix seconds, -1 when it has none, the registered_at sort key.';
+COMMENT ON COLUMN project_child_listing.recompose_at IS
+    'This value is the first second, in Unix seconds, at which the ENSv1→ENSv2 migration gate stops keeping the child, the second after its NameWrapper expiry; the family step derives the child again at the first block whose time reaches it. Null when the gate does not apply.';
+CREATE INDEX IF NOT EXISTS project_child_listing_name_idx
+    ON project_child_listing
+        (chain_id, parent_logical_name_id, display_key, child_logical_name_id)
+    INCLUDE (registration_status, released_lease, expires_key);
+CREATE INDEX IF NOT EXISTS project_child_listing_expires_idx
+    ON project_child_listing
+        (chain_id, parent_logical_name_id, expires_key, display_key, child_logical_name_id);
+CREATE INDEX IF NOT EXISTS project_child_listing_registered_idx
+    ON project_child_listing
+        (chain_id, parent_logical_name_id, registered_key, display_key, child_logical_name_id);
+CREATE INDEX IF NOT EXISTS project_child_listing_labels_idx
+    ON project_child_listing
+        (chain_id, parent_logical_name_id, registry_address, display_key, child_logical_name_id)
+    WHERE registry_address IS NOT NULL;
+CREATE INDEX IF NOT EXISTS project_child_listing_label_owners_idx
+    ON project_child_listing
+        (chain_id, parent_logical_name_id, registry_address, summary_owner, display_key,
+         child_logical_name_id)
+    WHERE registry_address IS NOT NULL;
+COMMENT ON COLUMN project_child_listing.unhealed_labelhashes IS
+    'This value is the label hashes display_name still spells as [labelhash], the child''s own label first then its parent''s in order, empty when the name is fully spelled; the family step derives again the rows that hold a label a preimage observation names.';
+CREATE INDEX IF NOT EXISTS project_child_listing_recompose_idx
+    ON project_child_listing (chain_id, recompose_at)
+    WHERE recompose_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS project_child_listing_unhealed_idx
+    ON project_child_listing USING gin (unhealed_labelhashes)
+    WHERE unhealed_labelhashes <> '{}';
+CREATE TABLE IF NOT EXISTS project_child_listing_count (
+    chain_id text NOT NULL,
+    parent_logical_name_id text NOT NULL,
+    registry_address text NOT NULL,
+    child_count bigint NOT NULL,
+    PRIMARY KEY (chain_id, parent_logical_name_id, registry_address),
+    CHECK (child_count > 0)
+);
+COMMENT ON TABLE project_child_listing_count IS
+    'Project-owned child counts of family F17: per parent, the number of its project_child_listing rows, and per parent and registry, the number of that registry''s labels. The family step moves them by its own diff in the same block transaction and journals them for undo; a count of zero has no row.';
+COMMENT ON COLUMN project_child_listing_count.chain_id IS
+    'This value is the chain.';
+COMMENT ON COLUMN project_child_listing_count.parent_logical_name_id IS
+    'This value is the parent.';
+COMMENT ON COLUMN project_child_listing_count.registry_address IS
+    'This value is the registry whose labels the row counts, or the empty string for every child of the parent.';
+COMMENT ON COLUMN project_child_listing_count.child_count IS
+    'This value is the number of listed rows the key covers.';
+CREATE TABLE IF NOT EXISTS project_child_preimage_watermark (
+    chain_id text NOT NULL,
+    source_chain_id text NOT NULL,
+    source_block_number bigint NOT NULL,
+    source_input_content_hash text,
+    source_redo_attempt_generation bigint,
+    PRIMARY KEY (chain_id, source_chain_id),
+    CHECK (source_chain_id <> chain_id),
+    CHECK (source_block_number >= -1)
+);
+COMMENT ON TABLE project_child_preimage_watermark IS
+    'Project-owned watermarks of families F17 and F18: per chain and other chain, the highest block of the other chain, at or below its finalized (else safe) block, whose preimage observations the chain''s family step has read, so its stored child names and address listing names heal from labels first observed there. The family step advances it in its own block transaction and journals it for undo; a reset clears it, and a rebuild''s composition pass starts it again.';
+COMMENT ON COLUMN project_child_preimage_watermark.chain_id IS
+    'This value is the chain whose child listing and address listing the watermark heals.';
+COMMENT ON COLUMN project_child_preimage_watermark.source_chain_id IS
+    'This value is the other chain whose preimage observations are read.';
+COMMENT ON COLUMN project_child_preimage_watermark.source_block_number IS
+    'This value is the highest block of the source chain, at or below its finalized (else safe) block, whose preimage observations have been read, or -1 when a changed Interpret revision of the source sends the reading back to block 0.';
+COMMENT ON COLUMN project_child_preimage_watermark.source_input_content_hash IS
+    'This value is the source chain''s Interpret input content hash the watermark was read under.';
+COMMENT ON COLUMN project_child_preimage_watermark.source_redo_attempt_generation IS
+    'This value is the source chain''s Interpret redo attempt generation the watermark was read under.';
+CREATE INDEX IF NOT EXISTS project_parent_subregistry_address_idx
+    ON project_parent_subregistry (chain_id, subregistry_address);
+
+-- The address listing family F18 (crates/project families/derived/address_listing.rs), with
+-- the indexes its pages and the family step's own reads use.
+CREATE TABLE IF NOT EXISTS project_address_listing (
+    chain_id text NOT NULL,
+    address text NOT NULL,
+    logical_name_id text COLLATE "C" NOT NULL,
+    namespace text NOT NULL,
+    display_key text COLLATE "C" NOT NULL,
+    display_name text NOT NULL,
+    normalized_name text COLLATE "C" NOT NULL,
+    parent_normalized_name text COLLATE "C",
+    namehash text NOT NULL,
+    resource_id uuid,
+    token_holder boolean NOT NULL,
+    effective_controller boolean NOT NULL,
+    role_holder boolean NOT NULL,
+    listed boolean NOT NULL,
+    former_owner boolean NOT NULL,
+    registry_child boolean NOT NULL,
+    registry_parent_logical_name_id text COLLATE "C",
+    registration_lead boolean NOT NULL,
+    public_authority text,
+    migrated boolean NOT NULL,
+    expires_key numeric NOT NULL,
+    registered_key numeric NOT NULL,
+    created_key numeric NOT NULL,
+    former_expires_key numeric NOT NULL,
+    token_holder_block bigint,
+    effective_controller_block bigint,
+    role_holder_block bigint,
+    unhealed_labelhashes text[] NOT NULL DEFAULT '{}',
+    PRIMARY KEY (chain_id, address, logical_name_id),
+    CHECK (listed = (token_holder OR effective_controller OR role_holder)),
+    CHECK (listed OR former_owner),
+    CHECK (listed OR NOT registration_lead),
+    CHECK (registry_child = (registry_parent_logical_name_id IS NOT NULL))
+);
+COMMENT ON TABLE project_address_listing IS
+    'Project-owned address listing of family F18: one row per (chain, address, name) that GET /v1/addresses/{address}/names lists for the token holder, effective controller or registry role holder relations, or as the former owner of a lapsed registration, derived at the publication by the relation fold the route composes with (crates/storage families/records/address_relations.rs) and journalled for undo.';
+COMMENT ON COLUMN project_address_listing.chain_id IS
+    'This value is the chain.';
+COMMENT ON COLUMN project_address_listing.address IS
+    'This value is the lower-cased address the row lists the name for.';
+COMMENT ON COLUMN project_address_listing.logical_name_id IS
+    'This value is the name, or the <namespace>:<node> id of a surface-less ENSv1 registry child.';
+COMMENT ON COLUMN project_address_listing.namespace IS
+    'This value is the name''s namespace.';
+COMMENT ON COLUMN project_address_listing.display_key IS
+    'This value is the sort and cursor key of the name sort: display_name, cut to its first 500 characters when it is longer than 2000 bytes, compared bytewise.';
+COMMENT ON COLUMN project_address_listing.display_name IS
+    'This value is the name spelled from chain-observed label preimages only; the served name also applies imported preimages at read.';
+COMMENT ON COLUMN project_address_listing.normalized_name IS
+    'This value is the normalized name under the same spelling, which the q filter matches.';
+COMMENT ON COLUMN project_address_listing.parent_normalized_name IS
+    'This value is normalized_name without its first label, null for a top-level name, which the parent filter matches.';
+COMMENT ON COLUMN project_address_listing.namehash IS
+    'This value is the name''s node.';
+COMMENT ON COLUMN project_address_listing.resource_id IS
+    'This value is the resource the name''s rows stand on: its selected binding''s, an ownerless registry name''s implied lease, or a registry child''s registry-only resource; the registration dedupe groups by it.';
+COMMENT ON COLUMN project_address_listing.token_holder IS
+    'This value is whether the address holds the token_holder relation (served as owner).';
+COMMENT ON COLUMN project_address_listing.effective_controller IS
+    'This value is whether the address holds the effective_controller relation (served as manager).';
+COMMENT ON COLUMN project_address_listing.role_holder IS
+    'This value is whether the address holds an ENSv2 registry role on the name''s selected resource.';
+COMMENT ON COLUMN project_address_listing.listed IS
+    'This value is whether the address holds any of the three relations; a row that is not listed is a former-owner row only.';
+COMMENT ON COLUMN project_address_listing.former_owner IS
+    'This value is whether the address is the owner the name''s lapsed registration had when it ended.';
+COMMENT ON COLUMN project_address_listing.registry_child IS
+    'This value is whether the row is a surface-less ENSv1 registry child, listed as its parent''s subnames serve it.';
+COMMENT ON COLUMN project_address_listing.registry_parent_logical_name_id IS
+    'This value is the parent that lists a registry child row, null on every other row; the family step derives a parent''s registry children again by it.';
+COMMENT ON COLUMN project_address_listing.registration_lead IS
+    'This value is whether the row is the smallest (display_key, logical_name_id) listed row of its address on its resource, the row the registration dedupe keeps when no filter removes it.';
+COMMENT ON COLUMN project_address_listing.public_authority IS
+    'This value is the public authority the name serves (ens_v0, ens_v1 or ens_v2), a registry child''s registry authority, or null.';
+COMMENT ON COLUMN project_address_listing.migrated IS
+    'This value is whether the name''s ENSv2 authority was selected by an ENSv1 to ENSv2 migration proof, which the is_migrated filter reads.';
+COMMENT ON COLUMN project_address_listing.expires_key IS
+    'This value is the expires_at sort value of the composed name in Unix seconds, -1 when it has none.';
+COMMENT ON COLUMN project_address_listing.registered_key IS
+    'This value is the registered_at sort value of the composed name in Unix seconds, -1 when it has none.';
+COMMENT ON COLUMN project_address_listing.created_key IS
+    'This value is the created_at sort value of the composed name in Unix seconds, -1 when it has none.';
+COMMENT ON COLUMN project_address_listing.former_expires_key IS
+    'This value is the served registration expiry the former-owner page sorts by, in Unix seconds, -1 when it has none.';
+COMMENT ON COLUMN project_address_listing.token_holder_block IS
+    'This value is the block of the event that gave the address its token_holder relation, null when the relation has no cited event at or below the publication.';
+COMMENT ON COLUMN project_address_listing.effective_controller_block IS
+    'This value is the block of the event that gave the address its effective_controller relation, null when the relation has no cited event at or below the publication.';
+COMMENT ON COLUMN project_address_listing.role_holder_block IS
+    'This value is the block of the grant that gave the address its role_holder relation, null when the relation has no cited event at or below the publication.';
+COMMENT ON COLUMN project_address_listing.unhealed_labelhashes IS
+    'This value is the label hashes display_name still spells as [labelhash], in name order, empty when the name is fully spelled; the family step spells again the rows that hold a label a preimage observation names.';
+CREATE INDEX IF NOT EXISTS project_address_listing_name_idx
+    ON project_address_listing (address, display_key, logical_name_id, resource_id)
+    INCLUDE (token_holder, effective_controller, role_holder, registration_lead)
+    WHERE listed;
+CREATE INDEX IF NOT EXISTS project_address_listing_expires_idx
+    ON project_address_listing (address, expires_key, logical_name_id, resource_id)
+    INCLUDE (token_holder, effective_controller, role_holder, registration_lead)
+    WHERE listed;
+CREATE INDEX IF NOT EXISTS project_address_listing_registered_idx
+    ON project_address_listing
+        (address, registered_key, logical_name_id, resource_id)
+    INCLUDE (token_holder, effective_controller, role_holder, registration_lead)
+    WHERE listed;
+CREATE INDEX IF NOT EXISTS project_address_listing_created_idx
+    ON project_address_listing (address, created_key, logical_name_id, resource_id)
+    INCLUDE (token_holder, effective_controller, role_holder, registration_lead)
+    WHERE listed;
+CREATE INDEX IF NOT EXISTS project_address_listing_q_idx
+    ON project_address_listing
+        (address, left(normalized_name, 100), display_key, logical_name_id, resource_id)
+    WHERE listed;
+CREATE INDEX IF NOT EXISTS project_address_listing_parent_idx
+    ON project_address_listing
+        (address, md5(parent_normalized_name), display_key, logical_name_id, resource_id)
+    WHERE listed;
+CREATE INDEX IF NOT EXISTS project_address_listing_former_owner_idx
+    ON project_address_listing
+        (address, former_expires_key, namespace,
+         (CASE WHEN octet_length(normalized_name) <= 2000 THEN normalized_name
+               ELSE left(normalized_name, 500) END),
+         namehash)
+    WHERE former_owner;
+CREATE INDEX IF NOT EXISTS project_address_listing_name_work_idx
+    ON project_address_listing (chain_id, logical_name_id);
+CREATE INDEX IF NOT EXISTS project_address_listing_resource_idx
+    ON project_address_listing (chain_id, resource_id, address);
+CREATE INDEX IF NOT EXISTS project_address_listing_registry_parent_idx
+    ON project_address_listing (chain_id, registry_parent_logical_name_id)
+    WHERE registry_child;
+CREATE INDEX IF NOT EXISTS project_address_listing_unhealed_idx
+    ON project_address_listing USING gin (unhealed_labelhashes)
+    WHERE unhealed_labelhashes <> '{}';
+COMMENT ON INDEX project_address_listing_q_idx IS
+    'This index serves the q prefix filter under the name sort. It keys the first 100 characters of normalized_name, so every key fits a btree row however long the name; a reader matches q on that cut as a range and checks the full normalized_name against the whole q, so a q longer than 100 characters filters inside the range of its first 100.';
+COMMENT ON INDEX project_address_listing_parent_idx IS
+    'This index serves the parent filter under the name sort. It keys md5(parent_normalized_name), an equality key of bounded width, because the row carries no parent node and the route matches the parent as normalized text; a reader checks parent_normalized_name itself.';
+COMMENT ON INDEX project_address_listing_former_owner_idx IS
+    'This index serves the former-owner page: expiry, namespace, name, namehash. The name key is normalized_name cut as display_key is cut, to its first 500 characters when it is longer than 2000 bytes, so every key fits a btree row. Two names with the same expiry and namespace whose cut keys are equal, which needs the same first 500 characters, order by namehash.';
+
 COMMENT ON COLUMN project_name_summary.resolver_chain_id IS
     'This value is the chain of the resolver the composed name row serves (declared_summary.resolver.chain_id). It is null when it serves none or the name composes no row.';
 COMMENT ON COLUMN project_name_summary.resolver_address IS
@@ -2456,6 +2787,14 @@ CREATE INDEX IF NOT EXISTS project_name_summary_authority_grace_idx
 
 CREATE INDEX IF NOT EXISTS project_grant_subject_resource_idx
     ON project_grant (subject COLLATE "C", resource_id, scope COLLATE "C");
+
+-- The live ENSv2 EAC resolver grants by holder in resolver scope order, for
+-- GET /v1/resolvers?role_holder=. Advisory: ops/resolver-role-holder-index/README.md.
+CREATE INDEX IF NOT EXISTS project_grant_resolver_role_holder_idx
+    ON project_grant (subject COLLATE "C", scope COLLATE "C")
+    WHERE scope_kind = 'resolver'
+      AND NOT revoked
+      AND grant_source ->> 'source_event' = 'EACRolesChanged';
 
 CREATE INDEX IF NOT EXISTS project_registry_binding_observation_owner_target_idx
     ON project_registry_binding_observation (chain_id, registry_contract, registry_owner, target_resource_id);
@@ -2762,6 +3101,39 @@ CREATE INDEX IF NOT EXISTS project_address_history_current_resource_idx ON proje
 CREATE INDEX IF NOT EXISTS project_history_edge_source_idx ON project_history_source_edge (chain_id, source_kind, source_key, source_resolver);
 
 CREATE INDEX IF NOT EXISTS project_history_edge_resolver_node_idx ON project_history_source_edge (chain_id, pointer_resolver, node);
+
+CREATE TABLE IF NOT EXISTS project_event_count (
+    chain_id text NOT NULL,
+    anchor_kind smallint NOT NULL,
+    anchor text NOT NULL,
+    namespace text NOT NULL,
+    event_kind text NOT NULL,
+    event_count bigint NOT NULL,
+    PRIMARY KEY (chain_id, anchor_kind, anchor, namespace, event_kind),
+    CHECK (anchor_kind BETWEEN 0 AND 2),
+    CHECK (event_count > 0)
+);
+
+COMMENT ON TABLE project_event_count IS
+    'Project-owned stored event counts of family F20: per chain, anchor, namespace and event kind, the number of product-visible normalized events with a block at or below the family publication that the anchor''s event read admits. Each block adds its range''s counts in the family transaction and journals them for undo. A count of zero has no row.';
+
+COMMENT ON COLUMN project_event_count.chain_id IS
+    'This value is the chain every counted event lies on.';
+
+COMMENT ON COLUMN project_event_count.anchor_kind IS
+    'This value is how the anchor reads the event: 0 the anchor emitted it, 1 a ResolverChanged another contract emitted sets the pointer to the anchor, 2 a ResolverChanged another contract emitted clears the pointer from the anchor to another resolver. A resolver''s events are the sum of its three kinds.';
+
+COMMENT ON COLUMN project_event_count.anchor IS
+    'This value is the lower-case contract address the anchor kind names.';
+
+COMMENT ON COLUMN project_event_count.namespace IS
+    'This value is the namespace of the counted events.';
+
+COMMENT ON COLUMN project_event_count.event_kind IS
+    'This value is the event kind of the counted events, product kind or not.';
+
+COMMENT ON COLUMN project_event_count.event_count IS
+    'This value is the number of events the key covers.';
 
 -- Project-owned current lookup facts. NULL core/metadata is an explicitly evaluated absence.
 CREATE TABLE IF NOT EXISTS bigname_phase.project_lookup_name (

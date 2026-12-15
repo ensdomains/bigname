@@ -670,6 +670,18 @@ $$;
 CREATE INDEX IF NOT EXISTS name_surfaces_project_entry_keys_idx ON name_surfaces USING gin(entry_key_hashes(labelhashes));
 CREATE INDEX IF NOT EXISTS name_surfaces_project_path_hash_idx ON name_surfaces(namespace, hash_array_extended(labelhashes, 0));
 
+-- The expiring listing of GET /v1/names with `parent` (storage:families.name.expiring_names)
+-- selects the names one label below the parent by labelhash path. This index keys every
+-- surface by the hash of its parent's path, its labelhashes after the first, each through
+-- entry_key_hashes, so a parent with few names below it is read from here and not from the
+-- expiry window. It is not partial, because PostgreSQL estimates an expression from an
+-- index's statistics only when the index has no predicate, and those statistics send a parent
+-- with many names below it to the expiry index. The statement also compares the labelhashes
+-- themselves, so a hash collision never lists a name. Keep it identical to
+-- migrations/20261104120000_name_surfaces_project_parent_key_index.sql.
+CREATE INDEX IF NOT EXISTS name_surfaces_project_parent_key_idx
+    ON name_surfaces (namespace, hash_array_extended(entry_key_hashes(labelhashes[2:]), 0));
+
 -- Current spelling and lexical membership are derived atomically by Interpret and verified imports.
 CREATE TABLE IF NOT EXISTS name_search_documents (
     search_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -709,6 +721,20 @@ CREATE INDEX IF NOT EXISTS name_search_documents_structural_order_idx
     WHERE spelling_class = 1;
 CREATE INDEX IF NOT EXISTS name_search_documents_class_idx
     ON name_search_documents (namespace, spelling_class, search_id);
+-- A prefix search of a dense class (storage:families.name.search_candidates.prefix1 to
+-- prefix3) reads the bucket of the first k characters of the prefix. Equality on the class and
+-- the bucket leaves the entries in page order, under the database collation, so the page limit
+-- ends the scan. No other index on this table gives a LIKE prefix a range under a collation
+-- other than C.
+CREATE INDEX IF NOT EXISTS name_search_documents_prefix1_idx
+    ON name_search_documents (spelling_class, left(name, 1), name, namespace, namehash)
+    WHERE spelling_class IN (0, 1);
+CREATE INDEX IF NOT EXISTS name_search_documents_prefix2_idx
+    ON name_search_documents (spelling_class, left(name, 2), name, namespace, namehash)
+    WHERE spelling_class IN (0, 1);
+CREATE INDEX IF NOT EXISTS name_search_documents_prefix3_idx
+    ON name_search_documents (spelling_class, left(name, 3), name, namespace, namehash)
+    WHERE spelling_class IN (0, 1);
 CREATE TABLE IF NOT EXISTS name_search_postings (
     namespace text NOT NULL,
     spelling_class smallint NOT NULL CHECK (spelling_class BETWEEN 0 AND 2),

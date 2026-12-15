@@ -64,7 +64,7 @@ pub enum ChildrenCurrentOrder {
 }
 
 /// Page-narrowing controls for declared direct child page reads. `q` is caller-normalized text
-/// compared byte-wise against the served child name as a prefix or a substring; `include_expired=false` omits
+/// compared byte-wise against the stored child name as a prefix or a substring; `include_expired=false` omits
 /// children whose published registration is expired or released, plus children whose expiry
 /// is earlier than an optionally supplied fixed evaluation time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -89,15 +89,8 @@ impl Default for ChildrenCurrentPageFilter<'_> {
     }
 }
 
-impl ChildrenCurrentPageFilter<'_> {
-    /// True when the page admits every row the per-parent summary counts.
-    pub const fn admits_every_child(&self) -> bool {
-        self.q.is_none() && self.include_expired
-    }
-}
-
 /// Sort-specific keyset position for declared direct child page reads. The name sort orders by
-/// the served name the cursor already carries, so it needs no value of its own; the timestamp
+/// the stored name key the cursor already carries, so it needs no value of its own. The timestamp
 /// sorts carry the row's (possibly absent) timestamp.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ChildrenCurrentSortValue {
@@ -106,8 +99,10 @@ pub enum ChildrenCurrentSortValue {
 }
 
 /// Storage-local keyset cursor for declared direct child collection reads. Every sort breaks ties
-/// by served name and then by child id, so the page order is stable and readable whatever the
-/// sort; the name is therefore part of every cursor.
+/// by the stored name key (`project_child_listing.display_key`) and then by child id, so the
+/// page order is stable whatever the sort and the key is part of every cursor.
+/// `canonical_display_name` holds that key, which is the stored name unless the name is longer
+/// than 2,000 bytes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChildrenCurrentKeysetCursor {
     pub sort_value: ChildrenCurrentSortValue,
@@ -126,14 +121,14 @@ pub struct ChildrenCurrentSummary {
     pub last_recomputed_at: Option<OffsetDateTime>,
 }
 
-/// Bounded declared direct child page plus full-filter summary metadata.
+/// Bounded declared direct child page and its total.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChildrenCurrentPage {
-    /// Exact number of children admitted by the page filters, before its cursor.
+    /// Exact number of children admitted by the page filters, before its cursor. A page read
+    /// with a total cap stops counting at `cap + 1`, so a total above the cap reads `cap + 1`.
     pub total_count: u64,
     pub rows: Vec<ChildrenCurrentRow>,
     pub next_cursor: Option<ChildrenCurrentKeysetCursor>,
-    pub summary: ChildrenCurrentSummary,
 }
 
 /// A registry labels page's filter on the owner each label serves: the owner of the label's

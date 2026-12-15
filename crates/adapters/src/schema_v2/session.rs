@@ -1,6 +1,8 @@
 #[path = "session_interpret.rs"]
 mod interpret;
 use interpret::interpret_loaded;
+#[cfg(test)]
+pub(super) use interpret::{block_passes, migration_observation_count, reset_block_passes};
 #[path = "session_transaction.rs"]
 mod transaction;
 #[path = "session_wrapper.rs"]
@@ -60,6 +62,16 @@ impl AdapterSessionRestore {
         &mut self,
         events: Vec<super::PriorEventInput>,
     ) -> anyhow::Result<()> {
+        let latest_v2_delta = self.apply_prior_event_rows(events)?;
+        self.settle_prior_events(latest_v2_delta)
+    }
+
+    /// `apply_prior_events` without its settle, for a restore that arrives in several calls:
+    /// returns the latest ENSv2 topology timestamp among `events` for `settle_prior_events`.
+    pub(super) fn apply_prior_event_rows(
+        &mut self,
+        events: Vec<super::PriorEventInput>,
+    ) -> anyhow::Result<Option<i64>> {
         if let Some(event) = events.iter().find(|event| event.chain_id != self.chain_id) {
             bail!(
                 "restored event for chain {} cannot enter adapter session for chain {}",
@@ -67,9 +79,15 @@ impl AdapterSessionRestore {
                 self.chain_id
             );
         }
-        self.state.restore_prior_event_chunk(events);
-        self.state.ensure_restore_succeeded()?;
-        Ok(())
+        Ok(self.state.restore_prior_event_rows(events))
+    }
+
+    pub(super) fn settle_prior_events(
+        &mut self,
+        latest_v2_delta: Option<i64>,
+    ) -> anyhow::Result<()> {
+        self.state.settle_restored_prior_events(latest_v2_delta);
+        self.state.ensure_restore_succeeded()
     }
 
     pub(super) fn include_v2_topology_timestamp(&mut self, at: Option<time::OffsetDateTime>) {
@@ -413,6 +431,7 @@ fn interpret_raw(
     output: &mut BatchOutput,
     migration_observations: &mut Vec<super::protocol::MigrationObservation>,
     transactions: &TransactionIndex,
+    self_targets: &mut Vec<super::discovery::SelfTarget>,
 ) -> anyhow::Result<bool> {
     let Some(selected) = catalog.select(raw)? else {
         return Ok(false);
@@ -429,15 +448,22 @@ fn interpret_raw(
         .flatten();
     // Some protocol paths advance time-derived state before reaching their event-specific
     // decoder. Interpret each log on a structurally shared candidate and commit it only after the
-    // whole protocol dispatch succeeds, so a non-fatal malformed log cannot change retained state.
+    // whole protocol dispatch succeeds, so a skipped malformed or inconsistent log cannot change
+    // retained state.
     let mut candidate_state = state.clone();
     let mut interpreted =
         match super::protocol::interpret(&selected, raw, &mut candidate_state, registrar_context) {
             Ok(interpreted) => interpreted,
             Err(error)
-                if crate::evm_abi::is_malformed_event_log(&error)
-                    && !selected.manifest_declared_emitter =>
+                if !selected.manifest_declared_emitter
+                    && (crate::evm_abi::is_malformed_event_log(&error)
+                        || crate::evm_abi::inconsistent_event_log_site(&error).is_some()) =>
             {
+                let inconsistency_site = crate::evm_abi::inconsistent_event_log_site(&error);
+                let decode_context = inconsistency_site.map_or_else(
+                    || error.to_string(),
+                    |site| format!("inconsistent {site}: {error:#}"),
+                );
                 output.decode_skips.push(super::DecodeSkip {
                     chain_id: raw.chain_id.clone(),
                     block_hash: raw.block_hash.clone(),
@@ -448,7 +474,8 @@ fn interpret_raw(
                     source_family: selected.source.source_family.clone(),
                     selection_topic0: selected.event.topic0.clone(),
                     match_all: selected.match_all,
-                    decode_context: error.to_string(),
+                    decode_context,
+                    inconsistency_site,
                 });
                 return Ok(true);
             }
@@ -499,6 +526,7 @@ fn interpret_raw(
         interpreted.discovery,
         state,
         output,
+        self_targets,
     )?;
     if let Some(migration_source) = registrar_migration_source {
         migration_observations.extend(interpreted.migration_observations);

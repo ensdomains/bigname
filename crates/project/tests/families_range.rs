@@ -770,8 +770,8 @@ async fn a_range_rebuild_resumes_after_a_stop_and_equals_the_follow() -> Result<
 // Ranges double from one block only right after the reset: a run that resumes a rebuild starts
 // with a range as large as its budget. With a budget of eight, the first run commits [10],
 // [11, 12], [13 to 16] and [17]; the second commits [18 to 25] as one range. The third commits
-// [26 to 29] and the first four of the composition pass's ten steps, and the fourth the other
-// six and the target.
+// [26 to 29] and the first four of the composition pass's thirteen steps, the fourth the next
+// eight, and the fifth the pass's end and the target.
 #[tokio::test]
 async fn a_resumed_range_rebuild_starts_with_a_range_of_its_whole_budget() -> Result<()> {
     let fixture = Fixture::new("families_range_resume_size", 40).await?;
@@ -805,8 +805,14 @@ async fn a_resumed_range_rebuild_starts_with_a_range_of_its_whole_budget() -> Re
     let fourth = fixture.apply_with(30, FamilyMode::Normal, &options).await?;
     assert_eq!(
         (fourth.blocks, fourth.ranges, fourth.compose_chunks),
-        (1, 0, 6),
-        "the rest of the composition pass, then the target on its own"
+        (0, 0, 8),
+        "the next eight steps of the composition pass"
+    );
+    let fifth = fixture.apply_with(30, FamilyMode::Normal, &options).await?;
+    assert_eq!(
+        (fifth.blocks, fifth.ranges, fifth.compose_chunks),
+        (1, 0, 1),
+        "the pass's end, then the target on its own"
     );
     assert_eq!(fixture.journalled_blocks().await?, vec![29, 30]);
     assert_eq!(marker_state(&fixture).await?, "live");
@@ -912,7 +918,12 @@ async fn ranges_stop_five_blocks_below_the_safe_block() -> Result<()> {
     pointers(&fixture, 10..=29).await?;
     fixture.heads(40, 25, 20).await?;
     follow(&fixture, 10, 30).await?;
-    rebuild_equal(&fixture, 30, &FamilyOptions::new(CONTENT_HASH)).await?;
+    rebuild_equal(
+        &fixture,
+        30,
+        &FamilyOptions::new(CONTENT_HASH).with_max_blocks_per_run(u64::MAX),
+    )
+    .await?;
     let mut expected = vec![20];
     expected.extend(21..=30);
     assert_eq!(fixture.journalled_blocks().await?, expected);
@@ -926,8 +937,13 @@ async fn without_a_safe_block_ranges_stop_256_blocks_below_the_target() -> Resul
     for block in (10..=290).step_by(10) {
         fixture.resolver_changed(block, 1, 1, R1).await?;
     }
+    // One run, whatever the composition pass's partition count.
     let rebuilt = fixture
-        .apply_with(300, FamilyMode::Rebuild, &FamilyOptions::new(CONTENT_HASH))
+        .apply_with(
+            300,
+            FamilyMode::Rebuild,
+            &FamilyOptions::new(CONTENT_HASH).with_max_blocks_per_run(u64::MAX),
+        )
         .await?;
     let mut expected = vec![40];
     expected.extend((50..=290).step_by(10));
@@ -951,7 +967,15 @@ async fn a_range_ends_before_the_block_past_its_event_cap() -> Result<()> {
     fixture.resolver_changed(17, 2, 5, R1).await?;
     filler(&fixture, 17).await?;
     follow(&fixture, 10, 30).await?;
-    let rebuilt = rebuild_equal(&fixture, 30, &in_ranges(30).with_range_caps(1024, 2)).await?;
+    // One run, whatever the composition pass's partition count.
+    let rebuilt = rebuild_equal(
+        &fixture,
+        30,
+        &in_ranges(30)
+            .with_range_caps(1024, 2)
+            .with_max_blocks_per_run(u64::MAX),
+    )
+    .await?;
     assert_eq!(rebuilt.ranges, 11);
     assert_eq!(
         fixture.journalled_blocks().await?,
@@ -964,16 +988,30 @@ async fn a_range_ends_before_the_block_past_its_event_cap() -> Result<()> {
 // ENSv2 entry and pointer changes select the names under them from the journal of the whole
 // publication. The path history writes an entry event at block 5, pointer events at block 7,
 // two entry events at block 8 and a created-registry event at block 9, with blocks that name
-// nothing between them. A range holds several of those changes and publishes them once, at its
+// nothing between them. On top, a second registry is created at block 10 and `sub`'s entry
+// points at it from block 12, so a publication holds the creation alone, the mount alone, or
+// both. A range holds several of those changes and publishes them once, at its
 // last block. Followed block by block, rebuilt in
 // one range, in ranges of four and of two blocks, and block by block, it writes the same rows.
-// Block 8 is also undone and applied again on the way.
+// Blocks 8 and 12 are also undone and applied again on the way.
 #[tokio::test]
 async fn an_ensv2_path_fixture_rebuilds_equal_in_ranges_and_block_by_block() -> Result<()> {
     let fixture = Fixture::new("families_range_ens_v2_path", 12).await?;
+    const LATE_REGISTRY: &str = "0x00000000000000000000000000000000000000ea";
     let names = ens_v2_path::history(&fixture).await?;
+    ens_v2_path::created(&fixture, 10, 5, LATE_REGISTRY).await?;
+    ens_v2_path::point(
+        &fixture,
+        12,
+        1,
+        ens_v2_path::USER_REGISTRY,
+        "sub",
+        ens_v2_path::Pointer::Subregistry(LATE_REGISTRY),
+    )
+    .await?;
     fixture.assert_undo_restores(8).await?;
-    follow(&fixture, 9, 12).await?;
+    follow(&fixture, 9, 11).await?;
+    fixture.assert_undo_restores(12).await?;
     // No event after block 3 names `sub.bob.eth`. The entry changes still moved its row.
     let unresolvable: Option<String> = sqlx::query_scalar(
         "SELECT core -> 'declared_summary' ->> 'unresolvable_reason'
@@ -987,9 +1025,11 @@ async fn an_ensv2_path_fixture_rebuilds_equal_in_ranges_and_block_by_block() -> 
         unresolvable.is_none(),
         "the path history left sub.bob.eth unresolvable for {unresolvable:?}"
     );
-    // Five blocks change a path: 5, 7, 8, 9 and 10. A rebuild in fewer than five ranges puts
+    // Six blocks change a path: 5, 7, 8, 9, 10 and 12. A rebuild in fewer than five ranges puts
     // two of them in one range.
-    let whole = rebuild_equal(&fixture, 12, &in_ranges(12)).await?;
+    // Each rebuild in one run, whatever the composition pass's partition count.
+    let one_run = |options: FamilyOptions| options.with_max_blocks_per_run(u64::MAX);
+    let whole = rebuild_equal(&fixture, 12, &one_run(in_ranges(12))).await?;
     ensure!(
         (1..5).contains(&whole.ranges),
         "the rebuild applied {} ranges, so no range is known to hold two path changes",
@@ -999,43 +1039,65 @@ async fn an_ensv2_path_fixture_rebuilds_equal_in_ranges_and_block_by_block() -> 
         in_ranges(12).with_range_caps(4, u64::MAX),
         in_ranges(12).with_range_caps(2, u64::MAX),
     ] {
-        let outcome = rebuild_equal(&fixture, 12, &options).await?;
+        let outcome = rebuild_equal(&fixture, 12, &one_run(options)).await?;
         ensure!(outcome.ranges > 0, "the rebuild applied no range");
     }
     // Every event cap under every budget, each rebuild run after run as the runner continues one.
     // Each partition of the pass's catalogue build is a run under a budget of one, so the build
     // runs as one span and one key partition, 1 + 1 + 5 + 1 = 8 runs. The default 64 spans and 16
     // partitions would take 1 + 64 + 5 * 16 + 1 = 146 of the 200 runs a rebuild may take.
+    // The child listing differs from the relation at each publication a run leaves before the
+    // children stream finished (`families_support/child_listing.rs`).
+    let mut unfinished = 0;
     for events in [1, 2, families::MAX_RANGE_EVENTS, u64::MAX] {
         for budget in [1, families::MAX_BLOCKS_PER_RUN, u64::MAX] {
             let options = in_ranges(12)
                 .with_range_caps(families::MAX_RANGE_BLOCKS, events)
                 .with_max_blocks_per_run(budget)
                 .with_compose_builder_partitions(1, 1);
-            let ranges = rebuild_in_runs_equal(&fixture, 12, &options).await?;
+            let (ranges, before_children) = rebuild_in_runs_equal(&fixture, 12, &options).await?;
             ensure!(ranges > 0, "events {events}, budget {budget}: no range");
+            unfinished += before_children;
         }
     }
+    fixture.expect_listing_skips(unfinished);
     fixture.assert_rebuild_equal(12).await?;
     fixture.cleanup().await
 }
 
 /// Rebuild at `target` with `options`, one run after another until the marker reaches it, and
 /// require every family table and the marker (without its generation) as they stood before.
-/// Returns the ranges the runs applied.
+/// Returns the ranges the runs applied and the runs that left a publication before the pass's
+/// children stream finished: still in the ranges, or in the names, leads or children stream.
 async fn rebuild_in_runs_equal(
     fixture: &Fixture,
     target: i64,
     options: &FamilyOptions,
-) -> Result<u64> {
+) -> Result<(u64, usize)> {
     let incremental = fixture.exact().await?;
-    let (mut mode, mut runs, mut ranges) = (FamilyMode::Rebuild, 0, 0);
+    let (mut mode, mut runs, mut ranges, mut unfinished) = (FamilyMode::Rebuild, 0, 0, 0);
     loop {
         let outcome = fixture.apply_with(target, mode.clone(), options).await?;
         ensure!(
             !outcome.reset || runs == 0,
             "run {runs} restarted the rebuild"
         );
+        let record = fixture.repair_record().await?.unwrap_or_default();
+        let before_children = match record["state"].as_str() {
+            Some("rebuilding") => record["composed_block"].is_null(),
+            Some("composing") => {
+                matches!(record["compose_stream"].as_i64(), None | Some(0 | 7 | 5))
+            }
+            _ => false,
+        };
+        // Its stored listing is empty until the children stream, so it differs from the relation
+        // once the relation lists a child.
+        if outcome.marker.is_some()
+            && before_children
+            && fixture.child_listing_composes_any(CHAIN).await?
+        {
+            unfinished += 1;
+        }
         ranges += outcome.ranges;
         runs += 1;
         mode = FamilyMode::Normal;
@@ -1051,5 +1113,5 @@ async fn rebuild_in_runs_equal(
             "a rebuild in {runs} runs at {target} left {table} as {now}, not {was}"
         );
     }
-    Ok(ranges)
+    Ok((ranges, unfinished))
 }

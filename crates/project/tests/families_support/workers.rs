@@ -228,7 +228,7 @@ pub async fn log_names_end_inventories(fixture: &Fixture) -> Result<()> {
              RETURN NULL;
          END $$;
          CREATE TRIGGER names_end_inventories AFTER UPDATE ON project_repair_record
-         FOR EACH ROW WHEN (OLD.compose_stream = 0 AND NEW.compose_stream = 1)
+         FOR EACH ROW WHEN (OLD.compose_stream = 0 AND NEW.compose_stream = 7)
          EXECUTE FUNCTION names_end_inventories();",
     )
     .execute(&fixture.pool)

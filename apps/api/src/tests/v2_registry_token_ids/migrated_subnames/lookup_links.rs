@@ -6,7 +6,7 @@ use alloy_primitives::B256;
 /// ENSv2 `.eth` registrations whose registry entries name the linked resolver.
 const SUBJECT: &str = "linked105.eth";
 const COMPANION: &str = "companion105.eth";
-const ETH: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
+const ETH: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
 
 async fn update(
     database: &TestDatabase,

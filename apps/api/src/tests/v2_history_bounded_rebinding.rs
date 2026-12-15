@@ -12,8 +12,9 @@ use alloy_primitives::{Address, B256, U256, keccak256};
 use alloy_sol_types::{SolEvent, sol};
 use bigname_adapters::schema_v2::{
     AdapterSession, AddressAdmissionInput, BatchInput, BatchOutput, ManifestInput, RawBlockInput,
-    RawLogInput, StateCacheCapacity, prepare_schema_v2_batch_incremental,
+    RawLogInput, StateCacheCapacity,
 };
+use bigname_test_support::fixture_logs::prepare_checked;
 
 const CHAIN: &str = "ethereum-mainnet";
 pub(super) const REGISTRY_MANIFEST: i64 = 961;
@@ -147,8 +148,7 @@ fn interpret(
         raw_logs,
     };
     let (output, session) =
-        prepare_schema_v2_batch_incremental(input, session, StateCacheCapacity::Unlimited)?
-            .finish(Vec::new())?;
+        prepare_checked(input, session, StateCacheCapacity::Unlimited)?.finish(Vec::new())?;
     assert!(output.decode_skips.is_empty(), "{:?}", output.decode_skips);
     Ok((output, session))
 }
@@ -1030,9 +1030,11 @@ async fn a_released_name_has_no_owner_or_manager() -> Result<()> {
     }
     database.cleanup().await?;
 
+    // The lease is past its expiry and grace from the first block, so it is released and
+    // serves no owner even before its release row.
     assert_eq!(
         owners,
-        [json!(OWNER), Value::Null, json!(NEW_HOLDER), json!(HOLDER)]
+        [Value::Null, Value::Null, json!(NEW_HOLDER), json!(HOLDER)]
     );
     assert_eq!(
         other_rows,

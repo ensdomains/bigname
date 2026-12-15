@@ -208,8 +208,8 @@ async fn v2_address_names_sort_by_created_at_is_first_observation_with_identity_
         Some(5),
     )
     .await?;
-    // shared-one and shared-two were first observed at the same block: identity breaks the tie
-    // the same way in both directions.
+    // shared-one and shared-two were first observed at the same block: identity breaks the tie,
+    // and descending order is the exact reverse of ascending.
     assert_eq!(
         row_names(&asc),
         [
@@ -231,8 +231,8 @@ async fn v2_address_names_sort_by_created_at_is_first_observation_with_identity_
     assert_eq!(
         row_names(&desc),
         [
-            "shared-one.eth",
             "shared-two.eth",
+            "shared-one.eth",
             "gamma.eth",
             "beta.eth",
             "alpha.eth"
@@ -275,7 +275,7 @@ async fn v2_address_names_sort_by_created_at_is_first_observation_with_identity_
     .await?;
     assert_eq!(
         row_names(&owned),
-        ["shared-one.eth", "shared-two.eth", "gamma.eth", "alpha.eth"]
+        ["shared-two.eth", "shared-one.eth", "gamma.eth", "alpha.eth"]
     );
 
     // A created_at cursor resumes only a created_at page of the same order.
@@ -320,8 +320,8 @@ async fn v2_address_names_authority_sets_match_any_listed_authority() -> Result<
         }}))
         .await?;
     republish_fixture_chain(&database, "base-mainnet").await?;
-    // alpha ens_v0, beta and gamma ens_v1, shared-two ens_v2; shared-one is ownerless and serves
-    // no authority, so no set matches it where it is listed.
+    // alpha ens_v0, beta and gamma ens_v1, shared-two ens_v2; shared-one is ownerless with an
+    // implied lease and serves its arm's ens_v0.
     seed_authority_shape_names(&database, V2_ADDRESS).await?;
 
     for (base, counted) in [
@@ -404,15 +404,18 @@ async fn v2_address_names_authority_sets_match_any_listed_authority() -> Result<
     let both = walk_address_names(
         &database,
         &format!("{names_uri}?authority=ens_v0,ens_v1"),
-        Some(3),
+        Some(4),
     )
     .await?;
-    assert_eq!(row_names(&both), ["alpha.eth", "beta.eth", "gamma.eth"]);
+    assert_eq!(
+        row_names(&both),
+        ["alpha.eth", "beta.eth", "gamma.eth", "shared-one.eth"]
+    );
     let authorities: Vec<&str> = both
         .iter()
         .map(|row| row["authority"].as_str().expect("authority"))
         .collect();
-    assert_eq!(authorities, ["ens_v0", "ens_v1", "ens_v1"]);
+    assert_eq!(authorities, ["ens_v0", "ens_v1", "ens_v1", "ens_v0"]);
 
     // The cursor binds the set, spelled canonically: a reordered set resumes, another does not,
     // and a one-value set is the single value it always was.
@@ -509,10 +512,11 @@ async fn v2_subnames_match_contains_filters_before_paging_and_counting() -> Resu
             vec!["carol.alpha.eth", "one.alpha.eth", "two.alpha.eth"],
         ),
         ("q=_&match=contains", vec![]),
-        // Undated carol sorts last descending, as without `match`.
+        // Undated carol sorts last descending, as without `match`. One and two share an expiry,
+        // so they run by name descending: the exact reverse of the ascending page.
         (
             "q=o&match=contains&sort=expires_at&order=desc",
-            vec!["one.alpha.eth", "two.alpha.eth", "carol.alpha.eth"],
+            vec!["two.alpha.eth", "one.alpha.eth", "carol.alpha.eth"],
         ),
     ] {
         let pages = read_family_pages(

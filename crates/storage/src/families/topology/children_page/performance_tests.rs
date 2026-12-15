@@ -3,16 +3,21 @@
 //! Project registry-children fixtures exercise that write path); summary composition has no
 //! surface to compose for them. The previous correlated arm fallback scanned all candidates
 //! once per child, even when the requested page had only five rows.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use bigname_test_support::{TestDatabase, TestDatabaseConfig};
 use serde_json::Value;
 use sqlx::raw_sql;
 
+use super::super::listing_page::capped_count_query;
 use super::*;
+use super::{
+    listing_support::{checked_page, compose_listing},
+    served_page::served_page_query,
+};
 
-const CHILDREN: i64 = 2_000;
-const PARENT: &str = "ens:parent";
-const CHAIN: &str = "ethereum-mainnet";
+pub(super) const CHILDREN: i64 = 2_000;
+pub(super) const PARENT: &str = "ens:parent";
+pub(super) const CHAIN: &str = "ethereum-mainnet";
 
 #[tokio::test]
 async fn a_small_child_page_does_not_rescan_all_candidates_per_child() -> Result<()> {
@@ -23,7 +28,7 @@ async fn a_small_child_page_does_not_rescan_all_candidates_per_child() -> Result
         let mut conn = database.pool().acquire().await?;
         install(&mut conn).await?;
         let filter = ChildrenCurrentPageFilter::default();
-        let query = page_query(PARENT, &filter, None, None, 6);
+        let query = served_page_query(PARENT, &filter, None, None, 6);
         raw_sql(&format!(
             "PREPARE children (text, text, bigint) AS {}",
             query.sql()
@@ -43,10 +48,10 @@ async fn a_small_child_page_does_not_rescan_all_candidates_per_child() -> Result
             .await?;
             assert_linear_candidates(&plan[0]["Plan"])?;
             ensure!(plan[0]["Plan"]["Actual Rows"] == 6, "{mode}: {plan}");
-            let first = page(&mut conn, PARENT, &filter, None, None, 5).await?;
+            let first = checked_page(&mut conn, PARENT, &filter, None, None, 5).await?;
             ensure!(first.total_count == CHILDREN as u64 && first.rows.len() == 5);
             ensure!(first.rows[0].child_logical_name_id == child_id(1));
-            let second = page(
+            let second = checked_page(
                 &mut conn,
                 PARENT,
                 &filter,
@@ -63,6 +68,116 @@ async fn a_small_child_page_does_not_rescan_all_candidates_per_child() -> Result
     .await;
     database.cleanup().await?;
     result
+}
+
+/// A capped total reads at most `cap + 1`, while the page's rows and cursors are those of the
+/// uncapped page; at the cap the total is exact. The unfiltered total is the stored count, read
+/// no higher than `cap + 1`, and a filtered total counts the child listing under a `Limit` of
+/// `cap + 1` rows above its scan of `project_child_listing`.
+#[tokio::test]
+async fn a_capped_total_stops_counting_at_the_cap() -> Result<()> {
+    const CAP: u64 = 200;
+    let database = TestDatabase::create(
+        TestDatabaseConfig::new("children_page_total_cap").pool_max_connections(1),
+    )
+    .await?;
+    let result = async {
+        let mut conn = database.pool().acquire().await?;
+        install(&mut conn).await?;
+        compose_listing(&mut conn).await?;
+        let fenced = ChildrenCurrentPageFilter {
+            include_expired: false,
+            ..ChildrenCurrentPageFilter::default()
+        };
+        for (name, filter) in [
+            ("unfiltered", ChildrenCurrentPageFilter::default()),
+            ("fenced", fenced),
+        ] {
+            let mut cursor = None;
+            let mut exact_total = None;
+            for _ in 0..2 {
+                let uncapped =
+                    page(&mut conn, PARENT, &filter, None, cursor.as_ref(), 5, None).await?;
+                let capped = page(
+                    &mut conn,
+                    PARENT,
+                    &filter,
+                    None,
+                    cursor.as_ref(),
+                    5,
+                    Some(CAP),
+                )
+                .await?;
+                ensure!(
+                    uncapped.total_count > CAP,
+                    "{name}: uncapped total {}",
+                    uncapped.total_count
+                );
+                ensure!(
+                    capped.total_count == CAP + 1,
+                    "{name}: capped total {}",
+                    capped.total_count
+                );
+                ensure!(capped.rows == uncapped.rows && capped.next_cursor == uncapped.next_cursor);
+                exact_total = Some(uncapped.total_count);
+                cursor = capped.next_cursor;
+            }
+            let at_cap = exact_total.context("an uncapped page")?;
+            let exact = page(&mut conn, PARENT, &filter, None, None, 5, Some(at_cap)).await?;
+            ensure!(
+                exact.total_count == at_cap,
+                "{name}: total at the cap {}",
+                exact.total_count
+            );
+        }
+
+        let total_limit = i64::try_from(CAP + 1)?;
+        let query = capped_count_query(PARENT, &fenced, None, Some(total_limit));
+        raw_sql(&format!(
+            "PREPARE capped_total (text, text, bigint) AS {}",
+            query.sql()
+        ))
+        .execute(&mut *conn)
+        .await?;
+        for mode in ["force_custom_plan", "force_generic_plan"] {
+            raw_sql(&format!("SET plan_cache_mode = {mode}"))
+                .execute(&mut *conn)
+                .await?;
+            let plan: Value = sqlx::query_scalar(&format!(
+                "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE capped_total \
+                 ('{PARENT}', '{PARENT}', {total_limit})"
+            ))
+            .fetch_one(&mut *conn)
+            .await?;
+            ensure!(
+                capped_total_scan(&plan[0]["Plan"], CAP + 1),
+                "{mode}: no Limit of {} rows above the total's scan of the child listing: {plan}",
+                CAP + 1
+            );
+        }
+        Ok(())
+    }
+    .await;
+    database.cleanup().await?;
+    result
+}
+
+/// A `Limit` returning `kept` rows directly above a scan of `project_child_listing` that also
+/// returned no more than `kept`.
+fn capped_total_scan(plan: &Value, kept: u64) -> bool {
+    let rows = |node: &Value| node["Actual Rows"].as_u64().unwrap_or(u64::MAX);
+    let capped =
+        plan["Node Type"] == "Limit"
+            && rows(plan) == kept
+            && plan["Plans"].as_array().into_iter().flatten().any(|child| {
+                child["Relation Name"] == "project_child_listing" && rows(child) <= kept
+            });
+    capped
+        || plan["Plans"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|child| capped_total_scan(child, kept))
 }
 
 fn assert_linear_candidates(plan: &Value) -> Result<()> {
@@ -82,7 +197,13 @@ fn child_id(n: i64) -> String {
     format!("ens:0x{n:064x}")
 }
 
-async fn install(conn: &mut PgConnection) -> Result<()> {
+pub(super) async fn install(conn: &mut PgConnection) -> Result<()> {
+    install_with(conn, true).await
+}
+
+/// [`install`], with the planner statistics collected or, without `statistics`, never collected:
+/// autovacuum is off on every fixture table, as on tables a redo has just rebuilt.
+pub(super) async fn install_with(conn: &mut PgConnection, statistics: bool) -> Result<()> {
     raw_sql("CREATE SCHEMA bigname_phase; SET search_path TO bigname_phase, public; SET jit = off")
         .execute(&mut *conn)
         .await?;
@@ -97,8 +218,19 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
     ] {
         raw_sql(baseline).execute(&mut *conn).await?;
     }
+    let autovacuum = if statistics {
+        ""
+    } else {
+        "ALTER TABLE name_surfaces SET (autovacuum_enabled = false);
+         ALTER TABLE chain_lineage SET (autovacuum_enabled = false);
+         ALTER TABLE project_family_marker SET (autovacuum_enabled = false);
+         ALTER TABLE project_child_edge_candidate SET (autovacuum_enabled = false);
+         ALTER TABLE project_name_summary SET (autovacuum_enabled = false);
+         ALTER TABLE project_name_state SET (autovacuum_enabled = false);"
+    };
     raw_sql(&format!(
-        "INSERT INTO chain_lineage(chain_id, block_hash, block_number, block_timestamp,
+        "{autovacuum}
+         INSERT INTO chain_lineage(chain_id, block_hash, block_number, block_timestamp,
              canonicality_state) VALUES ('{CHAIN}', 'block', 100, to_timestamp(100), 'canonical');
          INSERT INTO name_surfaces(logical_name_id, namespace, raw_name, raw_labels,
              dns_encoded_name, namehash, labelhashes, normalizer_version, visibility_state,
@@ -115,9 +247,14 @@ async fn install(conn: &mut PgConnection) -> Result<()> {
              100, 0, n, 'child:' || n || ':0', '0x1111111111111111111111111111111111111111',
              '0x' || lpad(to_hex(n), 64, '0'), 'ens_v1_registry_l1'
          FROM generate_series(1, {CHILDREN}) n;
-         ANALYZE name_surfaces; ANALYZE chain_lineage; ANALYZE project_family_marker;
-         ANALYZE project_child_edge_candidate; ANALYZE project_name_summary;",
-        bigname_content_hash::PROJECTION_CONTENT_HASH
+         {}",
+        bigname_content_hash::PROJECTION_CONTENT_HASH,
+        if statistics {
+            "ANALYZE name_surfaces; ANALYZE chain_lineage; ANALYZE project_family_marker;
+             ANALYZE project_child_edge_candidate; ANALYZE project_name_summary;"
+        } else {
+            ""
+        }
     ))
     .execute(conn)
     .await?;
@@ -159,7 +296,8 @@ async fn child_arm_selection_and_a_later_edge_under_another_parent_are_preserved
         .await?;
         let filter = ChildrenCurrentPageFilter::default();
         // Both arms, no summary: refuse the ambiguous child.
-        let ambiguous = page(&mut conn, PARENT, &filter, None, None, CHILDREN as u64).await?;
+        let ambiguous =
+            checked_page(&mut conn, PARENT, &filter, None, None, CHILDREN as u64).await?;
         ensure!(ambiguous.total_count == (CHILDREN - 1) as u64);
         ensure!(
             ambiguous
@@ -182,7 +320,8 @@ async fn child_arm_selection_and_a_later_edge_under_another_parent_are_preserved
             .bind(arm)
             .execute(&mut *conn)
             .await?;
-            let selected = page(&mut conn, PARENT, &filter, None, None, CHILDREN as u64).await?;
+            let selected =
+                checked_page(&mut conn, PARENT, &filter, None, None, CHILDREN as u64).await?;
             let row = selected
                 .rows
                 .iter()
@@ -214,7 +353,7 @@ async fn child_arm_selection_and_a_later_edge_under_another_parent_are_preserved
         ))
         .execute(&mut *conn)
         .await?;
-        let moved = page(&mut conn, PARENT, &filter, None, None, CHILDREN as u64).await?;
+        let moved = checked_page(&mut conn, PARENT, &filter, None, None, CHILDREN as u64).await?;
         ensure!(moved.total_count == CHILDREN as u64);
         ensure!(
             moved
@@ -271,7 +410,7 @@ async fn the_released_lease_probe_reads_the_namehash_index() -> Result<()> {
         .execute(&mut *conn)
         .await?;
         let filter = ChildrenCurrentPageFilter::default();
-        let query = page_query(PARENT, &filter, None, None, 6);
+        let query = served_page_query(PARENT, &filter, None, None, 6);
         raw_sql(&format!(
             "PREPARE children (text, text, bigint) AS {}",
             query.sql()
@@ -301,12 +440,12 @@ async fn the_released_lease_probe_reads_the_namehash_index() -> Result<()> {
                 .find(|row| row.child_logical_name_id == child)
                 .map(|row| (row.released_lease, row.token_holder.clone()))
         };
-        let first = page(&mut conn, PARENT, &filter, None, None, 5).await?;
+        let first = checked_page(&mut conn, PARENT, &filter, None, None, 5).await?;
         ensure!(served(&first) == Some((true, None)), "{first:?}");
         raw_sql(&lease("again", "RegistrationGranted", 100, "0, 0"))
             .execute(&mut *conn)
             .await?;
-        let again = page(&mut conn, PARENT, &filter, None, None, 5).await?;
+        let again = checked_page(&mut conn, PARENT, &filter, None, None, 5).await?;
         ensure!(served(&again) == Some((false, None)), "{again:?}");
         let buyer = "0x2222222222222222222222222222222222222222";
         raw_sql(&lease_to(
@@ -318,7 +457,7 @@ async fn the_released_lease_probe_reads_the_namehash_index() -> Result<()> {
         ))
         .execute(&mut *conn)
         .await?;
-        let late = page(&mut conn, PARENT, &filter, None, None, 5).await?;
+        let late = checked_page(&mut conn, PARENT, &filter, None, None, 5).await?;
         ensure!(served(&late) == Some((false, None)), "{late:?}");
         raw_sql(&lease_to(
             "sold",
@@ -329,7 +468,7 @@ async fn the_released_lease_probe_reads_the_namehash_index() -> Result<()> {
         ))
         .execute(&mut *conn)
         .await?;
-        let sold = page(&mut conn, PARENT, &filter, None, None, 5).await?;
+        let sold = checked_page(&mut conn, PARENT, &filter, None, None, 5).await?;
         ensure!(
             served(&sold) == Some((false, Some(buyer.to_owned()))),
             "{sold:?}"
@@ -352,51 +491,57 @@ fn lifecycle_scans(plan: &Value) -> Vec<&Value> {
     scans
 }
 
-/// The child counts read no served field of a child, so the planner drops the lifecycle probes
-/// of the children relation from their statements: a parent count never probes the lifecycle
-/// table, however many of its children have no name surface.
+/// Row 26 of the TYR-455 table: a parent's count, the per-child counts and a registry's label
+/// count are primary-key reads of the counts family. They read no child row and compose no
+/// child, so no edge or lifecycle row is scanned however many children the parent has.
 #[tokio::test]
-async fn child_counts_do_not_probe_the_lifecycle_table() -> Result<()> {
+async fn child_counts_read_the_counts_by_key() -> Result<()> {
     let database = TestDatabase::create(
-        TestDatabaseConfig::new("children_count_lifecycle_plan").pool_max_connections(1),
+        TestDatabaseConfig::new("children_count_plan").pool_max_connections(1),
     )
     .await?;
     let result = async {
         let mut conn = database.pool().acquire().await?;
         install(&mut conn).await?;
-        let parents = vec![PARENT.to_owned()];
-        for (name, types, query, arguments) in [
+        super::listing_support::compose_listing(&mut conn).await?;
+        raw_sql("ANALYZE project_child_listing_count; SET enable_seqscan = off")
+            .execute(&mut *conn)
+            .await?;
+        for (name, types, sql, arguments) in [
             (
                 "one_count",
                 "text, text",
-                count_query(PARENT, None),
-                format!("'{PARENT}'"),
+                super::super::listing_page::COUNT,
+                format!("'{PARENT}', ''"),
             ),
             (
                 "many_counts",
-                "text[], text",
-                counts_query(&parents),
+                "text[]",
+                super::super::listing_page::COUNTS,
                 format!("ARRAY['{PARENT}']"),
             ),
         ] {
-            ensure!(
-                !query.sql().contains("child_node = ANY("),
-                "{name} narrows its children"
-            );
-            raw_sql(&format!("PREPARE {name} ({types}) AS {}", query.sql()))
+            raw_sql(&format!("PREPARE {name} ({types}) AS {sql}"))
                 .execute(&mut *conn)
                 .await?;
             let plan: Value = sqlx::query_scalar(&format!(
-                "EXPLAIN (FORMAT JSON) EXECUTE {name} ({arguments}, '{}')",
-                bigname_content_hash::PROJECTION_CONTENT_HASH
+                "EXPLAIN (FORMAT JSON) EXECUTE {name} ({arguments})"
             ))
             .fetch_one(&mut *conn)
             .await?;
+            let text = plan.to_string();
             ensure!(
-                lifecycle_scans(&plan[0]["Plan"]).is_empty(),
-                "{name} probes the lifecycle table: {plan}"
+                text.contains("project_child_listing_count_pkey"),
+                "{name} does not read the counts by key: {plan}"
+            );
+            ensure!(
+                edge_scans(&plan[0]["Plan"]).is_empty()
+                    && lifecycle_scans(&plan[0]["Plan"]).is_empty()
+                    && !text.contains("\"project_child_listing\""),
+                "{name} reads child rows: {plan}"
             );
         }
+        ensure!(count(&mut conn, PARENT, None).await? == CHILDREN as u64);
         Ok(())
     }
     .await;
@@ -433,16 +578,16 @@ async fn owned_registry_children_read_only_their_candidates() -> Result<()> {
         .await?;
         let filter = ChildrenCurrentPageFilter::default();
         ensure!(
-            !page_query(PARENT, &filter, None, None, 6)
+            !served_page_query(PARENT, &filter, None, None, 6)
                 .sql()
-                .contains("child_node = ANY(")
+                .contains("wanted_node")
         );
         let parents = vec![PARENT.to_owned()];
         let candidates = vec![child.clone()];
         let nodes = vec![node];
         let query = owned_children_query(owner, &candidates, &nodes, &parents, 100);
         raw_sql(&format!(
-            "PREPARE owned (text[], text, text[], text[], text[], text, text, bigint) AS {}",
+            "PREPARE owned (text[], text, text[], text[], text, text, bigint) AS {}",
             query.sql()
         ))
         .execute(&mut *conn)
@@ -453,8 +598,7 @@ async fn owned_registry_children_read_only_their_candidates() -> Result<()> {
                 .await?;
             let plan: Value = sqlx::query_scalar(&format!(
                 "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE owned (ARRAY['{PARENT}'],
-                     '{hash}', ARRAY['{node}'], ARRAY['{node}'], ARRAY['{child}'], '{owner}',
-                     '{owner}', 100)",
+                     '{hash}', ARRAY['{node}'], ARRAY['{child}'], '{owner}', '{owner}', 100)",
                 node = nodes[0],
                 hash = bigname_content_hash::PROJECTION_CONTENT_HASH
             ))
@@ -467,7 +611,7 @@ async fn owned_registry_children_read_only_their_candidates() -> Result<()> {
                     scan["Index Name"] == "project_child_edge_candidate_child_idx"
                         && scan["Index Cond"]
                             .as_str()
-                            .is_some_and(|condition| condition.contains("child_node = ANY"))
+                            .is_some_and(|condition| condition.contains("child_node ="))
                 }),
                 "{mode}: no edge scan by candidate node: {plan}"
             );
@@ -504,4 +648,87 @@ fn edge_scans(plan: &Value) -> Vec<&Value> {
         scans.extend(edge_scans(child));
     }
     scans
+}
+
+// The parent-wide arm of the child listing (TYR-455, the parent-wide plan row): Project derives
+// a parent's every listing row in one statement (`topology::listing_rows`). Over the 2,000-child
+// parent among 20,000 edges of 200 other parents, under both plan modes, the parent's edges are
+// read by a range of the edge key on the parent node, never by a scan of the edge family, and
+// the statement returns the parent's 2,000 rows.
+#[tokio::test]
+async fn the_parent_wide_listing_reads_the_parents_edges_by_range() -> Result<()> {
+    let database = TestDatabase::create(
+        TestDatabaseConfig::new("children_listing_plan").pool_max_connections(1),
+    )
+    .await?;
+    let result = async {
+        let mut conn = database.pool().acquire().await?;
+        install(&mut conn).await?;
+        raw_sql(&format!(
+            "INSERT INTO project_child_edge_candidate(chain_id, namespace, parent_node,
+                 child_node, authority_arm, block_number, transaction_index, log_index,
+                 event_identity, owner, labelhash, source_family)
+             SELECT '{CHAIN}', 'ens', 'other' || n % 200, '0x' || lpad(to_hex(n), 64, '0'),
+                 'ens_v1', 100,
+                 1, n, 'other:' || n || ':0', '0x1111111111111111111111111111111111111111',
+                 '0x' || lpad(to_hex(n), 64, '0'), 'ens_v1_registry_l1'
+             FROM generate_series({CHILDREN} + 1, {CHILDREN} + 20000) n;
+             ANALYZE project_child_edge_candidate;"
+        ))
+        .execute(&mut *conn)
+        .await?;
+        let parents = vec![PARENT.to_owned()];
+        let block = crate::families::topology::ListingBlock {
+            chain_id: CHAIN,
+            number: 100,
+            timestamp_seconds: 100,
+        };
+        let query = crate::families::topology::listing_rows("", block, &parents, None);
+        raw_sql(&format!(
+            "PREPARE listing (text[], text, bigint, bigint, bigint) AS {}",
+            query.sql()
+        ))
+        .execute(&mut *conn)
+        .await?;
+        for mode in ["force_custom_plan", "force_generic_plan"] {
+            raw_sql(&format!("SET plan_cache_mode = {mode}"))
+                .execute(&mut *conn)
+                .await?;
+            let plan: Value = sqlx::query_scalar(&format!(
+                "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE listing \
+                 ('{{{PARENT}}}', '{CHAIN}', 100, 100, 100)"
+            ))
+            .fetch_one(&mut *conn)
+            .await?;
+            ensure!(
+                plan[0]["Plan"]["Actual Rows"] == CHILDREN,
+                "{mode}: {}",
+                plan[0]["Plan"]["Actual Rows"]
+            );
+            let scans = edge_scans(&plan[0]["Plan"]);
+            ensure!(
+                scans
+                    .iter()
+                    .all(|scan| scan["Node Type"] != "Seq Scan" || scan["Alias"] != "edge"),
+                "{mode}: the parent's edges are read by a scan of the family: {plan}"
+            );
+            let ranged = scans.iter().any(|scan| {
+                let condition = match scan["Node Type"].as_str() {
+                    Some("Index Scan" | "Index Only Scan") => scan["Index Cond"].as_str(),
+                    Some("Bitmap Heap Scan") => scan["Recheck Cond"].as_str(),
+                    _ => None,
+                };
+                scan["Alias"] == "edge"
+                    && condition.is_some_and(|text| text.contains("parent_node"))
+            });
+            ensure!(
+                ranged,
+                "{mode}: no range of the edge key on the parent node: {plan}"
+            );
+        }
+        Ok(())
+    }
+    .await;
+    database.cleanup().await?;
+    result
 }

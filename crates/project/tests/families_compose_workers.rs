@@ -111,9 +111,10 @@ where
 // The families equal one worker's and block by block, `project_lookup_name` among them: its
 // `record_serving_resource_id`, which the names stream leaves null and the lookup inventories
 // stream sets from the lookup core's resource, equals the column a block's lookup refresh writes
-// from the resource itself. The chunk count is the same and is the names, the node and record id
-// pairs, the inventories' names, the catalogue build's 1 + 64 + 5 * 16 + 1 partitions and the
-// pass end, no backend waited on a lock other than the hold, no lookup inventory row stood when
+// from the resource itself. The chunk count is the same and is the names, the leads stream's 16
+// partitions, the child listing parents' pages, the node and record id pairs, the inventories'
+// names, the event count stream's 64 + 16 partitions, the catalogue build's 1 + 64 + 5 * 16 + 1
+// partitions and the pass end, no backend waited on a lock other than the hold, no lookup inventory row stood when
 // the names stream ended, and the pass ends with its marker row and no work rows.
 #[tokio::test]
 async fn a_pass_with_three_workers_equals_one_worker_and_block_by_block() -> Result<()> {
@@ -196,15 +197,22 @@ async fn a_pass_with_three_workers_equals_one_worker_and_block_by_block() -> Res
     ensure!(
         of(0) == names
             && of(4) == served
+            && of(7) == 16
+            && of(6) == 64 + 16
             && of(3) == 1 + 64 + 5 * 16 + 1
-            && outcome.compose_chunks == of(0) + of(1) + of(2) + of(4) + of(3) + 1
+            && outcome.compose_chunks
+                == of(0) + of(7) + of(5) + of(1) + of(2) + of(4) + of(6) + of(3) + 1
             && outcome.compose_chunks == one.compose_chunks,
-        "{} chunks, one worker {}: {names} names, {} node pairs, {} record id pairs, {served} \
-         served names, {} build partitions",
+        "{} chunks, one worker {}: {names} names, {} lead partitions, {} parent pages, {} node \
+         pairs, {} record id pairs, {served} served names, {} event count partitions, {} build \
+         partitions",
         outcome.compose_chunks,
         one.compose_chunks,
+        of(7),
+        of(5),
         of(1),
         of(2),
+        of(6),
         of(3)
     );
     let composed_block: Option<i64> =
@@ -222,11 +230,12 @@ async fn a_pass_with_three_workers_equals_one_worker_and_block_by_block() -> Res
         count(
             &fixture,
             "SELECT (SELECT count(*) FROM project_compose_name_work)
-                  + (SELECT count(*) FROM project_compose_history_work)"
+                  + (SELECT count(*) FROM project_compose_history_work)
+                  + (SELECT count(*) FROM project_compose_event_count_work)"
         )
         .await?
             == 0,
-        "the pass end drops both work tables"
+        "the pass end drops every work table"
     );
     fixture.cleanup().await
 }
@@ -685,6 +694,10 @@ async fn the_worker_count_may_change_between_runs() -> Result<()> {
         .await?;
     let mut runs = 0;
     let mut names_runs = 0;
+    // The child listing differs from the relation at every publication before the children
+    // stream finished: the first run's, which applied the ranges only, and each run that ended in
+    // the names, leads or children stream (`families_support/child_listing.rs`).
+    let mut unfinished = 1;
     loop {
         let workers = [3, 1, 2][runs % 3];
         let before = fixture.marker().await?.0;
@@ -701,6 +714,9 @@ async fn the_worker_count_may_change_between_runs() -> Result<()> {
             "run {runs} returned with open transactions: {open:?}"
         );
         let (at, chunks) = stream(&side).await?;
+        if matches!(at, Some(0 | 7 | 5)) {
+            unfinished += 1;
+        }
         if at == Some(0) {
             // Every chunk the record counts so far is a names chunk that committed its claim of
             // at most five ids with them. A claim gets fewer only when fewer than five ids are
@@ -732,6 +748,7 @@ async fn the_worker_count_may_change_between_runs() -> Result<()> {
         ensure!(runs < 2000, "the rebuild does not converge");
     }
     ensure!(names_runs > 3, "the names stream took {names_runs} runs");
+    fixture.expect_listing_skips(unfinished);
     require_composed_once(&fixture, probe_list(&fixture).await?).await?;
     require_equal(&fixture, &expected, "worker counts that change").await?;
     fixture.cleanup().await

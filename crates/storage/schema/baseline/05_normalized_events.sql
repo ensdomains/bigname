@@ -435,6 +435,33 @@ CREATE INDEX IF NOT EXISTS normalized_events_emitter_history_idx
     WHERE raw_fact_ref ->> 'emitting_address' IS NOT NULL
       AND canonicality_state IN ('canonical', 'safe', 'finalized');
 
+-- History pages filtered by one record key read a write arm per chain
+-- (crates/storage/src/history/record_key_source.rs): the key's writes on one chain, and the
+-- key's writes by one emitter on one chain, each in page order. The key is indexed by its first
+-- 256 characters, so a key of any length can be written, and the arm compares the whole key on
+-- the row. Keep them identical to ops/record-history-indexes/install.sql and
+-- migrations/20261111120000_normalized_events_record_history_indexes.sql.
+CREATE INDEX IF NOT EXISTS normalized_events_record_key_history_idx
+    ON normalized_events (
+        chain_id,
+        left(after_state ->> 'record_key', 256),
+        block_number DESC NULLS LAST
+    )
+    WHERE event_kind = 'RecordChanged'
+      AND consumer_visibility = 'activated'
+      AND canonicality_state IN ('canonical', 'safe', 'finalized');
+
+CREATE INDEX IF NOT EXISTS normalized_events_record_emitter_key_history_idx
+    ON normalized_events (
+        chain_id,
+        lower(raw_fact_ref ->> 'emitting_address'),
+        left(after_state ->> 'record_key', 256),
+        block_number DESC NULLS LAST
+    )
+    WHERE event_kind = 'RecordChanged'
+      AND consumer_visibility = 'activated'
+      AND canonicality_state IN ('canonical', 'safe', 'finalized');
+
 CREATE INDEX IF NOT EXISTS normalized_events_ens_v1_record_node_resolver_idx
     ON normalized_events (
         chain_id,
@@ -536,9 +563,11 @@ CREATE INDEX IF NOT EXISTS normalized_events_pointer_before_resolver_history_idx
       AND canonicality_state IN ('canonical', 'safe', 'finalized');
 
 -- History's registry handoff read (crates/storage/src/history/registry_handoffs.rs) finds
--- the owner events of one name in source family ens_v1_registry_l1 by chain and name key:
--- AuthorityTransferred events by node, SubregistryChanged events by child_node. These
--- access paths intentionally have no consumer_visibility restriction.
+-- the owner events of one name in source family ens_v1_registry_l1 by chain and name key.
+-- It finds SubregistryChanged events by child_node through
+-- normalized_events_project_name_child_idx. Its Transfer arms read
+-- normalized_events_v1_transfer_node_idx below, not normalized_events_project_name_node_idx.
+-- These access paths intentionally have no consumer_visibility restriction.
 CREATE INDEX IF NOT EXISTS normalized_events_project_name_node_idx
     ON normalized_events (chain_id, (namespace || ':' || lower(after_state ->> 'node')), block_number)
     INCLUDE (normalized_event_id)
@@ -556,6 +585,18 @@ CREATE INDEX IF NOT EXISTS normalized_events_project_name_child_idx
                AND source_family IN ('ens_v1_registry_l1', 'basenames_base_registry')))
       AND canonicality_state IN ('canonical', 'safe', 'finalized')
       AND (namespace || ':' || lower(after_state ->> 'child_node')) IS NOT NULL;
+
+-- The two Transfer arms of the handoff read find a name's registry Transfer events by chain and
+-- name key. A parent node such as eth also keys every child's NewOwner events in
+-- normalized_events_project_name_node_idx, and none of them is a Transfer, so that index
+-- would read them all. This one holds Transfer events only.
+CREATE INDEX IF NOT EXISTS normalized_events_v1_transfer_node_idx
+    ON normalized_events (chain_id, (namespace || ':' || lower(after_state ->> 'node')), block_number)
+    INCLUDE (normalized_event_id)
+    WHERE event_kind = 'AuthorityTransferred'
+      AND source_family IN ('ens_v1_registry_l1', 'basenames_base_registry')
+      AND after_state ->> 'source_event' = 'Transfer'
+      AND canonicality_state IN ('canonical', 'safe', 'finalized');
 
 -- Interpret's per-batch ENSv1 lookahead loader reads prior state for the names one batch
 -- touches. The first index finds registrar events whose expiry falls in a time range; its
@@ -696,6 +737,25 @@ CREATE INDEX IF NOT EXISTS normalized_events_address_registry_owner_match_idx
       AND consumer_visibility = 'activated'
       AND canonicality_state IN ('canonical', 'safe', 'finalized');
 
+-- The historical address membership statement (crates/storage/src/history/address_evidence.rs)
+-- probes each address key in its own fenced subquery, which holds only the key's match and
+-- the address length of its value. The predicates name no event kind, visibility or
+-- canonicality state, which the statement applies after the subqueries. The length bounds the
+-- key, so a long string under one of these keys is left out instead of failing the insert. Keep them identical to the subqueries,
+-- ops/address-key-indexes/install.sql and
+-- migrations/20261112150000_normalized_events_address_key_indexes.sql.
+CREATE INDEX IF NOT EXISTS normalized_events_address_to_idx
+    ON normalized_events (lower(COALESCE(after_state ->> 'to', '')))
+    WHERE length(after_state ->> 'to') = 42;
+
+CREATE INDEX IF NOT EXISTS normalized_events_address_registrant_idx
+    ON normalized_events (lower(COALESCE(after_state ->> 'registrant', '')))
+    WHERE length(after_state ->> 'registrant') = 42;
+
+CREATE INDEX IF NOT EXISTS normalized_events_address_owner_idx
+    ON normalized_events (lower(COALESCE(after_state ->> 'owner', '')))
+    WHERE length(after_state ->> 'owner') = 42;
+
 -- Address history also lists the registry root role changes made to the address: the
 -- RootPermissionChanged rows whose subject is the address, which name no name or per-address
 -- resource. The expression and predicate must stay identical to the arm in
@@ -709,6 +769,30 @@ CREATE INDEX IF NOT EXISTS normalized_events_address_root_permission_idx
         normalized_event_id DESC
     )
     WHERE event_kind = 'RootPermissionChanged'
+      AND consumer_visibility = 'activated'
+      AND canonicality_state IN ('canonical', 'safe', 'finalized');
+
+-- A registry's role counts (CURRENT_ROLES in apps/api/src/v2/registries/role_counts.rs) read
+-- the registry's current role assignments. This index holds the role-change rows that pass
+-- that statement's constant terms, keyed by chain and emitting registry and then in its
+-- DISTINCT ON order, so it reads no other event of the registry and needs no sort. Keep it identical to
+-- migrations/20261102140000_normalized_events_registry_roles_index.sql.
+CREATE INDEX IF NOT EXISTS normalized_events_registry_roles_idx
+    ON normalized_events (
+        chain_id,
+        lower(raw_fact_ref ->> 'emitting_address'),
+        resource_id,
+        lower(after_state ->> 'subject'),
+        block_number DESC,
+        transaction_index DESC NULLS LAST,
+        log_index DESC NULLS LAST,
+        normalized_event_id DESC
+    )
+    WHERE source_family IN ('ens_v2_root_l1', 'ens_v2_registry_l1')
+      AND event_kind IN ('PermissionChanged', 'RootPermissionChanged')
+      AND after_state ->> 'source_event' = 'EACRolesChanged'
+      AND resource_id IS NOT NULL
+      AND after_state ->> 'subject' IS NOT NULL
       AND consumer_visibility = 'activated'
       AND canonicality_state IN ('canonical', 'safe', 'finalized');
 
@@ -974,3 +1058,11 @@ CREATE INDEX IF NOT EXISTS normalized_events_mainnet_user_registry_departure_idx
       AND lower(after_state ->> 'implementation') IS DISTINCT FROM '0x75ff9adbcfce2469b097ac68f6ae650eae1351bb';
 COMMENT ON INDEX normalized_events_mainnet_user_registry_departure_idx IS
     'This sparse index checks for a canonical departure from the supported mainnet UserRegistry implementation without visiting benign same-code upgrades.';
+
+CREATE INDEX IF NOT EXISTS normalized_events_registry_departure_idx
+    ON normalized_events (chain_id, lower(after_state ->> 'proxy_address'),
+        lower(after_state ->> 'implementation'), block_number)
+    WHERE source_family = 'ens_v2_registry_l1' AND event_kind = 'Upgraded'
+      AND canonicality_state IN ('canonical', 'safe', 'finalized');
+COMMENT ON INDEX normalized_events_registry_departure_idx IS
+    'This index checks for a canonical departure from a supported registry implementation without visiting same-code upgrades.';

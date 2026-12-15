@@ -9,7 +9,7 @@ use crate::history::{
     address_evidence::push_historical_address_matches_query,
     attribution::{push_readable_event, push_readable_surface},
     direct_accounts::{self, ANCHORED_EVENT},
-    duplicates::push_fixed_product_history_duplicate_filter,
+    duplicates::{WalkNames, push_fixed_product_history_duplicate_filter},
     filters::push_publication_bound,
     keyset::{
         HistoryKeyset, push_history_cursor_after, push_history_cursor_block_bound,
@@ -143,7 +143,7 @@ fn push_event_arms<'a>(
             builder.push(" UNION ALL ");
         }
         builder.push(format!("SELECT {EVENT_COLUMNS}, 0 AS witness_kind, NULL::text AS current_chain, NULL::text AS current_name, NULL::uuid AS witness_resource FROM normalized_events ne"));
-        push_arm_filters(builder, read, filter, keyset);
+        push_arm_filters(builder, read, filter, keyset, false);
         builder.push(" AND ");
         participant.push_predicate(builder, read.address, read.namespace);
         arm = true;
@@ -159,7 +159,7 @@ fn push_event_arms<'a>(
             builder.push(" UNION ALL ");
         }
         builder.push(format!("SELECT {EVENT_COLUMNS}, 0 AS witness_kind, NULL::text AS current_chain, NULL::text AS current_name, NULL::uuid AS witness_resource FROM normalized_events ne"));
-        push_arm_filters(builder, read, filter, keyset);
+        push_arm_filters(builder, read, filter, keyset, false);
         builder.push(" AND ne.event_kind = 'RootPermissionChanged' AND lower(ne.after_state ->> 'subject') = ").push_bind(read.address);
         if let Some(namespace) = read.namespace {
             builder.push(" AND ne.namespace = ").push_bind(namespace);
@@ -250,17 +250,21 @@ fn push_probe<'a>(
     predicate: &str,
 ) {
     builder.push(format!("SELECT ne.*, {witness} FROM {source} CROSS JOIN LATERAL (SELECT {EVENT_COLUMNS} FROM normalized_events ne"));
-    push_arm_filters(builder, read, filter, keyset);
+    push_arm_filters(builder, read, filter, keyset, false);
     builder.push(" AND ").push(ANCHORED_EVENT).push(" AND ");
     builder.push(predicate);
     builder.push(" OFFSET 0) ne");
 }
 
+/// The filters every probe of a walk statement applies. `catalogue_anchors` says whether the
+/// statement holds the `catalogue_anchors` CTE, which a catalogue statement's restatement rule
+/// then reads instead of the anchor table.
 pub(super) fn push_arm_filters<'a>(
     builder: &mut QueryBuilder<'a, Postgres>,
     read: &AddressRead<'a>,
     filter: &'a EventHistoryReadFilter,
     keyset: Option<&HistoryKeyset<'a>>,
+    catalogue_anchors: bool,
 ) {
     if keyset.is_some() {
         builder.push(" CROSS JOIN history_cursor_row cursor_row ");
@@ -273,11 +277,36 @@ pub(super) fn push_arm_filters<'a>(
         read.canonical_only,
         ResolverSource::Condition,
     );
-    push_fixed_product_history_duplicate_filter(builder);
+    push_fixed_product_history_duplicate_filter(
+        builder,
+        read.scope,
+        walk_names(read, catalogue_anchors),
+    );
     if let Some(keyset) = keyset {
         builder.push(" AND ");
         push_history_cursor_after(builder, filter.order);
         push_history_cursor_block_bound(builder, filter, keyset);
+    }
+}
+
+/// The names the walk lists pointer log rows by, in the read's mode: the authoritative
+/// statement's own CTEs, or the catalogue's name anchors, from `catalogue_anchors` when the
+/// statement holds it. The exact recount of a catalogue page is an authoritative walk that reads
+/// the catalogue's names, so its count and the page leave out the same restatements.
+fn walk_names<'a>(read: &AddressRead<'a>, catalogue_anchors: bool) -> WalkNames<'a> {
+    if read.catalogue && catalogue_anchors {
+        WalkNames::CatalogueAnchors
+    } else if read.catalogue || read.catalogue_names {
+        WalkNames::Catalogue {
+            address: read.address,
+            namespace: read.namespace,
+            relation_mask: super::catalogue_source::relation_mask(read),
+        }
+    } else {
+        WalkNames::Ctes {
+            canonical_only: read.canonical_only,
+            published: read.published,
+        }
     }
 }
 
@@ -320,7 +349,7 @@ pub(super) fn push_handoff_query<'a>(
     builder.push(", peer_events AS MATERIALIZED (SELECT ne.* FROM jsonb_to_recordset(");
     builder.push_bind(groups);
     builder.push("::jsonb) AS peer(chain text, block bigint, hash text, node text, origin text) CROSS JOIN LATERAL (SELECT ne.* FROM normalized_events ne");
-    push_arm_filters(builder, read, filter, None);
+    push_arm_filters(builder, read, filter, None, false);
     builder.push(" AND ne.event_kind = 'ResolverChanged' AND ne.chain_id = peer.chain AND ne.block_number = peer.block AND ne.block_hash IS NOT DISTINCT FROM peer.hash AND ne.after_state ->> 'node' IS NOT DISTINCT FROM peer.node AND strpos(ne.event_identity, ':ResolverChanged:registry-fallback-handoff:') > 0 AND split_part(ne.event_identity, ':ResolverChanged:registry-fallback-handoff:', 1) = peer.origin OFFSET 0) ne), witnesses AS (");
     let mut has_arm = false;
     if read.scope != HistoryScope::Resource {

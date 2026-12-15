@@ -1,5 +1,7 @@
 include!("tests/support.rs");
 
+#[path = "tests/child_listing_grant.rs"]
+mod child_listing_grant;
 #[path = "tests/fixture_floor.rs"]
 mod fixture_floor;
 #[path = "tests/openapi_contract.rs"]
@@ -10,6 +12,8 @@ mod openapi_responses;
 mod openapi_surface;
 #[path = "tests/seeder_equality.rs"]
 mod seeder_equality;
+#[path = "tests/walk_index_set_check.rs"]
+mod walk_index_set_check;
 
 #[tokio::test]
 async fn healthz_reports_phase_runner_health_from_the_phase_schema() -> Result<()> {
@@ -477,9 +481,11 @@ async fn v2_namespace_profile_and_history_are_full_where_names_serve() -> Result
 }
 
 include!("tests/removed_graphql_route.rs");
+include!("tests/cors_preflight.rs");
 include!("tests/v2_name_record.rs");
 include!("tests/v2_name_records_default_set.rs");
 include!("tests/v2_name_records_inventory_only.rs");
+include!("tests/v2_records_completeness.rs");
 include!("tests/v2_lookup_detail_parity.rs");
 include!("tests/v2_verified_name_detail.rs");
 include!("tests/record_id_resolver.rs");
@@ -500,7 +506,11 @@ include!("tests/v2_history_paging.rs");
 include!("tests/v2_history_keyset.rs");
 include!("tests/v2_history_keyset_walk.rs");
 include!("tests/v2_history_query_filters.rs");
+include!("tests/v2_events_record_key.rs");
 include!("tests/v2_contract_event_counts.rs");
+include!("tests/v2_events_emitter_count.rs");
+include!("tests/v2_events_stored_count.rs");
+include!("tests/v2_events_default_count.rs");
 include!("tests/v2_tokenless_expiry_events.rs");
 include!("tests/v2_history_block_order.rs");
 include!("tests/v2_history_block_order_children.rs");
@@ -511,8 +521,11 @@ include!("tests/v2_address_names_budget.rs");
 include!("tests/v2_address_names_budget_fence.rs");
 include!("tests/v2_address_names_roles.rs");
 include!("tests/v2_address_names_bounded.rs");
+include!("tests/v2_address_names_opt_in_count_cap.rs");
 include!("tests/v2_address_names_role_summary_batch.rs");
 include!("tests/v2_address_names_walk_steps.rs");
+include!("tests/v2_address_names_listing.rs");
+include!("tests/v2_address_names_listing_rules.rs");
 include!("tests/v2_address_names_memory.rs");
 include!("tests/v2_history_permission_changes.rs");
 include!("tests/v2_address_resolves_to.rs");
@@ -537,6 +550,8 @@ mod v2_history_bounded_rebinding;
 mod v2_history_bounded_regeneration;
 #[path = "tests/v2_registry_permission_identity.rs"]
 mod v2_registry_permission_identity;
+#[path = "tests/v2_registry_role_counts_index.rs"]
+mod v2_registry_role_counts_index;
 #[path = "tests/v2_registry_token_ids.rs"]
 mod v2_registry_token_ids;
 include!("tests/v2_resolvers.rs");
@@ -545,6 +560,8 @@ mod v2_resolver_eac_resources;
 include!("tests/v2_resolver_collections.rs");
 include!("tests/v2_resolver_generation_races.rs");
 include!("tests/v2_registries.rs");
+include!("tests/v2_registry_event_count_cap.rs");
+include!("tests/v2_resolver_bound_count_cap.rs");
 include!("tests/v2_registries_manifest_history.rs");
 include!("tests/v2_interpret_redo_loaders.rs");
 include!("tests/v2_primary_name.rs");
@@ -592,16 +609,21 @@ mod v2_registry_root_restrictions;
 #[path = "tests/v2_sepolia_redeploy.rs"]
 mod v2_sepolia_redeploy;
 include!("tests/v2_family_permissions.rs");
+include!("tests/v2_names_by_resource_chain.rs");
 include!("tests/v2_family_history_publication.rs");
 include!("tests/v2_family_records_review.rs");
 include!("tests/v2_list_cursor.rs");
 include!("tests/v2_collection_cursor_completion.rs");
 include!("tests/v2_family_children.rs");
+include!("tests/v2_child_count_cap.rs");
 include!("tests/v2_family_registry_children.rs");
+include!("tests/v2_graveyard_held.rs");
 include!("tests/v2_address_names_parent.rs");
 include!("tests/v2_bracketed_labelhash_names.rs");
+include!("tests/v2_name_input_bound.rs");
 include!("tests/v2_textless_surface.rs");
 include!("tests/v2_textless_surface_lookup.rs");
+include!("tests/v2_label_heal.rs");
 include!("tests/v2_bound_names_paging.rs");
 include!("tests/v2_bound_names_as_of.rs");
 include!("tests/v2_textless_surface_expiry.rs");
@@ -635,6 +657,9 @@ mod v2_continuing_lease;
 #[path = "tests/v2_mainnet_admission.rs"]
 mod v2_mainnet_admission;
 
+#[path = "tests/v2_reachable_discovery.rs"]
+mod v2_reachable_discovery;
+
 #[path = "tests/v2_followed_chains.rs"]
 mod v2_followed_chains;
 
@@ -650,8 +675,20 @@ mod v2_resolver_records;
 #[path = "tests/resolver_node_inventory.rs"]
 mod resolver_node_inventory;
 
+#[path = "tests/v2_resolver_precedence.rs"]
+mod v2_resolver_precedence;
+
 #[path = "tests/v2_ens_v1_resolver.rs"]
 mod v2_ens_v1_resolver;
 
+#[path = "tests/v2_ens_v1_registry_read.rs"]
+mod v2_ens_v1_registry_read;
+#[path = "tests/v2_ens_v1_registry_read_mainnet.rs"]
+mod v2_ens_v1_registry_read_mainnet;
 #[path = "tests/v2_ens_v1_registry_serving.rs"]
 mod v2_ens_v1_registry_serving;
+#[path = "tests/v2_implied_lease_routes.rs"]
+mod v2_implied_lease_routes;
+
+#[path = "tests/dropped_request_cancel.rs"]
+mod dropped_request_cancel;

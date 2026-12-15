@@ -6,6 +6,7 @@ use super::{
     EventHistoryReadFilter, HistoryCursor, HistoryEvent, HistoryOrder, HistoryPage,
     HistorySummaryMode,
     columns::{push_history_select, push_history_select_for_page},
+    count_contract,
     decoders::decode_history_event,
     duplicates::push_product_history_duplicate_filter,
     filters::{push_history_block_window, push_selector_filter, push_string_filter},
@@ -13,6 +14,7 @@ use super::{
         HistoryKeyset, history_cursor_block_number, history_cursor_from_row, load_history_keyset,
         push_history_cursor_after, push_history_cursor_block_bound, push_history_cursor_cte,
     },
+    record_key_source::record_arm_chains,
     registration_identity::push_registration_filter,
     resolver_source::{ResolverPageBound, ResolverSource},
     selectors::HistorySelector,
@@ -153,9 +155,13 @@ pub(super) async fn load_history_page(
     // sqlx looks its statement cache up by SQL text before it consults `persistent`, so a
     // persistent execution of byte-identical text on the same connection would make this one
     // reuse that prepared statement.
+    // A page on the record arms is sent unprepared too, scoped by an emitter or not, so the
+    // scoped arm's index is chosen with the request's values (docs/storage.md, Table ownership).
+    let unprepared = order_index_drives_page(&filter)
+        || record_arm_chains(&filter, canonical_only, include_candidates).is_some();
     let rows = builder
         .build()
-        .persistent(!order_index_drives_page(&filter))
+        .persistent(!unprepared)
         .fetch_all(&mut *transaction)
         .await
         .context("failed to fetch normalized-event history page")?;
@@ -179,7 +185,9 @@ pub(super) async fn load_history_page(
 }
 
 /// Whether nothing anchors the page to a name, registration, address, resolver or contract,
-/// so the chain-position order index, not an anchor's index, drives the read.
+/// so the chain-position order index, not an anchor's index, drives the read. A page with a
+/// record key reads its arms' own indexes in the same chain-position order
+/// (`record_key_source.rs`), and is sent unprepared like this one, with an emitter scope too.
 pub(super) fn order_index_drives_page(filter: &EventHistoryReadFilter) -> bool {
     filter.selectors.is_empty()
         && filter.registration_id.is_none()
@@ -276,18 +284,10 @@ async fn load_history_internal(
 pub(super) async fn begin_history_snapshot(
     pool: &PgPool,
     read: &str,
-) -> Result<sqlx::Transaction<'static, Postgres>> {
-    let mut transaction = pool
-        .begin()
+) -> Result<crate::ReadSnapshot> {
+    crate::read_db::open_read_snapshot(pool)
         .await
-        .with_context(|| format!("failed to begin normalized-event history {read} transaction"))?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *transaction)
-        .await
-        .with_context(|| {
-            format!("failed to configure normalized-event history {read} transaction")
-        })?;
-    Ok(transaction)
+        .with_context(|| format!("failed to begin normalized-event history {read} transaction"))
 }
 
 /// The read's conditions over `ne`. `resolver_source` is what the statement's
@@ -314,7 +314,7 @@ pub(super) fn push_history_filters<'a>(
     }
 
     if let Some(contract_address) = filter.contract_address.as_ref() {
-        builder.push(" AND lower(ne.raw_fact_ref ->> 'emitting_address') = ");
+        builder.push(format!(" AND {} = ", count_contract::emitter("ne")));
         builder.push_bind(contract_address);
     }
 
@@ -350,19 +350,22 @@ pub(super) fn push_history_filters<'a>(
     }
 
     // A source that took the resolver arms holds only the resolver's rows.
-    // Every other resolver read is narrowed by this condition.
+    // Every other resolver read is narrowed by this condition. The stored event counts mirror
+    // it in the handoff of `count_contract.rs`, and `stored_counts_equal_the_reads_they_count`
+    // pins the two together.
     if resolver_source == ResolverSource::Condition
         && let Some(resolver) = filter.resolver.as_ref()
     {
         builder.push(" AND ne.chain_id = ");
         builder.push_bind(&resolver.chain_id);
-        builder.push(" AND (lower(ne.raw_fact_ref ->> 'emitting_address') = ");
+        builder.push(format!(" AND ({} = ", count_contract::emitter("ne")));
         builder.push_bind(&resolver.address);
-        builder.push(
-            " OR (ne.event_kind = 'ResolverChanged' AND (lower(ne.after_state ->> 'resolver') = ",
-        );
+        builder.push(format!(
+            " OR (ne.event_kind = 'ResolverChanged' AND ({} = ",
+            count_contract::set_resolver("ne")
+        ));
         builder.push_bind(&resolver.address);
-        builder.push(" OR lower(ne.before_state ->> 'resolver') = ");
+        builder.push(format!(" OR {} = ", count_contract::cleared_resolver("ne")));
         builder.push_bind(&resolver.address);
         builder.push(")))");
     }

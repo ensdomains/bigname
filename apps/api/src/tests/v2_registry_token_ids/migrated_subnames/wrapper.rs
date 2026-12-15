@@ -3,6 +3,8 @@
 //! change it. These fixtures execute admission, interpretation, Project and public readers.
 #[path = "wrapper/alias.rs"]
 mod alias;
+#[path = "wrapper/expiry.rs"]
+mod expiry;
 #[path = "wrapper/getter.rs"]
 mod getter;
 #[path = "wrapper/physical.rs"]
@@ -13,12 +15,12 @@ use super::*;
 use alloy_primitives::B256;
 const V1: &str = "0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e";
 const WRAPPER: &str = "0x0635513f179d50a207757e05759cbd106d7dfce8";
-const ETH: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
-const LOCKED: &str = "0x6029a063d69b09d23c52a754a90e4fe43adac3a8";
-const FACTORY: &str = "0xda70306c98e97ece36f997a21368e53298572991";
-const IMPL: &str = "0xbe768b63e5fbbfbb0ae97e9064e0002df8001880";
+const ETH: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
+const LOCKED: &str = "0x9d922711a70a824c56aeebf23cee08b016779d7f";
+const FACTORY: &str = "0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e";
+const IMPL: &str = "0x5e3f47539c2f3792a8ebf71e420f957ddf07f5dc";
 const REGISTRY: &str = "0x0000000000000000000000000000000000001051";
-const GRAVE: &str = "0xb58a90a39d13cce1d0e192b5da5c47640855b04d";
+const GRAVE: &str = "0x561645a7a1a12da2224fcafbce6f53ba12aa38d6";
 const NEW_PARENT: &str = "rebound105.eth";
 const NEW_CHILD: &str = "child.rebound105.eth";
 const WRAPPED_EXPIRY: u64 = 1_907_776_000;
@@ -34,6 +36,14 @@ fn roles(bits: &[usize]) -> U256 {
         .fold(U256::ZERO, |v, b| v | (U256::from(1) << b))
 }
 fn wrapped(name: &str, owner: Address, fuses: u32) -> Result<alloy_primitives::LogData> {
+    wrapped_until(name, owner, fuses, WRAPPED_EXPIRY)
+}
+fn wrapped_until(
+    name: &str,
+    owner: Address,
+    fuses: u32,
+    expiry: u64,
+) -> Result<alloy_primitives::LogData> {
     Ok(NameWrapped {
         node: bigname_lookup::ens_namehash_hex(name)?.parse()?,
         name: bigname_domain::normalization::normalize_name(name)?
@@ -41,11 +51,16 @@ fn wrapped(name: &str, owner: Address, fuses: u32) -> Result<alloy_primitives::L
             .into(),
         owner,
         fuses,
-        expiry: WRAPPED_EXPIRY,
+        expiry,
     }
     .encode_log_data())
 }
 async fn wrapped_setup() -> Result<(TestDatabase, Address)> {
+    // Boxed: the deepest test of the module runs within a few KiB of the test-thread stack.
+    Box::pin(wrapped_setup_until(WRAPPED_EXPIRY)).await
+}
+/// The wrapped setup with the locked child's wrapper expiry at `child_expiry`.
+async fn wrapped_setup_until(child_expiry: u64) -> Result<(TestDatabase, Address)> {
     let (database, mut logs, resolver) = setup().await?;
     logs.retain(|log| log.block_number < BASE + 122);
     let v1 = V1.parse()?;
@@ -126,7 +141,10 @@ async fn wrapped_setup() -> Result<(TestDatabase, Address)> {
                     }
                     .encode_log_data(),
                 ),
-                (wrapper, wrapped(CHILD, child_owner, 65536)?),
+                (
+                    wrapper,
+                    wrapped_until(CHILD, child_owner, 65536, child_expiry)?,
+                ),
             ],
         )
         .into_iter()

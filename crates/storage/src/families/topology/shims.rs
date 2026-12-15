@@ -1,8 +1,7 @@
 //! SQL fragments the topology readers share: the canonical event order over a family row's
 //! position columns, as a row value or read from a JSON position, and a child's effective
 //! NameWrapper fuses at the publication clock. Also the fragments the name-ordered candidate
-//! walks (search, a resolver's bound names, an address's reverse page) share for the surfaces
-//! that store no raw bytes.
+//! walks (search, an address's reverse page) share for the surfaces that store no raw bytes.
 //!
 //! The children surface filter (`CHILD_SURFACE_FILTER`, `children.rs`) drops every child whose
 //! surface is unreadable; no writer records a label-preimage exception for an unreadable
@@ -56,6 +55,20 @@ pub(super) fn effective_child_fuses(chain: &str, child: &str, epoch: &str) -> St
                         OR wrapper.expiry_seconds IS NULL OR {epoch} IS NULL
                         OR wrapper.expiry_seconds < {epoch} THEN 0
                    ELSE wrapper.fuses END
+          FROM bigname_phase.project_wrapper_state wrapper
+          WHERE wrapper.chain_id = {chain} AND wrapper.logical_name_id = {child}
+            AND wrapper.wrapper_state_position IS NOT NULL
+          ORDER BY {position} DESC
+          LIMIT 1)"
+    )
+}
+
+/// The expiry, in seconds, of the wrapper row [`effective_child_fuses`] reads: the second after
+/// which its fuses read as 0. Null when the name has no wrapper row.
+pub(super) fn effective_child_fuse_expiry(chain: &str, child: &str) -> String {
+    let position = json_position("wrapper.wrapper_state_position");
+    format!(
+        "(SELECT wrapper.expiry_seconds
           FROM bigname_phase.project_wrapper_state wrapper
           WHERE wrapper.chain_id = {chain} AND wrapper.logical_name_id = {child}
             AND wrapper.wrapper_state_position IS NOT NULL

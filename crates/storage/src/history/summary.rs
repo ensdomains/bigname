@@ -7,7 +7,9 @@ use super::{
     HistorySummaryMode,
     duplicates::push_product_history_duplicate_filter,
     paging::{push_history_filters, push_history_order_terms},
-    resolver_source::push_history_source_for_filter,
+    record_key_source::{push_record_key_source, record_count_chains},
+    resolver_source::{ResolverPageBound, ResolverSource, push_history_source_for_filter},
+    stored_count,
 };
 
 pub(super) async fn load_history_summary(
@@ -18,21 +20,21 @@ pub(super) async fn load_history_summary(
 ) -> Result<Option<HistorySummary>> {
     match mode {
         HistorySummaryMode::None => Ok(None),
+        HistorySummaryMode::StoredOrCapped(cap) => {
+            if let Some(total_count) =
+                stored_count::load(connection, filter, canonical_only).await?
+            {
+                return Ok(Some(count_summary(total_count, None)));
+            }
+            let total_count =
+                load_history_total_count(connection, filter, canonical_only, Some(cap)).await?;
+            Ok(Some(count_summary(total_count, Some(cap))))
+        }
         HistorySummaryMode::Count | HistorySummaryMode::CappedCount(_) => {
-            let cap = match mode {
-                HistorySummaryMode::CappedCount(cap) => Some(cap),
-                _ => None,
-            };
+            let cap = mode.cap();
             let total_count =
                 load_history_total_count(connection, filter, canonical_only, cap).await?;
-            Ok(Some(HistorySummary {
-                total_count,
-                normalized_event_ids: Vec::new(),
-                raw_fact_refs: Vec::new(),
-                manifest_versions: Vec::new(),
-                chain_position_samples: Vec::new(),
-                last_updated: None,
-            }))
+            Ok(Some(count_summary(total_count, cap)))
         }
         HistorySummaryMode::Full => {
             let mut summary = load_history_full_summary(connection, filter, canonical_only).await?;
@@ -40,6 +42,18 @@ pub(super) async fn load_history_summary(
                 load_history_chain_position_samples(connection, filter, canonical_only).await?;
             Ok(Some(summary))
         }
+    }
+}
+
+fn count_summary(total_count: u64, count_cap: Option<u64>) -> HistorySummary {
+    HistorySummary {
+        total_count,
+        normalized_event_ids: Vec::new(),
+        raw_fact_refs: Vec::new(),
+        manifest_versions: Vec::new(),
+        chain_position_samples: Vec::new(),
+        last_updated: None,
+        count_cap,
     }
 }
 
@@ -66,7 +80,9 @@ async fn load_history_total_count(
     u64::try_from(total_count).context("negative normalized-event history total_count")
 }
 
-/// The history count statement; with `limit`, it stops after that many matching rows.
+/// The history count statement; with `limit`, it stops after that many matching rows. A count
+/// scoped by an emitter with a record key reads the record arms (`record_count_chains`), each
+/// stopped after `limit` rows in page order.
 pub(super) fn push_history_count_query<'a>(
     builder: &mut QueryBuilder<'a, Postgres>,
     filter: &'a EventHistoryReadFilter,
@@ -81,8 +97,19 @@ pub(super) fn push_history_count_query<'a>(
     if limit.is_some() {
         builder.push(" FROM (SELECT 1 ");
     }
-    let resolver_source =
-        push_history_source_for_filter(builder, filter, canonical_only, false, false);
+    let resolver_source = match record_count_chains(filter, canonical_only) {
+        Some(chains) => {
+            let bound = limit.map(|limit| ResolverPageBound {
+                order: HistoryOrder::Desc,
+                limit,
+                has_cursor: false,
+                cursor_block: None,
+            });
+            push_record_key_source(builder, filter, &chains, false, bound);
+            ResolverSource::Condition
+        }
+        None => push_history_source_for_filter(builder, filter, canonical_only, false, false),
+    };
     push_history_filters(builder, filter, canonical_only, resolver_source);
     push_product_history_duplicate_filter(builder, filter, canonical_only);
     if let Some(limit) = limit {
@@ -165,6 +192,7 @@ async fn load_history_full_summary(
             .context("failed to decode normalized-event history summary manifest versions")?,
         chain_position_samples: Vec::new(),
         last_updated: crate::sql_row::get(&row, "last_updated")?,
+        count_cap: None,
     })
 }
 

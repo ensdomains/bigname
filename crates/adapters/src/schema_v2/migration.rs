@@ -11,6 +11,7 @@ use super::{
 
 mod activation;
 mod child;
+mod context;
 mod registry;
 mod registry_origin;
 mod renewals;
@@ -19,27 +20,19 @@ mod unwrapped_reconcile;
 use activation::activate_complete_groups;
 #[cfg(any(test, feature = "test-activation"))]
 pub use activation::inject_activated_transition_for_test;
+pub(super) use activation::refuse_unproven_unlocked;
+pub(super) use context::RegistrarContext;
 use registry::correlate_registry_creation;
 use renewals::correlate_renewals;
 use support::*;
-pub(super) use unwrapped_reconcile::{UnwrappedReconciliation, unwrapped_reconciliations};
+pub(super) use unwrapped_reconcile::{
+    UnwrappedReconciliation, UnwrappedVerdict, unwrapped_reconciliations,
+};
 
 const MIGRATION_FAMILY: &str = "ens_v2_migration_l1";
 const V1_REGISTRAR_FAMILY: &str = "ens_v1_registrar_l1";
 const CANDIDATE: &str = "candidate";
 const TRANSITION_KIND: &str = "authority_transition";
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct RegistrarContext<'a> {
-    pub(super) matched_wrapper_completion: bool,
-    pub(super) wrapper_mint_completion: Option<&'a super::RawLogInput>,
-    pub(super) migration_enabled: bool,
-    pub(super) graveyard_cleanup: bool,
-    pub(super) transaction_has_registry_setup: bool,
-    pub(super) registration_follows: bool,
-    pub(super) registry_graveyard: Option<alloy_primitives::Address>,
-    pub(super) wrapper_custody: super::protocol::v1::WrapperCustody,
-}
 
 pub(super) fn registrar_context<'a>(
     catalog: &Catalog,
@@ -90,6 +83,7 @@ fn is_v1_registrar_observation(observation: &MigrationObservation) -> bool {
 pub(super) fn correlate(
     catalog: &Catalog,
     mut observations: Vec<MigrationObservation>,
+    unwrapped_verdicts: &[UnwrappedVerdict],
     output: &mut BatchOutput,
 ) -> anyhow::Result<()> {
     observations.sort_by_key(|observation| position_key(&observation.raw));
@@ -100,8 +94,7 @@ pub(super) fn correlate(
     let migration_source = migration_source
         .context("ENSv2 migration observations have no active migration manifest")?;
     let graveyard = declared_address(catalog, "graveyard")?;
-    let unlocked = declared_address(catalog, "unlocked_migration_controller")?;
-    let locked = declared_address(catalog, "locked_migration_controller")?;
+    Controllers::ensure_declared(catalog)?;
     let name_wrapper = catalog
         .correlation_address(MIGRATION_FAMILY, "ens_v1_name_wrapper")
         .context("migration manifest has no ENSv1 NameWrapper correlation address")?;
@@ -121,18 +114,18 @@ pub(super) fn correlate(
     let mut boundaries = Vec::new();
     let mut registries = Vec::new();
     for transaction_observations in by_transaction.values() {
+        let controllers = Controllers::at(catalog, transaction_observations[0].raw.block_number)?;
         correlate_renewals(transaction_observations, output)?;
         correlate_controllers(name_wrapper, transaction_observations, output)?;
         correlate_historical_renewals(transaction_observations, output)?;
         correlate_cleanups(transaction_observations, &graveyard, output)?;
         let registry_groups =
-            correlate_registry_creation(catalog, transaction_observations, &locked, output)?;
+            correlate_registry_creation(catalog, transaction_observations, &controllers, output)?;
         correlate_authority_transitions(
             migration_source,
             transaction_observations,
             &graveyard,
-            &unlocked,
-            &locked,
+            &controllers,
             catalog,
             base_registrar,
             name_wrapper,
@@ -214,6 +207,7 @@ pub(super) fn correlate(
         ))
     });
     registry_origin::retain(catalog, &mut output.normalized_events);
+    refuse_unproven_unlocked(&boundaries, unwrapped_verdicts, output)?;
     insert_boundaries(output, boundaries);
     activate_complete_groups(output);
     sort_and_deduplicate(output);
@@ -319,8 +313,7 @@ fn correlate_authority_transitions(
     migration_source: &super::manifest::ManifestSource,
     observations: &[&MigrationObservation],
     graveyard: &str,
-    unlocked: &str,
-    locked: &str,
+    controllers: &Controllers,
     catalog: &Catalog,
     base_registrar: &str,
     name_wrapper: &str,
@@ -337,6 +330,7 @@ fn correlate_authority_transitions(
                 .is_some_and(|observation| same_transaction(event, &observation.raw))
                 && event.source_family == "ens_v2_registry_l1"
                 && event.event_kind == "RegistrationGranted"
+                && declared_eth_registry_emitted(catalog, event)
                 && event
                     .after_state
                     .get("source_event")
@@ -376,13 +370,13 @@ fn correlate_authority_transitions(
             })
             .collect::<Vec<_>>();
         let (migration_path, registry_group) =
-            if sender.eq_ignore_ascii_case(unlocked) && !transfers.is_empty() {
+            if controllers.is_unlocked(sender) && !transfers.is_empty() {
                 let controller_held_v1_token = transfers.iter().any(|observation| {
                     observation
                         .decoded
                         .get("from")
                         .and_then(Value::as_str)
-                        .is_some_and(|from| from.eq_ignore_ascii_case(unlocked))
+                        .is_some_and(|from| controllers.is_unlocked(from))
                 });
                 (
                     if controller_held_v1_token {
@@ -392,7 +386,7 @@ fn correlate_authority_transitions(
                     },
                     None,
                 )
-            } else if sender.eq_ignore_ascii_case(locked) {
+            } else if controllers.is_locked(sender) {
                 let group = registry_groups.iter().find(|group| {
                     group.logical_name_id == logical_name_id
                         && group.completion_log_index < registration_log
@@ -471,7 +465,7 @@ fn correlate_authority_transitions(
             )?;
         }
         let registrar_cleanup_sender = match migration_path {
-            "unwrapped" => Some(unlocked),
+            "unwrapped" => controllers.unlocked(),
             "unlocked_wrapped" => Some(name_wrapper),
             _ => None,
         };

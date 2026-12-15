@@ -7,6 +7,10 @@ use alloy_primitives::B256;
 
 #[path = "node_identity/dense_prefix.rs"]
 mod dense_prefix;
+#[path = "node_identity/graveyard_held.rs"]
+mod graveyard_held;
+#[path = "node_identity/never_registered.rs"]
+mod never_registered;
 
 mod events {
     use super::*;
@@ -258,35 +262,41 @@ async fn detail(database: &TestDatabase, labels: &[&[u8]]) -> Result<Value> {
         .clone())
 }
 
+/// The Mainnet registry and resolver manifests. The admission helper moves intake bounds to this
+/// fixture's block range. Project's resolver classifier reads declaration bounds from the
+/// manifest-sync payload as well.
+async fn admit_registry_and_resolvers(database: &TestDatabase) -> Result<(Value, Value)> {
+    let registry =
+        admit_family_from(database, "mainnet", CHAIN, "ens_v1_registry_l1", 2281).await?;
+    let mut resolvers =
+        admit_family_from(database, "mainnet", CHAIN, "ens_v1_resolver_l1", 2282).await?;
+    for contract in resolvers["contracts"].as_array_mut().unwrap() {
+        contract["start_block"] = json!(0);
+    }
+    sqlx::query("UPDATE manifest_versions SET manifest_payload=$2 WHERE manifest_id=$1")
+        .bind(2282_i64)
+        .bind(&resolvers)
+        .execute(&database.pool)
+        .await?;
+    seed_fixture_manifest_update(
+        &database.pool,
+        2282,
+        CHAIN,
+        "ens",
+        "ens_v1_resolver_l1",
+        &resolvers,
+    )
+    .await?;
+    Ok((registry, resolvers))
+}
+
 #[tokio::test]
 async fn produced_node_names_agree_across_ranges_restarts_redo_and_public_routes() -> Result<()> {
     let mut expected = None;
     // One Interpret range, warm per-block continuation, and cold per-block restore.
     for shape in ["range", "warm", "cold"] {
         let database = TestDatabase::new_migrated().await?;
-        let registry =
-            admit_family_from(&database, "mainnet", CHAIN, "ens_v1_registry_l1", 2281).await?;
-        let mut resolvers =
-            admit_family_from(&database, "mainnet", CHAIN, "ens_v1_resolver_l1", 2282).await?;
-        // The admission helper moves intake bounds to this fixture's block range. Project's
-        // resolver classifier reads declaration bounds from the manifest-sync payload as well.
-        for contract in resolvers["contracts"].as_array_mut().unwrap() {
-            contract["start_block"] = json!(0);
-        }
-        sqlx::query("UPDATE manifest_versions SET manifest_payload=$2 WHERE manifest_id=$1")
-            .bind(2282_i64)
-            .bind(&resolvers)
-            .execute(&database.pool)
-            .await?;
-        seed_fixture_manifest_update(
-            &database.pool,
-            2282,
-            CHAIN,
-            "ens",
-            "ens_v1_resolver_l1",
-            &resolvers,
-        )
-        .await?;
+        let (registry, resolvers) = admit_registry_and_resolvers(&database).await?;
         let current = role_address(&registry, "registry");
         let old = role_address(&registry, "registry_old");
         let resolver = role_address(&resolvers, "public_resolver");
@@ -455,19 +465,34 @@ async fn produced_node_names_agree_across_ranges_restarts_redo_and_public_routes
             "a structural child has no invented expiry: {expiry_listing:#}"
         );
         let mut views = vec![row.clone(), expiry_listing["data"].clone()];
-        for uri in [
-            format!(
-                "/v1/names/{}/subnames?include=counts",
-                tl_path(&spelling(&[b"unknown", b"eth"]))
+        // A bracketed `eth` is read as `eth`, so the subnames request proves that label and
+        // its rows show it (docs/api-v1.md, "Name inputs"). The other two take no name input.
+        let shown = format!("{}.eth", spelling(&labels[..2]));
+        for (uri, served) in [
+            (
+                format!(
+                    "/v1/names/{}/subnames?include=counts",
+                    tl_path(&spelling(&[b"unknown", b"eth"]))
+                ),
+                &shown,
             ),
-            format!("/v1/addresses/{HOLDER}/names?namespace=ens&relation=owner&page_size=100"),
-            format!("/v1/resolvers/1/{resolver:#x}?page_size=100"),
+            (
+                format!("/v1/addresses/{HOLDER}/names?namespace=ens&relation=owner&page_size=100"),
+                &name,
+            ),
+            (
+                format!("/v1/resolvers/1/{resolver:#x}?page_size=100"),
+                &name,
+            ),
         ] {
             let body = get(&database, &uri).await?;
-            assert!(body.to_string().contains(&name), "{uri}: {body:#}");
+            assert!(
+                body.to_string().contains(served.as_str()),
+                "{uri}: {body:#}"
+            );
             views.push(body["data"].clone());
         }
-        let bound = bigname_storage::families::name::assert_bound_names_match_the_walk(
+        let bound = bigname_storage::families::name::assert_bound_name_pages_chain(
             &database.pool,
             CHAIN,
             &format!("{resolver:#x}"),
@@ -660,7 +685,8 @@ async fn produced_identity_enriches_only_at_publication_and_reanchors_after_stru
     run(&engine, 120, 121, bigname_interpret::RunMode::Normal).await?;
     publish(&database, 121).await?;
     let before = detail(&database, &labels).await?;
-    assert_eq!(before["name"], spelling(&labels));
+    // The request's bracketed `eth` is read as `eth`, which proves that label.
+    assert_eq!(before["name"], format!("{}.eth", spelling(&labels[..1])));
     assert_eq!(before["created_at"], "1700000121");
     run(&engine, 122, 122, bigname_interpret::RunMode::Normal).await?;
     // Interpret has observed bytes, while the compatible Project publication is still 121.

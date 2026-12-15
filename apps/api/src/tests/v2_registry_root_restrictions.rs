@@ -51,12 +51,12 @@ async fn registration_locked_roles_count_the_real_registry_root_admins() -> Resu
         pool,
         [
             (
-                11_820_399,
+                12_287_164,
                 NEW_REGISTRY,
                 RegistryCreated {}.encode_log_data(),
             ),
             (
-                11_821_600,
+                12_288_600,
                 NEW_REGISTRY,
                 LabelRegistered {
                     tokenId: token("rooted"),
@@ -69,7 +69,7 @@ async fn registration_locked_roles_count_the_real_registry_root_admins() -> Resu
                 .encode_log_data(),
             ),
             (
-                11_821_601,
+                12_288_601,
                 NEW_REGISTRY,
                 TokenResource {
                     tokenId: token("rooted"),
@@ -78,12 +78,12 @@ async fn registration_locked_roles_count_the_real_registry_root_admins() -> Resu
                 .encode_log_data(),
             ),
             (
-                11_821_602,
+                12_288_602,
                 NEW_REGISTRY,
                 roles(resource, SENDER, &[ROLE_RENEW])?,
             ),
             (
-                11_821_603,
+                12_288_603,
                 NEW_REGISTRY,
                 roles(
                     U256::ZERO,

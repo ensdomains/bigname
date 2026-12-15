@@ -14,11 +14,17 @@ fn the_streams_run_in_the_order_of_next() {
         order.push(last.next());
     }
     let values: Vec<i16> = order.iter().map(|stream| stream.index()).collect();
-    assert_eq!(values, [0, 1, 2, 4, 3]);
-    for value in 0..=4 {
+    assert_eq!(values, [0, 7, 5, 1, 2, 4, 6, 3]);
+    for value in 0..=7 {
         assert_eq!(Stream::of(Some(value)).index(), value);
     }
+    // Values 3 and 4 keep the meaning the catalogue build and the lookup inventories gave them,
+    // and the child listing, event count and leads streams take the values past them.
+    assert_eq!(Stream::of(Some(3)), Stream::Catalogue);
     assert_eq!(Stream::of(Some(4)), Stream::Inventories);
+    assert_eq!(Stream::of(Some(5)), Stream::Children);
+    assert_eq!(Stream::of(Some(6)), Stream::EventCounts);
+    assert_eq!(Stream::of(Some(7)), Stream::Leads);
     assert_eq!(Stream::of(None), Stream::Names);
     assert_eq!(Stream::Catalogue.next(), Stream::Catalogue);
 }

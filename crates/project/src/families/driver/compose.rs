@@ -26,6 +26,7 @@ use crate::{
     families::{
         FamilyOutcome, block,
         compose::{self, Stream},
+        derived,
         history_catalogue::build,
         input::{self, Revision},
         manifests,
@@ -43,6 +44,8 @@ enum Work {
     Inventories(Vec<(String, Uuid)>),
     /// One partition of the catalogue build.
     Catalogue(build::Cursor),
+    /// One partition of the event count or leads stream.
+    Step(compose::steps::Step),
 }
 
 impl Run<'_> {
@@ -62,6 +65,7 @@ impl Run<'_> {
         let Some(pass) = family.current.clone() else {
             // Nothing was applied in a range, so there is nothing to compose.
             let mut transaction = self.fenced(family, &record, revision).await?;
+            derived::seed_child_listing_sources(&mut transaction, self.chain_id).await?;
             repair::end_compose(&mut transaction, self.chain_id, -1).await?;
             commit(transaction).await?;
             return Ok(Some(ended(record, -1)));
@@ -82,6 +86,7 @@ impl Run<'_> {
             }
             let mut transaction = self.fenced(family, &record, revision).await?;
             repair::begin_compose(&mut transaction, self.chain_id).await?;
+            derived::seed_child_listing_sources(&mut transaction, self.chain_id).await?;
             let names =
                 compose::prepare_names(&mut transaction, self.chain_id, pass.number).await?;
             commit(transaction).await?;
@@ -122,7 +127,7 @@ impl Run<'_> {
                     self.names(family, &mut record, revision, &composition, outcome)
                         .await?
                 }
-                Stream::Nodes | Stream::RecordIds => {
+                Stream::Nodes | Stream::RecordIds | Stream::Children => {
                     let pairs =
                         compose::pairs(self.pool, self.chain_id, stream, cursor.as_deref(), limit)
                             .await?;
@@ -153,6 +158,33 @@ impl Run<'_> {
                         let at = chunk.last().map(|(name, _)| name.clone());
                         chunks.push((Work::Inventories(chunk.to_vec()), at));
                     }
+                    self.chunks(
+                        family,
+                        &mut record,
+                        revision,
+                        &composition,
+                        chunks,
+                        last,
+                        outcome,
+                    )
+                    .await?
+                }
+                Stream::EventCounts | Stream::Leads => {
+                    let version = match server_version {
+                        Some(version) => version,
+                        None => *server_version.insert(build::server_version(self.pool).await?),
+                    };
+                    let steps = compose::stream_steps(stream);
+                    let step = compose::steps::next(
+                        cursor.as_deref(),
+                        steps,
+                        layout,
+                        version,
+                        stream_name(stream),
+                    )?;
+                    let at = Some(step.text(steps));
+                    let last = step.last(steps);
+                    let chunks = vec![(Work::Step(step), at)];
                     self.chunks(
                         family,
                         &mut record,
@@ -263,6 +295,7 @@ impl Run<'_> {
             header.journal = false;
             let mut stats = block::BlockStats::default();
             let mut built = None;
+            let mut stepped = None;
             let cursor = match work {
                 Work::Inventories(names) => {
                     compose::inventories_chunk(
@@ -280,9 +313,10 @@ impl Run<'_> {
                     compose::pairs_chunk(
                         &mut transaction,
                         self.chain_id,
-                        stream,
+                        (stream, &header),
                         composition,
                         pairs,
+                        &mut stats,
                     )
                     .await?;
                     cursor
@@ -301,6 +335,23 @@ impl Run<'_> {
                         *stats.rows.entry(table).or_default() += rows;
                     }
                     built = Some((step, rows, started));
+                    cursor
+                }
+                Work::Step(step) => {
+                    let started = Instant::now();
+                    let (table, rows) = compose::step_chunk(
+                        &mut transaction,
+                        self.chain_id,
+                        stream,
+                        &header,
+                        &step,
+                        self.options.compose_builder_work_mem.as_deref(),
+                    )
+                    .await?;
+                    if table != compose::counts::WORK {
+                        *stats.rows.entry(table).or_default() += rows;
+                    }
+                    stepped = Some((step, table, rows, started));
                     cursor
                 }
             };
@@ -327,6 +378,27 @@ impl Run<'_> {
                     rows,
                     elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     "committed a partition of the catalogue build"
+                );
+            }
+            if let Some((step, table, rows, started)) = stepped {
+                let steps = compose::stream_steps(stream);
+                let parts = if step.name(steps) == "spans" {
+                    step.layout.spans
+                } else {
+                    step.layout.partitions
+                };
+                if step.part + 1 == parts {
+                    analyze_tables(self.pool, self.chain_id, &[table]).await;
+                }
+                tracing::info!(
+                    target: "bigname_project::families",
+                    chain_id = self.chain_id,
+                    stream = stream_name(stream),
+                    step = step.name(steps),
+                    part = step.part,
+                    rows,
+                    elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "committed a partition of a composition pass stream"
                 );
             }
             if committed.is_power_of_two() {
@@ -402,6 +474,15 @@ async fn pass_block(
                 pass.number
             ))
         })
+}
+
+/// The stream's name in logs and refusals.
+fn stream_name(stream: Stream) -> &'static str {
+    match stream {
+        Stream::EventCounts => "event count stream",
+        Stream::Leads => "leads stream",
+        _ => "composition pass",
+    }
 }
 
 /// The record after the pass ended at `composed_block`.

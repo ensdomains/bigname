@@ -15,7 +15,7 @@ const RESERVED: u64 = LEASE + 62 * 86_400;
 const EXTENDED: u64 = RESERVED + 30 * 86_400;
 const GRACE: u64 = EXTENDED + 28 * 86_400;
 const PROXY: &str = "0xeeeeeeee14d718c2b47d9923deab1335e144eeee";
-const IMPLEMENTATION: &str = "0x24e1d8e068620b647ca097f961a61055f4f42d72";
+const IMPLEMENTATION: &str = "0x9dbc433205fb8611bd8a31d1b7d851e29a3e02ee";
 
 pub(super) async fn publish(pool: &PgPool, target: i64, mode: FamilyMode) -> TestResult {
     let marker = bigname_project::Marker {

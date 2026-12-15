@@ -1,0 +1,139 @@
+# Official 2026-12-07 Sepolia redeploy. It replaces the 2026-10-01 deployment, which is not retained.
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/.deployment.json:L4 @ ens_v2_sepolia_20261207@2d1a5f27)
+manifest_version = 3
+namespace = "ens"
+source_family = "ens_v2_migration_l1"
+chain = "ethereum-sepolia"
+deployment_epoch = "ens_v2_sepolia_20261207"
+rollout_status = "active"
+normalizer_version = "ensip15@ens-normalize-0.1.1"
+roots = []
+discovery_rules = []
+
+# Constructor argument 1 (`nameWrapper`) of both declared migration controllers, and argument 7 of
+# the official ETHRenewerV1, fix the ENSv1 NameWrapper whose events are correlated. It is the
+# Sepolia ENSv1 NameWrapper deployment. This is correlation metadata, not a watched contract.
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/migration/UnlockedMigrationController.sol:L56-L67 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UnlockedMigrationController.json:L624 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/LockedMigrationController_Implementation.json:L724 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRenewerV1.json:L949 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v1/deployments/sepolia/NameWrapper.json:L2 @ ens_v1@91c966f)
+# The unlocked controller and the Graveyard read their BaseRegistrar from
+# `nameWrapper.registrar()`, which the Sepolia NameWrapper fixed at construction (constructor
+# argument 2) to the ENSv1 BaseRegistrar deployment.
+# BaseRegistrar logs are attributed by ens_v1_registrar_l1; this value does not widen the watch plan.
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/migration/UnlockedMigrationController.sol:L66 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/migration/Graveyard.sol:L78 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L59-L65 @ ens_v1@91c966f)
+# (upstream: .refs/ens_v1/deployments/sepolia/NameWrapper.json:L1517-L1521 @ ens_v1@91c966f)
+# (upstream: .refs/ens_v1/deployments/sepolia/BaseRegistrarImplementation.json:L2 @ ens_v1@91c966f)
+[correlation_addresses]
+ens_v1_name_wrapper = "0x0635513f179D50A207757E05759CbD106d7dFcE8"
+ens_v1_base_registrar = "0x57f1887a8BF19b14fC0dF6Fd9B2acc9Af147eA85"
+
+[capability_flags]
+
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UnlockedMigrationController.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UnlockedMigrationController.json:L632 @ ens_v2_sepolia_20261207@2d1a5f27)
+[[contracts]]
+role = "unlocked_migration_controller"
+address = "0x2ef97622168416501795149d14ca7c7ae9f5bd47"
+proxy_kind = "none"
+start_block = 12287215
+
+# The 2026-12-07 locked controller is an EIP173Proxy owned by the Sepolia deployer, in front of
+# implementation 0xa882d806b6157af58884e3c89eca458eeea92b17. The migration family watches no event
+# on the controller: it is read only as the `sender` of factory and registry logs, so the proxy
+# address is declared directly, from the proxy's own receipt block. The merged
+# LockedMigrationController artifact carries this address with the implementation's receipt,
+# block 12287229, one block earlier.
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/LockedMigrationController_Proxy.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/LockedMigrationController_Proxy.json:L201 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/LockedMigrationController.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/LockedMigrationController_Implementation.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+[[contracts]]
+role = "locked_migration_controller"
+address = "0x9d922711a70a824c56aeebf23cee08b016779d7f"
+proxy_kind = "none"
+start_block = 12287230
+
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/Graveyard.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/Graveyard.json:L440 @ ens_v2_sepolia_20261207@2d1a5f27)
+[[contracts]]
+role = "graveyard"
+address = "0x561645a7a1a12da2224fcafbce6f53ba12aa38d6"
+proxy_kind = "none"
+start_block = 12287213
+
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRenewerV1.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRenewerV1.json:L957 @ ens_v2_sepolia_20261207@2d1a5f27)
+[[contracts]]
+role = "ens_v1_renewal_bridge"
+address = "0x1deb5c9fbaeeaf507a812c955c62f456f439561c"
+proxy_kind = "none"
+start_block = 12287219
+
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/VerifiableFactory.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/VerifiableFactory.json:L259 @ ens_v2_sepolia_20261207@2d1a5f27)
+[[contracts]]
+role = "verifiable_factory"
+address = "0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e"
+proxy_kind = "none"
+start_block = 12287099
+
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/MigrationHelper.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/MigrationHelper.json:L584 @ ens_v2_sepolia_20261207@2d1a5f27)
+[[contracts]]
+role = "migration_helper"
+address = "0x20abfac81b953bf291422e167bd30de978c9a0af"
+proxy_kind = "none"
+start_block = 12287231
+
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/WrapperRegistryImpl.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/WrapperRegistryImpl.json:L3942 @ ens_v2_sepolia_20261207@2d1a5f27)
+[[contracts]]
+role = "wrapper_registry_implementation"
+address = "0x5e3f47539c2f3792a8ebf71e420f957ddf07f5dc"
+proxy_kind = "none"
+start_block = 12287226
+
+# Implementation metadata for supported parent ownership reads; not registry admission.
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UserRegistryImpl.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UserRegistryImpl.json:L3345 @ ens_v2_sepolia_20261207@2d1a5f27)
+[[contracts]]
+role = "user_registry_implementation"
+address = "0xfbf40d9eb1938c88609144c0307343a0ff42d1f1"
+proxy_kind = "none"
+start_block = 12287217
+
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/BatchRegistrar.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/BatchRegistrar.json:L280 @ ens_v2_sepolia_20261207@2d1a5f27)
+[[contracts]]
+role = "batch_registrar"
+address = "0xd8b9a9238df9b3624089dec79ddd2ebe43f668b9"
+proxy_kind = "none"
+start_block = 12287227
+
+# ABI layout:
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/VerifiableFactory.json:L53 @ ens_v2_sepolia_20261207@2d1a5f27)
+# Meaning the interpreter relies on: `sender` is the contract that called the factory and `salt` is
+# the migrated name's namehash. The receiver passes `uint256(node)` as the salt after checking the
+# node is the name's namehash, and the factory emits `ProxyDeployed(msg.sender, proxy, salt, ...)`
+# (the build-info line holds the factory's whole source from this deployment's compiler input).
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/migration/LockedWrapperReceiver.sol:L119-L123 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/migration/LockedWrapperReceiver.sol:L163 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/migration/LockedWrapperReceiver.sol:L225-L235 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/VerifiableFactory.json:L161 @ ens_v2_sepolia_20261207@2d1a5f27)
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-9efa2d6f9d31a9371ea4edfabfe974d14ae7425f.json:L199 @ ens_v2_sepolia_20261207@2d1a5f27)
+[[abi.events]]
+name = "ProxyDeployed"
+fragment = "event ProxyDeployed(address indexed sender, address indexed proxyAddress, uint256 salt, address implementation)"
+emitter_roles = ["verifiable_factory"]
+normalized_events = ["ContractDiscovered"]
+
+# (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRenewerV1.json:L156 @ ens_v2_sepolia_20261207@2d1a5f27)
+[[abi.events]]
+name = "NameRenewed"
+fragment = "event NameRenewed(uint256 indexed tokenId, string label, uint64 duration, uint64 newExpiry, address paymentToken, bytes32 indexed referrer, uint256 amount)"
+emitter_roles = ["ens_v1_renewal_bridge"]
+normalized_events = ["RegistrationRenewed", "PreimageObserved"]

@@ -41,12 +41,12 @@ step-3-gate vocabulary needed by the route schemas:
 
 | `v2` name | Meaning | Replaces (`v1`) |
 | --- | --- | --- |
-| `name` | the ENSIP-15 normalized name string, with two exceptions. A name whose [name surface](glossary.md#surface-name-surface) stores no raw label bytes is served as its [rendered name](glossary.md#rendered-name): each label is its text when bigname holds a preimage for it that passed normalization, and otherwise `[<64 lowercase hex digits of the labelhash>]`, at any position, `eth` and `base` included. That name is served wherever the name is: name detail, lookup records, `GET /v1/names` and search rows, address names, subnames, resolver `bound_names` and links, history rows including a child registration's, and the names of a registry's subregistry pointers. Cursors over those lists carry it too, except resolver `bound_names`, which orders and continues by the name rendered from chain data alone (every label without raw bytes as `[<labelhash>]`). Admitted ENSv1 `NewOwner` events produce it when the complete labelhash path is proven from the root or a fully proven ancestor. The other exception is a route that documents an explicit [non-name form](glossary.md#non-name-form) for a label bigname cannot state as a name — today only `GET /v1/names/{name}/subnames` | `normalized_name`, `logical_name_id` (derivable as `namespace:namehash`) |
+| `name` | the ENSIP-15 normalized name string, with two exceptions. A name whose [name surface](glossary.md#surface-name-surface) stores no raw label bytes is served as its [rendered name](glossary.md#rendered-name): each label is its text when bigname holds a preimage for it that passed normalization, and otherwise `[<64 lowercase hex digits of the labelhash>]`, at any position, `eth` and `base` included. That name is served wherever the name is: name detail, lookup records, `GET /v1/names` and search rows, address names, subnames, resolver `bound_names` and links, history rows including a child registration's, and the names of a registry's subregistry pointers. Cursors over those lists carry it too, except two. Resolver `bound_names` orders and continues by the name rendered from chain data alone (every label without raw bytes as `[<labelhash>]`). Subnames and registry labels order and continue by the name spelled from chain-observed preimages alone, so a label only the rainbow-table import spells keeps its placeholder there. Admitted ENSv1 `NewOwner` events produce it when the complete labelhash path is proven from the root or a fully proven ancestor. The other exception is a route that documents an explicit [non-name form](glossary.md#non-name-form) for a label bigname cannot state as a name — today only `GET /v1/names/{name}/subnames` | `normalized_name`, `logical_name_id` (derivable as `namespace:namehash`) |
 | `display_name` | display form of the name; equal to `name` for a [rendered name](glossary.md#rendered-name) | `canonical_display_name` |
 | `namespace` | public namespace slug used to resolve a name or filter a route, such as `ens` or `basenames` | `namespace` path segment/query usage (unchanged; now echoed consistently) |
 | `namehash` | ENS namehash hex string | `namehash` (unchanged) |
 | `token_id` | decimal-string token id for tokenized registrations/names; ENSv2 uses the recorded versioned ERC-1155 token at the selected publication, never its labelhash or permission resource (see [ENSv2 token identity](#ensv2-token-identity)). Where an ENSv1 `.eth` second-level name serves a `token_id` and its registration states none, the value is the name's labelhash as a decimal string, whether its label is served as text or as a bracketed labelhash | `token_id` (unchanged; now defined consistently) |
-| `owner` | who holds the name: the token holder of a name that has a token (an ENSv1 BaseRegistrar lease, a NameWrapper token, including a wrapped subname's, or an ENSv2 registry token), otherwise the registry owner of its node (an unwrapped subname with only a registry record, a registry child with no name row and no known lease holder); a `.eth` or Basenames registry child with no name row whose lease the registrar retains has a token, and serves its holder when bigname knows a nonzero one. On a wrapped name it is the NameWrapper token holder, not the NameWrapper contract, and on an unwrapped `.eth` second-level name the BaseRegistrar token holder, not the registry controller. After an ENSv1 `.eth` token transfer without `reclaim`, `owner` is the new holder while `manager` stays the previous registry owner until the holder calls `reclaim` (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L171-L174 @ ens_v1@91c966f); being or becoming that registry owner adds no history under `relation=owner`, while history an address gained by holding the token or by owning a name with no token stays there; omitted on a released name, including a `.eth` or Basenames registry child with no name row whose registrar lease bigname has released (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L101-L104 @ ens_v1@91c966f) (upstream: .refs/basenames/src/L2/BaseRegistrar.sol:L294-L297 @ basenames@1809bbc) although its registry record survives: expiry never writes the registry, and the registrar writes it only on a registration other than `registerOnly` (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L147-L149 @ ens_v1@91c966f) (upstream: .refs/basenames/src/L2/BaseRegistrar.sol:L414-L425 @ basenames@1809bbc) (upstream: .refs/basenames/src/L2/BaseRegistrar.sol:L265-L276 @ basenames@1809bbc) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L122-L128 @ ens_v1@91c966f) (upstream: .refs/basenames/src/L2/BaseRegistrar.sol:L248-L250 @ basenames@1809bbc) or a `reclaim` by a live token's holder or an address it approved (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L171-L174 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L42-L50 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L71-L76 @ ens_v1@91c966f) (upstream: .refs/basenames/src/L2/BaseRegistrar.sol:L327-L330 @ basenames@1809bbc) (upstream: .refs/basenames/src/L2/BaseRegistrar.sol:L458-L466 @ basenames@1809bbc) (upstream: .refs/basenames/src/L2/BaseRegistrar.sol:L173-L176 @ basenames@1809bbc), on an expired emancipated or locked wrapped name, whose owner NameWrapper clears (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L843-L851 @ ens_v1@91c966f), on a record the admitted Graveyard holds, even while a NameWrapper token of that cleared subname survives (see [upstream divergences](upstream.md)), and on a registry child with no name row whose registry owner is the NameWrapper contract that named it under a label failing ENSIP-15 normalization: the NameWrapper holds that node for a token holder bigname cannot name (see [Manager](#manager)) | `token_holder`, `owner`, `owner_address`, `registry_owner`, `registrant` (removed in v0.3.0; its value is now `owner`) |
+| `owner` | who holds the name: the token holder of a name that has a token (an ENSv1 BaseRegistrar lease, a NameWrapper token, including a wrapped subname's, or an ENSv2 registry token), otherwise the registry owner of its node (an unwrapped subname with only a registry record, a registry child with no name row and no known lease holder); a `.eth` or Basenames registry child with no name row whose lease the registrar retains has a token, and serves its holder when bigname knows a nonzero one. On a wrapped name it is the NameWrapper token holder, not the NameWrapper contract, and on an unwrapped `.eth` second-level name the BaseRegistrar token holder, not the registry controller. After an ENSv1 `.eth` token transfer without `reclaim`, `owner` is the new holder while `manager` stays the previous registry owner until the holder calls `reclaim` (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L171-L174 @ ens_v1@91c966f); being or becoming that registry owner adds no history under `relation=owner`, while history an address gained by holding the token or by owning a name with no token stays there; a zero registry owner does not change it, since clearing the registry record does not end the lease (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L100-L104 @ ens_v1@91c966f); omitted on a released name, whatever released it, including a `.eth` or Basenames registry child with no name row whose registrar lease bigname has released (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L101-L104 @ ens_v1@91c966f) (upstream: .refs/basenames/src/L2/BaseRegistrar.sol:L294-L297 @ basenames@1809bbc) although its registry record survives: expiry never writes the registry, and the registrar writes it only on a registration other than `registerOnly` (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L147-L149 @ ens_v1@91c966f) (upstream: .refs/basenames/src/L2/BaseRegistrar.sol:L414-L425 @ basenames@1809bbc) (upstream: .refs/basenames/src/L2/BaseRegistrar.sol:L265-L276 @ basenames@1809bbc) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L122-L128 @ ens_v1@91c966f) (upstream: .refs/basenames/src/L2/BaseRegistrar.sol:L248-L250 @ basenames@1809bbc) or a `reclaim` by a live token's holder or an address it approved (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L171-L174 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L42-L50 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L71-L76 @ ens_v1@91c966f) (upstream: .refs/basenames/src/L2/BaseRegistrar.sol:L327-L330 @ basenames@1809bbc) (upstream: .refs/basenames/src/L2/BaseRegistrar.sol:L458-L466 @ basenames@1809bbc) (upstream: .refs/basenames/src/L2/BaseRegistrar.sol:L173-L176 @ basenames@1809bbc), on an expired emancipated or locked wrapped name, whose owner NameWrapper clears (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L843-L851 @ ens_v1@91c966f), on a record the admitted Graveyard holds, even while a NameWrapper token of that cleared subname survives (see [upstream divergences](upstream.md)), and on a registry child with no name row whose registry owner is the NameWrapper contract that named it under a label failing ENSIP-15 normalization: the NameWrapper holds that node for a token holder bigname cannot name (see [Manager](#manager)) | `token_holder`, `owner`, `owner_address`, `registry_owner`, `registrant` (removed in v0.3.0; its value is now `owner`) |
 | `manager` | the account that can change the name's registry record (see [Manager](#manager)) | `effective_controller`, `manager_address` |
 | `relation` | address-to-name relation filter: one or more of the authority relations `owner` (the address is the name's `owner`), `manager` (the address is the name's `manager`), and, on address names and address history, `role_holder` (the address holds an ENSv2 registry role on the name's current registration; not the manager) (comma-separated set); `any` = all authority relations supported on that route; or, on its own, the resolver-record relation `resolves_to` (names whose current `addr:<coin_type>` record resolves to the address, coin type from `coin_type`, default `60`, or every EVM coin type with `coin_type=evm`), or, on its own and on `GET /v1/addresses/{address}/names` only, `former_owner` (names whose ended control registration the address last held, whatever the row's lifecycle `status`; see [lapsed registration](#lapsed-registration)). `resolves_to` and `former_owner` are not part of `any` and cannot be combined with another relation. `registrant` and `former_registrant` were removed in v0.3.0 and are rejected like any unknown value | four divergent relation/role enums incl. `owned`/`managed`/`both` (partner `BOTH` = `owner,manager`); ensjs `resolvedAddress`; `registrant`; `former_registrant` |
 | `relations` | address-to-name relations that matched a row, using `owner`, `manager`, `role_holder`, `resolves_to`, and `former_owner` values | `relation_facets`, role-specific match arrays |
@@ -58,19 +58,19 @@ step-3-gate vocabulary needed by the route schemas:
 | `grace_ends_at` | when the renewal grace of `expires_at` ends, as a decimal string of Unix seconds: `expires_at` plus 90 days for an ENSv1 `.eth` lease or a Basenames name, plus 28 days (the ENSv2 `.eth` registrar's grace period) for a `.eth` name that serves an ENSv2 expiry, and equal to `expires_at` for a name with no registrar grace, such as a subname; finite exactly when `expires_at` is finite, and `null` alongside a classified null expiry, whose `expires_at_reason` also explains the absent grace deadline (see [Expiry and grace](#expiry-and-grace)) | new in v2 |
 | `unresolvable_reason` | on name detail and lookup: a proven absence of a resolver after the [Universal Resolver cutover](glossary.md#universal-resolver-cutover): `no_live_ens_v2_entry` or `ens_v2_path_no_resolver`. Resolver and records are withheld; see [Expiry and grace](#expiry-and-grace) | new in v2 |
 | `resolution_unsupported_reason` | on name detail and lookup: the current ENSv2 path is unproved (`ens_v2_path_not_projected`) or its selected target is not the retained projected target (`ens_v2_path_target_not_projected`). Resolver and indexed records are withheld without an absence claim; authority coverage is unchanged | new in v2 |
-| `registered_at` | start of the current registration, as a decimal string of Unix seconds. A registration is one continuous holding of the name: renewals keep its start, and so does the ENSv1→ENSv2 migration, so a migrated `.eth` second-level name serves its ENSv1 lease's registration time, not `migrated_at`, and a `.eth` name that premigration reserved serves its ENSv1 lease's registration time before and after the [Universal Resolver cutover](glossary.md#universal-resolver-cutover). Only a release (an ENSv1 lease running out past its grace period, or an ENSv2 entry unregistered or expired) followed by a new registration starts a new one. A name with no ENSv1 registrar lease, such as a subname, has no registration time before ENSv2, so its migration's ENSv2 registration starts one | `registration_date` |
+| `registered_at` | start of the current registration, as a decimal string of Unix seconds. A registration is one continuous holding of the name: renewals keep its start, and so does the ENSv1→ENSv2 migration, so a migrated `.eth` second-level name serves its ENSv1 lease's registration time, not `migrated_at`, and a `.eth` name that premigration reserved serves its ENSv1 lease's registration time before and after the [Universal Resolver cutover](glossary.md#universal-resolver-cutover). A `.eth` name the 2020 registrar migration moved, whose lease no controller registration opened, starts at its first current-registry record, the migration's transaction, whether it is unwrapped, wrapped (locked or not) or has a cleared registry record, and before and after its ENSv1→ENSv2 migration ([known divergence](upstream.md#migrated-eth-names-dated-at-the-registry-handoff)). A `.eth` name whose ENSv1→ENSv2 migration bigname refused starts at that ENSv1→ENSv2 migration's ENSv2 registration instead ([refused ENSv1→ENSv2 migrations](#refused-ensv1ensv2-migrations)). Only a release (an ENSv1 lease running out past its grace period, or an ENSv2 entry unregistered or expired) followed by a new registration starts a new one. A name with no ENSv1 registrar lease, such as a subname, has no registration time before ENSv2, so its migration's ENSv2 registration starts one | `registration_date` |
 | `created_at` | first observation of the name, as a decimal string of Unix seconds; served only for a name with a name row, so a registry child listed without one omits it | `created_at` (now defined and distinguished from `registered_at`) |
-| `status` | registration lifecycle: `active`, `expired`, `released`, or `unregistered`, evaluated at the publication timestamp independently of ownership, resolution and wrapping | replaces `registration_status` |
+| `status` | registration lifecycle: `active`, `expired`, `released`, or `unregistered`, evaluated at the publication timestamp independently of ownership, resolution and wrapping. A `.eth` second-level name only the 2017 ENS registry recorded, of which bigname holds no BaseRegistrar row and no live ENSv2 entry, is `unregistered` with no `owner`, `manager` or `authority`: the current registry reports the 2017 record's owner, who can write nothing, and the BaseRegistrar never minted the token, so the name is free to register (upstream: .refs/ens_v1/contracts/registry/ENSRegistryWithFallback.sol:L29-L35 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L17-L19 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L101-L103 @ ens_v1@91c966f). Its `resolver` stays the 2017 record's pointer and the name resolves through it, because the current registry also answers `resolver(node)` from the 2017 registry while it holds no record for the node (upstream: .refs/ens_v1/contracts/registry/ENSRegistryWithFallback.sol:L18-L24 @ ens_v1@91c966f). A registration writes the node's first current-registry record and ends that fallback | replaces `registration_status` |
 | `ens_v1` | on name-shaped rows (name detail, resolver `bound_names`, lookup `profile=detail` and `profile=feed`, address names, subnames, registry labels, `GET /v1/names` and search): what only ENSv1 holds about the name, `{expires_at, resolver, wrapper_state?, wrapper_fuses?, wrapper_expires_at?, wrapper_expires_at_reason?}`. Present exactly while the name's `authority` is `ens_v1` or `ens_v0` and omitted otherwise, including on every `ens_v2` row; subname, registry-label, `GET /v1/names` and search rows follow the `authority` they carry, and lookup `profile=feed` records follow the `authority` of the detail record for the same name, which they do not carry | new in v2; replaces the earlier top-level `wrapper_state` and `wrapper_fuses` |
-| `ens_v1.expires_at` | the name's ENSv1 BaseRegistrar lease expiry as a decimal string of Unix seconds (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L96-L98 @ ens_v1@91c966f), or `null` when the name has no lease, as for every name below a `.eth` second-level name, including a wrapped subname whose only expiry is its NameWrapper entry's. Before the [Universal Resolver cutover](glossary.md#universal-resolver-cutover) it equals the top-level `expires_at` of a `.eth` second-level name; from the cutover a name with a retained canonical ENSv2 entry serves that entry's expiry at the top level and keeps the lease date here (see [Expiry and grace](#expiry-and-grace)). A lease has no sentinel expiry, so there is no reason field: `null` only means no lease. Values are exact up to `9223372036854775807` (`i64::MAX`); a lease expiry above it is served as `"9223372036854775807"`. The admitted Sepolia testnet premigration registrar takes a caller-chosen registration duration, so such a lease is reachable there (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/testnet/TestnetV1PremigrationRegistrar.sol:L161-L165 @ ens_v2_sepolia_20260916@366de741) (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/testnet/TestnetV1PremigrationRegistrar.sol:L214-L217 @ ens_v2_sepolia_20260916@366de741). There is no grace field: below `9223372036854775807` the lease's grace deadline is `ens_v1.expires_at` plus 90 days (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L17 @ ens_v1@91c966f). A saturated `"9223372036854775807"` no longer carries the lease's own expiry, so its grace deadline cannot be recovered from it. Premigration's 62-day continuity bonus makes that deadline equal the top-level `grace_ends_at` when the name is reserved (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/testnet/TestnetV1PremigrationRegistrar.sol:L38-L42 @ ens_v2_sepolia_20260916@366de741), but the alignment is not guaranteed: a reservation can be extended without the BaseRegistrar, for example by the admitted BatchRegistrar, and then the two deadlines differ (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/registrar/BatchRegistrar.sol:L66-L70 @ ens_v2_sepolia_20260916@366de741) | new in v2 |
-| `ens_v1.resolver` | the ENSv1 registry's resolver pointer for the name's node, a [`ContractRef`](#contractref) `{chain_id, address}`. It is what `ENSRegistry.resolver(node)` returns (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L137-L141 @ ens_v1@91c966f). It is `null` when the pointer is zero, or when bigname observed no pointer write for the node, such as a node whose resolver was set before the indexed history begins and never changed since. See [Known divergences](upstream.md#ensv1-registry-resolver-pointer-without-an-observed-write). It is a registry fact, like `ens_v1.expires_at`, and is reported whatever the name resolves through. The top-level `resolver` and `records` say how the name resolves, and they can withhold the resolver, as for a `.eth` name with no live ENSv2 entry after the [Universal Resolver cutover](glossary.md#universal-resolver-cutover). For a name whose `authority` is `ens_v1` or `ens_v0` they read through this pointer, so `resolver` equals `ens_v1.resolver` whenever both are present ([projections](projections.md#an-ensv1-name-serves-the-resolver-its-registry-record-holds)). The address need not be a resolver bigname admits. A migrated name carries no `ens_v1` object. On chain the unwrapped and the unlocked wrapped ENSv1→ENSv2 migrations clear the pointer (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/migration/UnlockedMigrationController.sol:L112-L117 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/migration/UnlockedMigrationController.sol:L146 @ ens_v2_sepolia_20261001@07e55a05), and so does the locked migration of a name without `CANNOT_SET_RESOLVER` burned (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/migration/LockedWrapperReceiver.sol:L137-L138 @ ens_v2_sepolia_20261001@07e55a05). Only a locked name with that fuse burned keeps it (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/migration/LockedWrapperReceiver.sol:L139-L144 @ ens_v2_sepolia_20261001@07e55a05) | new in v2 |
+| `ens_v1.expires_at` | the name's ENSv1 BaseRegistrar lease expiry as a decimal string of Unix seconds (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L96-L98 @ ens_v1@91c966f), or `null` when the name has no lease, as for every name below a `.eth` second-level name, including a wrapped subname whose only expiry is its NameWrapper entry's. Before the [Universal Resolver cutover](glossary.md#universal-resolver-cutover) it equals the top-level `expires_at` of a `.eth` second-level name; from the cutover a name with a retained canonical ENSv2 entry serves that entry's expiry at the top level and keeps the lease date here (see [Expiry and grace](#expiry-and-grace)). A lease has no sentinel expiry, so there is no reason field: `null` means no lease, or a name the admitted Graveyard holds, whose far-future registration to the Graveyard is no holder's lease (see [lapsed registration](#lapsed-registration)). Values are exact up to `9223372036854775807` (`i64::MAX`); a lease expiry above it is served as `"9223372036854775807"`. The admitted Sepolia testnet premigration registrar takes a caller-chosen registration duration, so such a lease is reachable there (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/testnet/TestnetV1PremigrationRegistrar.sol:L161-L165 @ ens_v2_sepolia_20260916@366de741) (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/testnet/TestnetV1PremigrationRegistrar.sol:L214-L217 @ ens_v2_sepolia_20260916@366de741). There is no grace field: below `9223372036854775807` the lease's grace deadline is `ens_v1.expires_at` plus 90 days (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L17 @ ens_v1@91c966f). A saturated `"9223372036854775807"` no longer carries the lease's own expiry, so its grace deadline cannot be recovered from it. Premigration's 62-day continuity bonus makes that deadline equal the top-level `grace_ends_at` when the name is reserved (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/testnet/TestnetV1PremigrationRegistrar.sol:L38-L42 @ ens_v2_sepolia_20260916@366de741), but the alignment is not guaranteed: a reservation can be extended without the BaseRegistrar, for example by the admitted BatchRegistrar, and then the two deadlines differ (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/registrar/BatchRegistrar.sol:L66-L70 @ ens_v2_sepolia_20260916@366de741) | new in v2 |
+| `ens_v1.resolver` | the ENSv1 registry's resolver pointer for the name's node, a [`ContractRef`](#contractref) `{chain_id, address}`. It is what `ENSRegistry.resolver(node)` returns (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L137-L141 @ ens_v1@91c966f). It is `null` when the pointer is zero, or when bigname observed no pointer write for the node, such as a node whose resolver was set before the indexed history begins and never changed since. See [Known divergences](upstream.md#ensv1-registry-resolver-pointer-without-an-observed-write). It is a registry fact, like `ens_v1.expires_at`, and is reported whatever the name resolves through. The top-level `resolver` and `records` say how the name resolves, and they can withhold the resolver, as for a `.eth` name with no live ENSv2 entry after the [Universal Resolver cutover](glossary.md#universal-resolver-cutover). For a name whose `authority` is `ens_v1` or `ens_v0` they read through this pointer, so `resolver` equals `ens_v1.resolver` whenever both are present ([projections](projections.md#an-ensv1-name-serves-the-resolver-its-registry-record-holds)). Name detail and the records route also check this at request time, as a backstop for rows composed before that rule: when such a name is not withheld and its stored resolver names another one, they read `resolver` and its records through this pointer. When its latest observed pointer write cleared the pointer and it is a `.eth` name, a `source=auto` records read answers its keys `not_found` from the index without asking the chain (see [`GET /v1/names/{name}/records`](api-v1-routes.md#ensv1-registry-clear-on-an-auto-read)). A pointer to an address no resolver manifest declares serves that address with its `resolver_not_declared` inventory (see [`GET /v1/names/{name}`](api-v1-routes.md#get-v1namesname)). A pointer to an address with no classification row keeps the composed answer. The address need not be a resolver bigname admits. A migrated name carries no `ens_v1` object. On chain the unwrapped and the unlocked wrapped ENSv1→ENSv2 migrations clear the pointer (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/migration/UnlockedMigrationController.sol:L112-L117 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/migration/UnlockedMigrationController.sol:L146 @ ens_v2_sepolia_20261001@07e55a05), and so does the locked migration of a name without `CANNOT_SET_RESOLVER` burned (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/migration/LockedWrapperReceiver.sol:L137-L138 @ ens_v2_sepolia_20261001@07e55a05). Only a locked name with that fuse burned keeps it (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/migration/LockedWrapperReceiver.sol:L139-L144 @ ens_v2_sepolia_20261001@07e55a05) | new in v2 |
 | `wrapper_state` | inside `ens_v1`: `wrapped`, `emancipated`, `locked`, `lapsed`, `unwrapped`, or `unknown`. The first three are backed entry/fuse states; `lapsed` means an emancipated/locked entry has lost its holder at wrapper expiry, `unwrapped` requires proven unwrap or registry custody, and `unknown` means required wrapping evidence is incomplete. Permission rows and wrapper restrictions use backed states only. Omitted without ENSv1 context or where a child has no composed name. | raw NameWrapper fuse bitmap |
 | `wrapper_fuses` | inside `ens_v1`, and on permission rows and wrapper `restrictions`: typed summary of the current [expiry-effective NameWrapper fuse word](glossary.md#expiry-effective-namewrapper-fuse-word); present inside `ens_v1` only with the backed states `wrapped`, `emancipated`, or `locked`, never with `lapsed`, `unwrapped`, or `unknown`. Permission rows carry both backed state and fuses or neither; an existing wrapper restriction requires both | raw NameWrapper fuse bitmap |
 | `fuses` | uint32 fuse word nested in `wrapper_fuses`; it is zero after wrapper expiry even though normalized events retain their expiry-unadjusted interpreted word | raw NameWrapper fuse bitmap |
 | `restrictions` | the [resource restrictions](glossary.md#resource-restrictions) of a registration, constraints that bind the registration itself rather than any one account: `{registration_id, kind, ...}` where `kind` is `ens_v1_wrapper` (with `wrapper_state`, `wrapper_fuses`, `wrapper_expires_at`, and conditional `wrapper_expires_at_reason`) or `ens_v2_registry` (with `locked_roles`); see [resource restrictions](#resource-restrictions) | new in v2 |
-| `wrapper_expires_at` | inside `ens_v1` and inside an `ens_v1_wrapper` `restrictions` object: the NameWrapper entry's own stored expiry, as an exact decimal string of Unix seconds over the full `uint64` range, or `null` with `wrapper_expires_at_reason` (`no_expiry` for the NameWrapper maximum, `type(uint64).max` (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L57 @ ens_v1@91c966f), `not_set` for zero). It is the value NameWrapper itself reads from the token's own word, not one derived from the lease (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L143-L154 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/ERC1155Fuse.sol:L128-L135 @ ens_v1@91c966f). Wrapping, `extendExpiry` and `NameWrapper.renew` set it (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L268-L277 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L443-L477 @ ens_v1@91c966f), and `NameWrapper.renew` stores the registrar expiry, narrowed to `uint64`, plus the 90-day grace period (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L312-L337 @ ens_v1@91c966f). A renewal through an ENSv1 `ETHRegistrarController` that calls only `BaseRegistrar.renew` leaves it unchanged (upstream: .refs/ens_v1/contracts/ethregistrar/ETHRegistrarController.sol:L352-L368 @ ens_v1@91c966f), so for a wrapped `.eth` second-level name it can be earlier than `ens_v1.expires_at` plus 90 days, and even earlier than `ens_v1.expires_at`. Inside `ens_v1` it accompanies backed states and `lapsed` when independently proved. `unwrapped` omits it and fuses; `unknown` does not invent either. A receiver callback can burn its mint before the outer `NameWrapped`: the complete transaction matches nested mint/completion frames and retains the later burn or inner wrap, so the outer completion cannot resurrect owner, fuses, permissions or restrictions. (upstream: .refs/ens_v1/contracts/wrapper/ERC1155Fuse.sol:L257-L266 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L894-L903 @ ens_v1@91c966f) This vocabulary describes entry/fuse facts, not every condition checked by upstream `isWrapped`. | `expiry` on NameWrapper events |
+| `wrapper_expires_at` | inside `ens_v1` and inside an `ens_v1_wrapper` `restrictions` object: the NameWrapper entry's own stored expiry, as an exact decimal string of Unix seconds over the full `uint64` range, or `null` with `wrapper_expires_at_reason` (`no_expiry` for the NameWrapper maximum, `type(uint64).max` (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L57 @ ens_v1@91c966f), `not_set` for zero). It is the value NameWrapper itself reads from the token's own word, not one derived from the lease (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L143-L154 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/ERC1155Fuse.sol:L128-L135 @ ens_v1@91c966f). Wrapping, `extendExpiry` and `NameWrapper.renew` set it (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L268-L277 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L443-L477 @ ens_v1@91c966f), and `NameWrapper.renew` stores the registrar expiry, narrowed to `uint64`, plus the 90-day grace period (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L312-L337 @ ens_v1@91c966f). It stores it only when the renewed lease is later than the block timestamp, because it first reads `BaseRegistrar.ownerOf`, which reverts unless the lease ends after the block timestamp (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L318-L330 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L71-L76 @ ens_v1@91c966f). A renewal that leaves the lease expired, such as `ETHRenewerV1.syncWrapper`'s `renew(label, 0)` on a name in grace or a renewal in grace too short to reach the block time, leaves it unchanged. A renewal through an ENSv1 `ETHRegistrarController` that calls only `BaseRegistrar.renew` leaves it unchanged (upstream: .refs/ens_v1/contracts/ethregistrar/ETHRegistrarController.sol:L352-L368 @ ens_v1@91c966f), so for a wrapped `.eth` second-level name it can be earlier than `ens_v1.expires_at` plus 90 days, and even earlier than `ens_v1.expires_at`. Inside `ens_v1` it accompanies backed states and `lapsed` when independently proved. `unwrapped` omits it and fuses; `unknown` does not invent either. A receiver callback can burn its mint before the outer `NameWrapped`: the complete transaction matches nested mint/completion frames and retains the later burn or inner wrap, so the outer completion cannot resurrect owner, fuses, permissions or restrictions. (upstream: .refs/ens_v1/contracts/wrapper/ERC1155Fuse.sol:L257-L266 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L894-L903 @ ens_v1@91c966f) This vocabulary describes entry/fuse facts, not every condition checked by upstream `isWrapped`. | `expiry` on NameWrapper events |
 | `locked_roles` | inside an `ens_v2_registry` `restrictions` object: the token-scoped registry roles whose assignment can no longer change because no account holds the corresponding admin role on the registration or its registry root | new in v2 |
-| `authority` | the registry generation that owns the node, which is where the chain reads the row's current registration and control fields from: `ens_v2`, `ens_v1`, or `ens_v0`. It does not name a registrar: `ens_v0` has none. `ens_v2` and `ens_v1` name the selected [authority epoch](glossary.md#authority-epoch) arm. `ens_v0` is an ENSv1 name whose registry record is still read from the 2017 ENS registry, because the current ENSv1 registry has no ownership record for the node yet (upstream: .refs/ens_v1/contracts/registry/ENSRegistryWithFallback.sol:L18-L46 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L150-L157 @ ens_v1@91c966f) ([registry generation](glossary.md#registry-generation)); it becomes `ens_v1` at the node's first current-registry `NewOwner` or `Transfer`, the only writes that create that record (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L60-L84 @ ens_v1@91c966f). `ens_v0` changes no other field: registration, control, `registration_id` and permission handles are derived as for `ens_v1`. A node with no registrar lease that an ENSv1 registry `NewOwner` created (a `setSubnodeOwner` or `setSubnodeRecord` child) carries the authority of the registry that holds its record, `ens_v1`, or `ens_v0` while only the 2017 registry does, with `status` `active` while current nonzero registry ownership and a valid direct-registry binding establish control. The [name surface](glossary.md#surface-name-surface) alone is insufficient: ownerless and unbound identities with no proved canonical allocation are unregistered. Inapplicable registrar lease dates and expiry are absent; genuine transferred lease history is retained. An admitted `NewOwner` with a complete proven path creates the name identity even when label bytes or a resolver are absent. `GET /v1/names` and search rows carry the `authority` their name detail serves. Subname and registry-label rows carry `authority` too: a child with its own name record serves that record's authority, and a registry-only child with none serves its registry's, `ens_v1` when the current ENSv1 registry holds its record and `ens_v0` while only the 2017 registry does; it is omitted for a Basenames child and for a child whose registry owner is zero or unknown. Omitted when the projection selected no ENSv1/ENSv2 arm (Basenames names have no era split), on an ownerless ENSv1 or Basenames registry row, whose owner the registry reports as zero, and on an `unsupported` name detail object, which carries no registration fields. In the current ENSv1 fallback registry a zero-owner write is stored as the registry's own address and read back as zero (upstream: .refs/ens_v1/contracts/registry/ENSRegistryWithFallback.sol:L48-L55 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L123-L131 @ ens_v1@91c966f). The ownerless omission applies only to a supported, unregistered row with no selected binding: a zero registry owner does not remove `authority` supplied by a retained registrar binding | new in v2; the zigens `Domain.protocol` / `isMigrated` concept |
+| `authority` | the registry generation that owns the node, which is where the chain reads the row's current registration and control fields from: `ens_v2`, `ens_v1`, or `ens_v0`. It does not name a registrar: `ens_v0` has none. `ens_v2` and `ens_v1` name the selected [authority epoch](glossary.md#authority-epoch) arm. `ens_v0` is an ENSv1 name whose registry record is still read from the 2017 ENS registry, because the current ENSv1 registry has no ownership record for the node yet (upstream: .refs/ens_v1/contracts/registry/ENSRegistryWithFallback.sol:L18-L46 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L150-L157 @ ens_v1@91c966f) ([registry generation](glossary.md#registry-generation)); it becomes `ens_v1` at the node's first current-registry `NewOwner` or `Transfer`, the only writes that create that record (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L60-L84 @ ens_v1@91c966f). `ens_v0` changes no other field: registration, control, `registration_id` and permission handles are derived as for `ens_v1`. A node with no registrar lease that an ENSv1 registry `NewOwner` created (a `setSubnodeOwner` or `setSubnodeRecord` child) carries the authority of the registry that holds its record, `ens_v1`, or `ens_v0` while only the 2017 registry does, with `status` `active` while current nonzero registry ownership and a valid direct-registry binding establish control. The [name surface](glossary.md#surface-name-surface) alone is insufficient: ownerless and unbound identities with no proved canonical allocation are unregistered. Inapplicable registrar lease dates and expiry are absent; genuine transferred lease history is retained. An admitted `NewOwner` with a complete proven path creates the name identity even when label bytes or a resolver are absent. `GET /v1/names` and search rows carry the `authority` their name detail serves. Subname and registry-label rows carry `authority` too: a child with its own name record serves that record's authority, and a registry-only child with none serves its registry's, `ens_v1` when the current ENSv1 registry holds its record and `ens_v0` while only the 2017 registry does; it is omitted for a Basenames child and for a child whose registry owner is zero or unknown. Omitted when the projection selected no ENSv1/ENSv2 arm (Basenames names have no era split), on an ownerless ENSv1 or Basenames registry row without an [implied lease](glossary.md#implied-lease), whose owner the registry reports as zero, on a `.eth` second-level name only the 2017 registry recorded with no BaseRegistrar row, and on an `unsupported` name detail object, which carries no registration fields. In the current ENSv1 fallback registry a zero-owner write is stored as the registry's own address and read back as zero (upstream: .refs/ens_v1/contracts/registry/ENSRegistryWithFallback.sol:L48-L55 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L123-L131 @ ens_v1@91c966f). The ownerless omission applies only to a supported row with no selected binding and no implied lease. A `.eth` name whose registry record was cleared over a lease bigname knows keeps its arm's `authority`, as `docs/projections.md` (implied lease) states: `ens_v1`, or `ens_v0` while only the 2017 registry records the node. A zero registry owner does not remove `authority` supplied by a retained registrar binding either | new in v2; the zigens `Domain.protocol` / `isMigrated` concept |
 | `migrated_at` | decimal string of Unix seconds for the block time of the name's latest activated `MigrationApplied` [migration boundary](glossary.md#migration-boundary), the ENSv1→ENSv2 [migration authority transition](glossary.md#migration-authority-transition) kept as history. It records when the name migrated, not why it has its current authority: the current ENSv2 registration decides that as it would for any name. For a name with an ENSv1 registrar lease the migration does not start a new registration, so `registered_at` keeps that lease's registration time; a migrated name without one, such as a subname, starts its registration at the ENSv2 grant. Present only with `authority=ens_v2`, so a migrated name whose ENSv2 registration was later released keeps it (it stays released under ENSv2). A later ENSv2 reservation hands the name to ENSv1 only while the reservation is live, and the field is omitted only during that ENSv1 selection; it returns when the reservation ends and the released ENSv2 tombstone returns. It is also omitted for a name registered directly in ENSv2 and one on `ens_v1` or `ens_v0` | new in v2 |
 | `primary_name` | primary name selected or claimed for an address/coin tuple | `claimed_primary_name`, `verified_primary_name` when surfaced as the selected name |
 | `primary_address` | primary/default address value for a name | `primary_address` (unchanged) |
@@ -143,7 +143,7 @@ step-3-gate vocabulary needed by the route schemas:
 | `expires_before` | exclusive upper `expires_at` bound on `GET /v1/names` or `GET /v1/addresses/{address}/names?relation=former_owner` (Unix seconds or RFC 3339) | `expires_before` (new) |
 | `expires_window` | repeated `GET /v1/names` query parameter: 1–32 disjoint finite `after..before` windows over exact `expires_at`, lower inclusive and upper exclusive; replaces scalar expiry bounds for that request | new in v2 |
 | `expires_window_index` | zero-based index of a `GET /v1/names` row’s matching `expires_window` in original request order; present only with repeated-window requests | new in v2 |
-| `parent` (query) | `GET /v1/names` and `GET /v1/addresses/{address}/names` filter: only names exactly one label below the given name, matched on the served name spelling rather than on the node or registry topology, so a bracketed labelhash label matches only names served with that bracketed spelling (a [rendered name](glossary.md#rendered-name) whose label has no verified text), except the labelhashes of `eth` and `base`, which normalization of the `parent` value spells as text. `parent=eth` selects the `.eth` second-level names, the registrar-governed set on both sides of the [Universal Resolver cutover](glossary.md#universal-resolver-cutover): the ENSv1 BaseRegistrar leases labels one level below `eth` (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L147-L150 @ ens_v1@91c966f) and the ENSv2 `.eth` registrar registers labels in the `eth` registry (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/registrar/ETHRegistrar.sol:L151-L158 @ ens_v2_sepolia_20260916@366de741), so the set holds ENSv1 leases and ENSv2 registrations alike and excludes every subname, wrapped or not. `parent=base.eth` with `namespace=basenames` selects the Basenames second-level names | new in v2 |
+| `parent` (query) | `GET /v1/names` and `GET /v1/addresses/{address}/names` filter: only names exactly one label below the given name. On `GET /v1/names` it matches the labelhash path, so a bracketed labelhash label names the node it hashes, and a name is listed whatever text its labels are served under, a [rendered name](glossary.md#rendered-name) label with no verified text included. On `GET /v1/addresses/{address}/names` it matches the served name spelling rather than the node or registry topology, so a bracketed labelhash label matches only names served with that bracketed spelling, except the labelhashes of `eth` and `base`, which normalization of the `parent` value spells as text. `parent=eth` selects the `.eth` second-level names, the registrar-governed set on both sides of the [Universal Resolver cutover](glossary.md#universal-resolver-cutover): the ENSv1 BaseRegistrar leases labels one level below `eth` (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L147-L150 @ ens_v1@91c966f) and the ENSv2 `.eth` registrar registers labels in the `eth` registry (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/registrar/ETHRegistrar.sol:L151-L158 @ ens_v2_sepolia_20260916@366de741), so the set holds ENSv1 leases and ENSv2 registrations alike and excludes every subname, wrapped or not. `parent=base.eth` with `namespace=basenames` selects the Basenames second-level names | new in v2 |
 | `data` | envelope root payload, and the `include=data` event-row payload when nested inside an event row (see [history event payloads](api-v1-routes.md#history-event-payloads-includedata-includeraw)) | compact event payload objects |
 | `kind` | raw storage event kind on an event row, exposed only behind the explicit `include=raw` opt-in (never part of `include=data`); the one pipeline term the product tier carries, for explorer and diagnostic use | `event_kind` |
 | `contract_address` | lower-cased emitting contract of an event row, exposed only with `include=data`; `null` for state-derived rows | `emitting_address` |
@@ -563,7 +563,13 @@ them.
   role cannot be re-granted once every holder has revoked it. `transfer` has no
   lower role: a transfer needs `ROLE_CAN_TRANSFER_ADMIN` held by the token owner
   on the registration itself, and the same role held on the registry root does
-  not count. `locked_roles` is therefore the set of those roles whose admin
+  not count. The 2026-12-07 Sepolia registries also define `can_transfer`
+  (bit 28), but no transfer checks it, so it is not that lower role. Granting
+  or revoking it only regenerates the token.
+  (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/libraries/RegistryRolesLib.sol:L43-L48 @ ens_v2_sepolia_20261207@2d1a5f27)
+  (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/libraries/RegistryRolesLib.sol:L80-L82 @ ens_v2_sepolia_20261207@2d1a5f27)
+  (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L541-L544 @ ens_v2_sepolia_20261207@2d1a5f27)
+  `locked_roles` is therefore the set of those roles whose admin
   counterpart no current permission row on the registration or its root
   carries, except that `transfer` is listed whenever no current row on the
   registration itself carries `can_transfer_admin`; whether the role itself is
@@ -670,6 +676,7 @@ them.
 | `unregister` | ENSv2 registry | `ROLE_UNREGISTER` (bit 12). |
 | `renew` | ENSv2 registry | `ROLE_RENEW` (bit 16). |
 | `set_subregistry` | ENSv2 registry | `ROLE_SET_SUBREGISTRY` (bit 20). |
+| `can_transfer` | ENSv2 registry | `ROLE_CAN_TRANSFER` (bit 28), defined by the 2026-12-07 Sepolia registries. No transfer check reads it. Granting or revoking it regenerates the token. A transfer still needs `can_transfer_admin`. |
 | `was_reserved` | ENSv2 registry | `ROLE_WAS_RESERVED` (bit 32): a token-only, non-revocable history marker that the name was registered through `ROLE_REGISTER_RESERVED`. It authorizes nothing; it is retained so a marker-only `EACRolesChanged` stays visible. |
 | `set_uri` | ENSv2 registry | `ROLE_SET_URI` (bit 36). |
 | `can_name` | ENSv2 registry; ENSv2 resolvers | `ROLE_CAN_NAME` (bit 120). |
@@ -777,22 +784,26 @@ Rules:
   deduplicated entries before the cursor.
   Address history returns `total_count=null` by default; `include=total_count`
   requests an exact total over the same filters and published snapshot as its
-  page. Other anchored history collections (name history and
-  `/v1/events` with a `name`, `registration_id`, `address`, or `resolver`
-  anchor) populate
-  it with a capped count over the page's exact filters: exact up to 10,000
-  product-visible rows and `null` beyond by default; `include=total_count`
-  requests an exact uncapped count on anchored history. On name history with
+  page. Name history populates it with a capped count over the page's exact
+  filters: exact up to 10,000 product-visible rows and `null` beyond by
+  default. `include=total_count` requests an exact uncapped count.
+  `/v1/events` populates it only with `include=total_count`, which requests an
+  exact uncapped count when a `name`, `registration_id`, `address`, or
+  `resolver` anchors the read. The exception is a
+  `/v1/events` read that only `resolver` or `contract_address` anchors, with
+  no `name`, `registration_id`, or `address`. There `include=total_count`
+  counts exactly up to 10,000 rows and reports `null` beyond. On name history with
   `include=child_registrations` the count covers the name's rows and its direct
   child registration rows together, each event once. It is always `null` for unanchored event
   reads. `GET /v1/names/{name}/subnames` populates it with the parent's direct
   readable subname count, applying the same optional prefix and expiry filters
-  as the page before its cursor.
+  as the page before its cursor: exact up to 10,000 subnames and `null`
+  beyond.
   The registry overview's nested `referenced_by` page populates it only with
   `include=counts`.
   The resolver overview's nested `bound_names` page populates it only with
-  `include=total_count`, with the exact number of bound names on the page's
-  snapshot.
+  `include=total_count`, with the number of bound names on the page's
+  snapshot: exact up to 100,000 and `null` beyond.
   Other routes populate it only where a precomputed count makes it
   cheap or where they explicitly document `include=total_count`; they must not
   otherwise run unconditional full counts on the request path.
@@ -830,7 +841,9 @@ Rules:
   that provide it. `meta.as_of_token` is opaque and is the value to pass to
   `at` when a route supports snapshot replay. `meta.completeness`,
   `meta.unsupported_fields`, and `meta.unsupported_reason` appear only when the
-  read is not clean. `meta.source` appears when the route supports `source`.
+  read is not clean. An indexed answer on the two `GET` records routes is the
+  exception: it always carries `meta.completeness`, which is `full` on a clean
+  read. `meta.source` appears when the route supports `source`.
 - Public reverse requests to `POST /v1/lookup` and all `GET /v1/search`
   requests disclose the chain scope selected by the request. A public reverse
   request or search without an explicit `namespace` accounts for the chains of
@@ -859,6 +872,9 @@ Rules:
 - There is no `meta` query parameter and no stripped envelope variant.
 - There are no `declared_state`/`verified_state` parallel trees and no `both`
   mode.
+- Cross-origin requests are allowed from any origin, without credentials. A
+  CORS preflight answer carries `Access-Control-Max-Age: 86400`, so a browser
+  may reuse it for up to a day, or for its own shorter limit.
 
 ## Field Budgets
 
@@ -999,7 +1015,9 @@ trace, or execution-cache readback. The engine refuses a name whose selected
 `verified_authority_arms` the selected `ens_execution` manifest declares
 (`manifests.md` § `verified_authority_arms`); the routes report that refusal as
 `exact_name_authority_not_verifiable`, distinct from the
-`verified_records_not_supported` a row without an admitted topology reports. API requests, including diagnostics and verified fallback, are read-only.
+`verified_records_not_supported` a row without an admitted topology reports. API requests, including diagnostics and verified fallback, write no served or
+diagnostic state. Their one write is the label candidate a
+[name input](#name-inputs) proves, into a table no serving path reads.
 They never create, refresh, or clear the diagnostic
 [resolution divergence ledger](glossary.md#resolution-divergence-ledger).
 After provider calls, verification rechecks the captured publication, canonical
@@ -1372,6 +1390,24 @@ whose labelhash is that of `eth` or `base` is read as that label, so
 `alice.[<labelhash of base>].eth` infers the `basenames` namespace as
 `alice.base.eth` does.
 
+Every name input is checked on its UTF-8 bytes before it is normalized. The
+whole name may have at most 4,096 bytes, so at most 4,096 code points. Each
+label, split on `.` only, may have at most 1,024 bytes. The same bounds apply to
+the `parent` filter of `GET /v1/names` and `GET /v1/addresses/{address}/names`
+and to `q` on `GET /v1/search`, `GET /v1/names/{name}/subnames` and
+`GET /v1/addresses/{address}/names`. A route refuses a longer name with
+`400 invalid_input` and a message containing `name must be at most 4096 bytes`,
+and a longer label with one containing `name label must be at most 1024 bytes`. A `POST /v1/lookup`
+name input over a bound is answered in band as `invalid_name` with
+`normalization.reason` `invalid_normalized_name`, as any other unnormalizable
+input is.
+
+When the reverse resolver returns a name over either bound to a verified read, the verified answer is the one an
+unnormalizable name gets: `not_found` with `failure_reason`
+`claim_name_not_normalizable`. When the stored primary name, the claimed name or
+the name its resolver returned, is over 4,096 bytes, the indexed answer is
+`invalid_name` with no `raw_claim_name`.
+
 The bracketed spelling is another way to name the node, not a separate name:
 every route reads the node exactly as it reads the node's plain spelling, with
 the same snapshot selection, cursor binding, and `404 not_found` or
@@ -1383,10 +1419,11 @@ spelling when the node no longer has one. A node whose
 [name surface](glossary.md#surface-name-surface) stores no raw label bytes has
 a name row and is addressed the same way: any of its labels may be spelled as
 its bracketed labelhash or as its text, since both spell the same node. The
-response serves the row's [rendered name](glossary.md#rendered-name) whichever
-spelling the request used, so a label reads as text only when bigname holds a
-preimage for it that passed normalization, and in brackets otherwise, `eth`
-and `base` included. An admitted ENSv1 `NewOwner` establishes that surface
+response serves the row's [rendered name](glossary.md#rendered-name), so a
+label reads as text when bigname holds a preimage for it that passed
+normalization, and in brackets otherwise, `eth` and `base` included. On name
+detail, subnames, and lookup, a label the request spells as text also reads as
+text, as described below. An admitted ENSv1 `NewOwner` establishes that surface
 without label bytes when its full labelhash path is proven from the root or a
 fully proven ancestor. A registry child whose ancestry remains unproven, a
 known normalization shadow, or a Basenames child with no name surface still
@@ -1395,6 +1432,49 @@ placeholder without making ordinary name routes available. Uppercase hex digits,
 rejected: the name routes return `400 invalid_input`, and lookup returns an
 in-band `invalid_name`. The octal-escape non-name form is never accepted as a
 name input.
+
+A plain label of a name input is also proof of that label's text. The node a
+route reads is the namehash of the normalized labels, so each label's text is
+the preimage of the labelhash at its position. Three routes use that proof in
+their own response. Wherever a served name carries the placeholder of a
+labelhash that a plain label of the request hashes to, it shows the label's
+normalized text instead:
+
+- `GET /v1/names/{name}`: `name`, `display_name`, and `canonical_name` on an
+  alias path.
+- `GET /v1/names/{name}/subnames`: `name` and `display_name` of every row. A
+  child's own label is not part of the request, so it keeps its placeholder
+  unless the request spells that same label elsewhere. A child label served in
+  its escape form ([non-name form](glossary.md#non-name-form)) is raw bytes, so
+  brackets inside it are never replaced. The parent labels after it are, and
+  their text is escape-encoded like the rest of that string.
+- `POST /v1/lookup`: `name` and `display_name` of every record of the batch,
+  the records of its address inputs included. Every name input of the batch
+  proves its labels for all of them.
+
+A bracketed label proves nothing, except that a bracketed `eth` or `base` is
+read as that text and so proves itself. A label that fails normalization is
+refused before any read. Nothing else in the response changes: cursors, order,
+totals, counts, and `meta` are those the bracketed spelling of the same node
+gets. Every other route, history included, serves the rendered name as before.
+
+After such a response is complete, the API also stages each label it showed
+this way as a candidate for the
+[rainbow-table preimage import](storage.md#rainbow-table-preimage-import), in
+`bigname_phase.ens_names`:
+
+- The records route stages the labels the name row it read serves as
+  placeholders, though its response carries no name.
+- This is the API's only database write. It is best effort and never changes
+  or delays the response
+  ([deployment](deployment.md#api-label-candidates)).
+- No serving path reads that table, so a staged label changes no answer by
+  itself. Once the operator's import proof-checks and stores it, every route
+  shows the text with no request proof.
+- The import keeps a preimage bigname already stores. One stored as not
+  normalized under an older normalizer stays bracketed on other routes until
+  `phase-runner redo --phase recompute-flags` repairs it
+  ([chain intake, "Redo and rewind"](chain-intake.md#redo-and-rewind)).
 
 ### Manager
 
@@ -1431,7 +1511,14 @@ released name, including a registry child with no name row whose registrar lease
 bigname has released. That child's last registry owner can still change its registry
 record
 (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L17-L21 @ ens_v1@91c966f),
-but a released name serves no manager. It is
+but a released name serves no manager. A name is released when it serves
+`status` `released`, whether its lease's release, the registrar schedule past
+grace or the lapse of the ENSv2 reservation that stood for it released it. An
+unwrapped `.eth` second-level name whose registry owner is zero and that has no
+selected binding (the ownerless-registry profile) serves no `manager` and is not
+listed under `manager`: the zero address names nobody. Its token holder stays
+`owner`, is listed for the name under `owner`, and can set the record again with
+`reclaim`. It is
 also omitted on a wrapped name whose NameWrapper state is unknown (its
 fuses or expiry were never observed) or lapsed, where the `manager` relation
 does not list it either. A registry child with no name row serves its registry owner
@@ -1578,7 +1665,11 @@ Rules:
   `mismatch`.
 - `mismatch` is the verification state where a claimed answer verifies to a
   different value.
-- `completeness` is `full`, `partial`, or `unsupported`.
+- `completeness` is `full`, `partial`, or `unsupported`. On the two `GET` records
+  routes it says whether a record inventory an admitted resolver backs stands
+  behind an indexed answer
+  ([`GET /v1/names/{name}/records`](api-v1-routes.md#get-v1namesnamerecords)).
+  Verified answers and `POST /v1/lookup` do not set it.
 - Empty arrays and empty maps mean known-empty, not unknown.
 
 ### Resolver record answers and values
@@ -2010,8 +2101,9 @@ released name is under
 
 A [current-state list cursor](glossary.md#current-state-list-cursor), the
 cursor of every current-state product collection (search, names, subnames,
-address names, permissions, registry labels, resolver links/roles,
-and nested resolver `bound_names` and registry `referenced_by`), holds the list's
+address names, permissions, registry labels, resolver links/roles, the
+resolvers of a role holder, and nested resolver `bound_names` and registry
+`referenced_by`), holds the list's
 sort and filters, the sort position of the last row it returned, and, when the
 request pinned `at`, that `at` token. Only resolver and registry overviews and
 resolver links/roles accept `at`. It holds no publication,
@@ -2225,7 +2317,7 @@ Verified name detail applies the same withholding. A live reservation still
 resolves, through `ENSV1Resolver`, which reads the ENSv1 registry.
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/universalResolver/UniversalResolverV2.sol:L55-L63 @ ens_v2_sepolia_20261001@07e55a05)
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/universalResolver/libraries/LibResolution.sol:L58-L85 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deploy/01_ETHRegistry.ts:L39-L51 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deploy/01_ETHRegistry.ts:L50-L62 @ ens_v2_sepolia_20261207@2d1a5f27)
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/resolver/ENSV1Resolver.sol:L40-L43 @ ens_v2_sepolia_20261001@07e55a05)
 
 On a chain whose profile admits no ENSv2 root registry, this rule does not
@@ -2454,8 +2546,9 @@ included. On a chain that is not cut over it costs one.
 ### Lapsed registration
 
 A name carries `lapsed_registration` when its control registration has ended: an ENSv1 lease that lapsed
-past its grace, or an ENSv2 registration released by `RegistryPathExpired` or
-`LabelUnregistered`. The block does not depend on the lifecycle `status`. A lease that lapsed
+past its grace, an ENSv2 registration released by `RegistryPathExpired` or
+`LabelUnregistered`, or an ENSv1 registration the admitted Graveyard ended by taking its
+registry record (see [Graveyard-held names](#graveyard-held-names)). The block does not depend on the lifecycle `status`. A lease that lapsed
 under a live ownerless ENSv2 reservation carries it while the row is `active` or `expired`. An ENSv1 lease whose registry record the release leaves in place
 carries it too: the name keeps that record as its registry custody, with no `owner` or
 `manager`, and the block names the lease's last holder. Other release causes, such as a
@@ -2463,8 +2556,8 @@ registration displaced during token regeneration, carry no block and do not ente
 `relation=former_owner`. A parent token pointed away from an ENSv2 registry releases the
 registry's names the same way and carries no block. A parent-claim move alone never
 releases, see [ENSv2 name path](#ensv2-name-path).
-Only those two kinds of registration lapse: a subname with no registrar lease,
-wrapped or not, never carries the block. An ENSv1 lease inside its own registrar grace keeps its current holder.
+Only those kinds of registration lapse: a subname with no registrar lease,
+wrapped or not, never carries the block unless the Graveyard cleared it. An ENSv1 lease inside its own registrar grace keeps its current holder.
 ENSv2 control ends at expiry even while the canonical registration is `expired`.
 The block identifies the holder when the registration ended. It is separate
 so that nobody reads it as current state:
@@ -2495,7 +2588,8 @@ by the latest grant, transfer or release on its registry entry. `held_through`
 is `registrar` or `wrapper`, the contract the lapsed lease was held through, or
 `registry` for an ENSv2 registration, and is omitted for any other value; the top-level `authority` field is a different
 thing and names the `ens_v0`, `ens_v1` or `ens_v2` side. `released_at` is the time of the
-block at which Bigname recorded the release. That is the first block whose
+block at which Bigname recorded the release. For a name the Graveyard holds it is the block of the
+Graveyard's registry write. Otherwise it is the first block whose
 timestamp is after the lease's own expiry plus the 90-day grace period for an ENSv1 lease, so it is always
 later than that expiry plus 90 days and never equal to it. The lease's own expiry is
 `expires_at`, except when an ownerless ENSv2 reservation continues the lease: then it is
@@ -2524,6 +2618,74 @@ so the name serves no current `owner` and no `owner` relation until a
 renewal through the NameWrapper restores it.
 (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L100-L103 @ ens_v1@91c966f)
 (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L843-L856 @ ens_v1@91c966f)
+
+### Graveyard-held names
+
+After the ENSv2 launch the Graveyard is the only ENSv1 `.eth` controller left besides the
+renewal bridge, and anyone may call its `clear`. For a `.eth` second-level name whose lease is
+past its expiry and its 90-day grace period, it registers the name to itself through the
+BaseRegistrar with a far-future expiry. That burns the lapsed token and makes the Graveyard the
+node's registry owner. For a subname of a name it holds, it takes the subname's registry
+record. The Graveyard never transfers what it holds, and no ENSv1 controller can register the
+name again. The label is free to register in ENSv2.
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/migration/Graveyard.sol:L98-L102 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/migration/Graveyard.sol:L142-L172 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L100-L104 @ ens_v1@91c966f)
+
+A name with `authority` `ens_v1` whose newest current-registry write names the admitted
+Graveyard is served as an ended registration, whatever its lease or its schedule says:
+
+- `status` is `released`, and there is no new status value;
+- `expires_at` is `null` with `expires_at_reason: released`, and `grace_ends_at` is `null`;
+- `ens_v1.expires_at` is `null`: the Graveyard's far-future expiry is not a holder's lease;
+- there is no `owner` or `manager`;
+- `lapsed_registration.owner` is the holder who controlled the name when the Graveyard took
+  control of it. For a `.eth` second-level name it is the lease's holder: the BaseRegistrar
+  token's holder, or, while the token was in the NameWrapper, the wrapped token's holder. When
+  the wrap was minted to the Graveyard it is the token's holder before the wrap, if the name had
+  one. Otherwise it is the registry owner, or, while the NameWrapper owned the record, the
+  wrapped token's holder. A NameWrapper that wrapped the name is never the holder. It is the
+  last holder whether or not the wrap or the lease had expired by then.
+  It is `null` when no one controlled the name then, such as a record cleared to zero or a
+  registry record written to the NameWrapper with no wrapped token. An earlier write in the same
+  transaction counts. Three cases the indexed events cannot show are listed under
+  [upstream divergences](upstream.md).
+- `released_at` is the block time of the Graveyard's registry write that began its control.
+  That control carries while the Graveyard controls the record, directly or as the wrapped
+  token's holder. A later `clear` that writes it again, a BaseRegistrar token move, a wrap
+  minted to the Graveyard and a wrapped token sent to it change neither field. A wrapped token
+  sent to the Graveyard is released at the Graveyard's next registry write, with its sender as
+  the holder. Anyone else taking control in between starts a new hold, even within one
+  transaction: a token holder's `reclaim`, a parent's `setSubnodeOwner` naming anyone but the
+  Graveyard, or the wrapped token reaching anyone but the Graveyard.
+- `release_kind` is `expired`.
+
+`registered_at` and `registration_id` keep the registration that ended. A label later
+registered in ENSv2 serves that registration, as does a migrated name, whose ENSv1 record the
+migration hands to the Graveyard. A live token sent to the Graveyard writes no registry record
+and is served as the chain holds it. A live holder who sets the registry record's owner to the
+Graveyard, which is not a claim, is served the same way as a claimed name until a newer registry
+write, such as the token holder's `reclaim`. A Graveyard-held child is absent from its parent's
+subnames page and from the expiry listing of `GET /v1/names`, since it has no owner, no serving
+pointer and no finite expiry, while its name detail serves it `released` (see
+[upstream divergences](upstream.md)).
+
+### Refused ENSv1→ENSv2 migrations
+
+Bigname activates an ENSv1→ENSv2 migration boundary for a `.eth` second-level name only from a registration the manifest-declared ENSv2 `.eth` registry emitted. For the unwrapped and unlocked wrapped migrations it also checks the boundary first, and keeps it a candidate when a check refuses it ([activation refusal](glossary.md#activation-refusal)). Locked wrapped migrations and the migrations of locked or emancipated children are not checked first.
+
+The unwrapped check refuses some ordinary chain shapes ([storage](storage.md#ensv1ensv2-correlation-visibility)):
+
+- A name whose current-registry owner was set to the zero address before the ENSv1→ENSv2 migration, while bigname records no holder for its BaseRegistrar lease.
+- A name whose BaseRegistrar lease bigname never named by its label, and knows only from a numeric BaseRegistrar history.
+
+A name whose ENSv1→ENSv2 migration was refused is served as follows:
+
+- Its current registration is its ENSv2 registration, and its `authority` is `ens_v2`, because a current ENSv2 registration decides the name.
+- `migrated_at` is absent, and the name is not `is_migrated`.
+- Its history has no `migration` row.
+- `registered_at` is the time of the ENSv2 registration in the ENSv1→ENSv2 migration's transaction, not its ENSv1 lease's registration time ([known divergence](upstream.md#refused-ensv1ensv2-migrations-dated-at-the-ensv2-registration)).
+- Its ENSv1 subnames stay listed, under the rule for names whose parent has no activated boundary ([known divergence](upstream.md#refused-ensv1ensv2-migrations-dated-at-the-ensv2-registration)).
 
 ### Registration identity of wrapped names
 
@@ -2642,6 +2804,11 @@ Error envelope:
 }
 ```
 
+`details` is an open object. A `500 internal_error` answered for a panic in a
+request handler carries `details.request_id`, a string the API also writes to
+its log line for that panic. Quote it when reporting the error. The message is
+fixed and does not repeat the panic text.
+
 Uniform mapping:
 
 <!-- openapi:enum ErrorCode -->
@@ -2666,16 +2833,37 @@ Rules:
   the existing in-band execution-failure behavior; they are not whole-request
   `408` responses. Provider connect-phase timeouts and other transport failures
   during verified record resolution return whole-request `500 internal_error`;
-  no execution outcome is cached for any v2 lookup. ENS/60 primary-name
-  verification uses the same transport
-  split with its CCIP-Read gateway leg: configured provider or gateway response
+  no execution outcome is cached for any v2 lookup. Verified record resolution
+  and ENS/60 primary-name verification use the same transport
+  split with their CCIP-Read gateway leg: configured provider or gateway response
   timeouts, and the shared CCIP-Read gateway budget running out in whatever
   phase the in-flight gateway request was in, remain in-band failures for that
   response, while provider or gateway
   connect-phase timeouts, DNS failures, TLS failures, connection resets, and
   other transport failures within a request's own timeouts return
-  whole-request `500 internal_error`. Neither
-  result is persisted by the v2 serving path.
+  whole-request `500 internal_error`. A gateway that answers `4xx` fails the
+  record at once. A redirect, another non-`2xx` status or an undecodable body
+  fails it when no later URL answers. On a direct gateway fetch both fail it in
+  band with `failure_reason=ccip_read_failed`. A connect, DNS or TLS failure or
+  a connection reset on any URL tried takes precedence over those, and the
+  request then fails whole with `500 internal_error`, unless a later URL
+  answers. When the Universal Resolver batches its gateway queries locally
+  (`x-batch-gateway:true`), each inner request follows its own URL list the same
+  way. A status or decode failure of an inner request goes back to the contract
+  as a failed batch entry, and the callback's revert answers
+  `failure_reason=resolver_call_reverted` in band instead. A connect, DNS or TLS
+  failure or a connection reset that an inner request ends on is not a batch
+  entry. It fails the whole request with `500 internal_error`, even when the
+  other inner requests answered. An `OffchainLookup` from any sender but the
+  called contract and a callback still reverting with `OffchainLookup` after
+  four steps fail the record in band with `failure_reason=ccip_read_failed` on
+  either path. A gateway URL whose host is a literal address, or resolves to any
+  address, in a refused destination range fails the record in band with
+  `failure_reason=gateway_destination_refused`. No connection is opened, no
+  later URL is tried, and in an `x-batch-gateway:true` query one refused inner
+  request fails the whole record. A refusal is never a whole-request `500`. The
+  refused ranges are listed in `docs/execution.md` § CCIP-Read gateway
+  transport. Neither result is persisted by the v2 serving path.
 - Every route has a whole-request deadline. `/healthz` and `/v1/status` retain
   that deadline as their final backstop. `/healthz` bypasses
   the process-wide concurrency limiter and load shedding, uses a reserved
@@ -3097,7 +3285,7 @@ What only ENSv1 holds about a name while ENSv1 decides it: the BaseRegistrar lea
 | `resolver` | nullable object ContractRef | always | The ENSv1 registry's resolver pointer for the name's node, or null when it is zero or no pointer write for the node was observed. A registry fact: it does not say the name resolves through it, and a registry child with no name row reports it too. See `ens_v1.resolver` in the [naming dictionary](#naming-dictionary). |
 | `wrapper_state` | enum WrapperState | when wrapper_evidence | Current [NameWrapper lifecycle](#naming-dictionary) value. |
 | `wrapper_fuses` | object WrapperFuses | when wrapper_backed | Typed [expiry-effective NameWrapper fuse word](glossary.md#expiry-effective-namewrapper-fuse-word). |
-| `wrapper_expires_at` | nullable string | when wrapper_entry | The NameWrapper entry's own stored expiry as an exact decimal Unix-second string over the full uint64 range, or null for a classified absent expiry; see [timestamp format and absent expiry](#timestamp-format-and-absent-expiry). A renewal through the ENSv1 `ETHRegistrarController`, which calls only `BaseRegistrar.renew`, leaves it unchanged, so it can trail `expires_at` (upstream: .refs/ens_v1/contracts/ethregistrar/ETHRegistrarController.sol:L352-L368 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L312-L337 @ ens_v1@91c966f). Present for backed states and for `lapsed` when independently proved. `unwrapped` omits expiry and fuses; `unknown` exposes no invented expiry. Complete-transaction mint/burn matching prevents a late outer callback completion from resurrecting a burned wrapper; see `wrapper_expires_at` in the [naming dictionary](#naming-dictionary). A registry child with no name row carries no wrapper fields, so absence does not by itself prove there is no NameWrapper entry. |
+| `wrapper_expires_at` | nullable string | when wrapper_entry | The NameWrapper entry's own stored expiry as an exact decimal Unix-second string over the full uint64 range, or null for a classified absent expiry; see [timestamp format and absent expiry](#timestamp-format-and-absent-expiry). A renewal through the ENSv1 `ETHRegistrarController`, which calls only `BaseRegistrar.renew`, leaves it unchanged, so it can trail `expires_at` (upstream: .refs/ens_v1/contracts/ethregistrar/ETHRegistrarController.sol:L352-L368 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L312-L337 @ ens_v1@91c966f). So does a renewal through the wrapped controller that leaves the lease expired at its block, such as `renew(label, 0)` on a name in grace (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L318-L330 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L71-L76 @ ens_v1@91c966f). Present for backed states and for `lapsed` when independently proved. `unwrapped` omits expiry and fuses; `unknown` exposes no invented expiry. Complete-transaction mint/burn matching prevents a late outer callback completion from resurrecting a burned wrapper; see `wrapper_expires_at` in the [naming dictionary](#naming-dictionary). A registry child with no name row carries no wrapper fields, so absence does not by itself prove there is no NameWrapper entry. |
 | `wrapper_expires_at_reason` | enum `no_expiry`, `not_set` | when null_wrapper_expiry | Reason for a classified null wrapper expiry. |
 
 ### NameRecord
@@ -3117,7 +3305,7 @@ Flat name-detail object, also used by resolver bound names. An identity-only uns
 | `expires_at_reason` | enum ExpiryReason | when null_expiry | Reason for a classified null expiry; absent for finite expiry and absent registration context. |
 | `grace_ends_at` | nullable string | optional | Decimal Unix-second string for a finite deadline, or null for a classified absent expiry; see [timestamp format and absent expiry](#timestamp-format-and-absent-expiry). |
 | `status` | enum RegistrationStatus | when full_record | Registration lifecycle at the publication timestamp, independent of current control. |
-| `authority` | enum Authority | optional | Selected authority arm; omitted when none is selected or for an ownerless registry row without a retained registrar binding. |
+| `authority` | enum Authority | optional | Selected authority arm; omitted when none is selected or for an ownerless registry row with neither a retained registrar binding nor an [implied lease](glossary.md#implied-lease), or for a `.eth` second-level name only the 2017 registry recorded with no BaseRegistrar row. |
 | `ens_v1` | object EnsV1 | when ens_v1_authority | What only ENSv1 holds about the name; present exactly while its authority is `ens_v1` or `ens_v0`. |
 | `lapsed_registration` | object LapsedRegistration | optional | Last holder and release cause for a supported lapsed registration; absent for other release causes; independent of canonical lifecycle status. |
 | `migrated_at` | string | when migration_proven | Decimal string of Unix seconds; see [timestamp format and absent expiry](#timestamp-format-and-absent-expiry). |
@@ -3252,7 +3440,7 @@ Shared lookup feed/detail record. Feed records carry identity, `chain_id`, `netw
 | `is_primary` | boolean | optional | Whether this name is the selected primary answer for the requested address and coin type. |
 | `relations` | array of enum Relation | optional | Address-to-name relations that matched the row. |
 | `resolution` | object AddressNameResolution | optional | Single-coin resolver match; present on a decimal-coin `resolves_to` result. |
-| `authority` | enum Authority | optional | Selected authority arm; omitted when none is selected or for an ownerless registry row without a retained registrar binding. |
+| `authority` | enum Authority | optional | Selected authority arm; omitted when none is selected or for an ownerless registry row with neither a retained registrar binding nor an [implied lease](glossary.md#implied-lease), or for a `.eth` second-level name only the 2017 registry recorded with no BaseRegistrar row. |
 | `ens_v1` | object EnsV1 | when ens_v1_authority | What only ENSv1 holds about the name, on `profile=detail` and `profile=feed` records alike; present exactly while its authority is `ens_v1` or `ens_v0`, which a feed record does not carry. |
 | `migrated_at` | string | optional | Decimal string of Unix seconds; see [timestamp format and absent expiry](#timestamp-format-and-absent-expiry). |
 | `read_status` | enum Status | always | Result status; the route defines which outcomes are possible. |
@@ -3311,7 +3499,7 @@ Current name summary used by search and the namespace expiry list. The expiry li
 | `grace_ends_window_index` | integer [0, 31] | optional | Original zero-based input window on repeated grace-window names requests; omitted elsewhere. |
 | `expires_at_reason` | enum ExpiryReason | when null_expiry | Reason for a classified null expiry; absent for finite expiry and absent registration context. |
 | `grace_ends_at` | nullable string | optional | Decimal Unix-second string for a finite deadline, or null for a classified absent expiry; see [timestamp format and absent expiry](#timestamp-format-and-absent-expiry). |
-| `authority` | enum Authority | optional | Registry generation that owns the node, as the name's detail serves it; omitted when none is selected or for an ownerless registry row without a retained registrar binding. |
+| `authority` | enum Authority | optional | Registry generation that owns the node, as the name's detail serves it; omitted when none is selected or for an ownerless registry row with neither a retained registrar binding nor an [implied lease](glossary.md#implied-lease), or for a `.eth` second-level name only the 2017 registry recorded with no BaseRegistrar row. |
 | `ens_v1` | object EnsV1 | when ens_v1_authority | What only ENSv1 holds about the name; present exactly while the row's `authority` is `ens_v1` or `ens_v0`. |
 | `lapsed_registration` | object LapsedRegistration | optional | Last holder and release cause for a supported lapsed registration; absent for other release causes; independent of canonical lifecycle status. |
 
@@ -3333,7 +3521,7 @@ Current name summary used by search and the namespace expiry list. The expiry li
 | `expires_at` | nullable string | optional | Decimal Unix-second string for a finite deadline, or null for a classified absent expiry; see [timestamp format and absent expiry](#timestamp-format-and-absent-expiry). |
 | `expires_at_reason` | enum ExpiryReason | when null_expiry | Reason for a classified null expiry; absent for finite expiry and absent registration context. |
 | `grace_ends_at` | nullable string | optional | Decimal Unix-second string for a finite deadline, or null for a classified absent expiry; see [timestamp format and absent expiry](#timestamp-format-and-absent-expiry). |
-| `authority` | enum Authority | optional | Registry generation that owns the node, as the child's name row serves it, or for an ENSv1 registry child with no name row its registry's, `ens_v1` or `ens_v0`; omitted when none applies or for an ownerless registry row without a retained registrar binding. |
+| `authority` | enum Authority | optional | Registry generation that owns the node, as the child's name row serves it, or for an ENSv1 registry child with no name row its registry's, `ens_v1` or `ens_v0`; omitted when none applies or for an ownerless registry row with neither a retained registrar binding nor an [implied lease](glossary.md#implied-lease), or for a `.eth` second-level name only the 2017 registry recorded with no BaseRegistrar row. |
 | `ens_v1` | object EnsV1 | when ens_v1_authority | What only ENSv1 holds about the name; present exactly while the row's `authority` is `ens_v1` or `ens_v0`; a child with no name row holds no lease, so its `expires_at` is null. |
 | `subregistry` | object ContractRef | optional | Current subregistry pointer, omitted when no current pointer is known. |
 | `subname_count` | integer | optional | Direct readable subname count, only with the counts expansion. |
@@ -3356,7 +3544,7 @@ Current name summary used by search and the namespace expiry list. The expiry li
 | `expires_at` | nullable string | optional | Decimal Unix-second string for a finite deadline, or null for a classified absent expiry; see [timestamp format and absent expiry](#timestamp-format-and-absent-expiry). |
 | `expires_at_reason` | enum ExpiryReason | when null_expiry | Reason for a classified null expiry; absent for finite expiry and absent registration context. |
 | `grace_ends_at` | nullable string | optional | Decimal Unix-second string for a finite deadline, or null for a classified absent expiry; see [timestamp format and absent expiry](#timestamp-format-and-absent-expiry). |
-| `authority` | enum Authority | optional | Registry generation that owns the node: the selected authority arm, or for an ENSv1 registry child with no name row its registry's, `ens_v1` or `ens_v0`; omitted when none applies or for an ownerless registry row without a retained registrar binding. |
+| `authority` | enum Authority | optional | Registry generation that owns the node: the selected authority arm, or for an ENSv1 registry child with no name row its registry's, `ens_v1` or `ens_v0`; omitted when none applies or for an ownerless registry row with neither a retained registrar binding nor an [implied lease](glossary.md#implied-lease), or for a `.eth` second-level name only the 2017 registry recorded with no BaseRegistrar row. |
 | `ens_v1` | object EnsV1 | when ens_v1_authority | What only ENSv1 holds about the name; present exactly while its authority is `ens_v1` or `ens_v0`. |
 | `migrated_at` | string | optional | Decimal string of Unix seconds; see [timestamp format and absent expiry](#timestamp-format-and-absent-expiry). |
 | `relations` | array of enum Relation | always | Address-to-name relations that matched the row. |
@@ -3476,9 +3664,9 @@ Current name summary used by search and the namespace expiry list. The expiry li
 <!-- openapi:object RegistryCounts -->
 | Field | Type | Presence | Description |
 | --- | --- | --- | --- |
-| `labels` | nullable integer | always | Exact current label count, or null for a historical selection where a current label count is not meaningful. |
+| `labels` | nullable integer | optional | Current label count; only with include=counts. Exact when the registry holds at most 10,000 labels under its name, and null otherwise or for a historical selection, where a current label count is not meaningful. |
 | `roles` | integer | optional | Count of observed nonzero declared role assignments; only with include=counts. |
-| `events` | integer | optional | Count of product-visible events emitted by the registry; only with include=counts. |
+| `events` | nullable integer | optional | Count of product-visible events emitted by the registry, only with include=counts. On the current position it is the stored event count, exact with no cap. On a historical at it is exact up to 10,000 and null above. |
 
 ### ReferencedBy
 
@@ -3501,7 +3689,7 @@ Current name summary used by search and the namespace expiry list. The expiry li
 | `created_at` | nullable string | always | Decimal string of Unix seconds; see [timestamp format and absent expiry](#timestamp-format-and-absent-expiry). |
 | `created_transaction_hash` | nullable string | always | Creation or first-pointer transaction; null for a declaration or missing transaction evidence. |
 | `created_basis` | enum `registry_created`, `subregistry_pointer`, `declared` | always | Evidence used for the registry creation fields. |
-| `counts` | object RegistryCounts | always | Current label count and optional role/event totals. |
+| `counts` | object RegistryCounts | always | Label, role and event totals, each only with include=counts. |
 | `referenced_by` | object ReferencedBy | always | Nested page of current names pointing to this registry. |
 
 ### ResolverOverview
@@ -3878,6 +4066,16 @@ Closed history payload fields. Every expanded row has an `action`; the event typ
 | `eac_resource` | string | optional | Exact resolver EAC uint256 resource, in canonical unsigned base-10 notation (0 through 115792089237316195423570985008687907853269984665640564039457584007913129639935), with no leading zeros except `"0"` for root. Omitted for non-EAC or non-resolver grants; never null. Independent of descriptive `record_resource`. |
 | `record_resource` | object RecordResource | optional | Record selector described by the grant; only current setter powers contribute. |
 
+### RoleHolderResolver
+
+<!-- openapi:object RoleHolderResolver -->
+| Field | Type | Presence | Description |
+| --- | --- | --- | --- |
+| `chain_id` | integer | always | Numeric EVM chain ID. |
+| `address` | string | always | Lowercase EVM address of the resolver. |
+| `grant_count` | integer | always | Number of the holder's current ENSv2 EAC grants on the resolver, one per EAC resource, the root resource included; at least 1. |
+| `powers` | array of enum PermissionPower | always | Union of those grants' powers, in lexicographic order; see [permission powers vocabulary](#permission-powers-vocabulary). |
+
 ### ErrorEnvelope
 
 <!-- openapi:object ErrorEnvelope -->
@@ -4067,6 +4265,18 @@ Extends Envelope.
 | Field | Type | Presence | Description |
 | --- | --- | --- | --- |
 | `data` | array of object ResolverRole | always | Requested result data. |
+| `page` | object Page | always | Standard collection pagination metadata. |
+
+### ResolversByRoleHolderResponse
+
+Success envelope for the corresponding product operation.
+
+Extends Envelope.
+
+<!-- openapi:object ResolversByRoleHolderResponse -->
+| Field | Type | Presence | Description |
+| --- | --- | --- | --- |
+| `data` | array of object RoleHolderResolver | always | Requested result data. |
 | `page` | object Page | always | Standard collection pagination metadata. |
 
 ### RegistryResponse

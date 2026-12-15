@@ -1,4 +1,4 @@
-use std::{num::NonZeroU32, time::Instant};
+use std::{collections::BTreeMap, num::NonZeroU32, time::Instant};
 
 use bigname_adapters::StateCacheCapacity;
 use sqlx::PgPool;
@@ -37,6 +37,10 @@ pub struct BatchOutcome {
     pub target: Marker,
     pub complete: bool,
     pub estimated_write_bytes: u64,
+    /// Event logs the batch skipped as inconsistent, by the check that failed.
+    pub inconsistent_log_skips: BTreeMap<&'static str, u64>,
+    /// ENSv1→ENSv2 migration boundaries the batch kept as candidates, by the refusing clause.
+    pub migration_activation_refusals: BTreeMap<String, u64>,
 }
 
 pub struct Engine {
@@ -131,6 +135,8 @@ impl Engine {
                 target,
                 complete: true,
                 estimated_write_bytes: 0,
+                inconsistent_log_skips: BTreeMap::new(),
+                migration_activation_refusals: BTreeMap::new(),
             });
         }
         if matches!(request.mode, RunMode::RecomputeFlags) {
@@ -146,6 +152,8 @@ impl Engine {
                 target,
                 complete: true,
                 estimated_write_bytes,
+                inconsistent_log_skips: BTreeMap::new(),
+                migration_activation_refusals: BTreeMap::new(),
             });
         }
         let markers = self
@@ -233,6 +241,8 @@ impl Engine {
         let adapter_session = loaded.adapter_session;
         let provenance_manifests = loaded.provenance_manifests;
         let input = loaded.input;
+        #[cfg(any(test, feature = "test-support"))]
+        let fixture_logs = bigname_test_support::fixture_logs::Snapshot::of(&input);
         let loaded_markers = input
             .blocks
             .iter()
@@ -274,6 +284,8 @@ impl Engine {
                 "hash-covered adapter state reload failed: {error:#}"
             ))
         })?;
+        #[cfg(any(test, feature = "test-support"))]
+        fixture_logs.check(&self.pool, &output).await;
         profile_phase(
             profile,
             "adapter_restore_and_batch",
@@ -330,6 +342,10 @@ impl Engine {
             phase_started,
             Some(retained_state_count),
         );
+        let inconsistent_log_skips =
+            inconsistent_skips::report(&request.chain_id, &output.decode_skips);
+        let migration_activation_refusals =
+            inconsistent_skips::refusals(&output.migration_candidate_identity_effects);
         let current = Marker {
             number: *batch_to,
             hash: batch_hash.clone(),
@@ -340,6 +356,8 @@ impl Engine {
             current,
             target,
             estimated_write_bytes,
+            inconsistent_log_skips,
+            migration_activation_refusals,
         })
     }
 }
@@ -414,6 +432,8 @@ fn validate_loaded_lineage(
 
 #[path = "engine/adaptive.rs"]
 pub(crate) mod adaptive;
+#[path = "engine/inconsistent_skips.rs"]
+mod inconsistent_skips;
 #[path = "engine/loader_choice.rs"]
 mod loader_choice;
 #[path = "engine/planning.rs"]

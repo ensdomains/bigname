@@ -30,10 +30,16 @@ const EXPIRY: &str = "the expiry eligibility and authority Project's summary sto
 const PATHS: &str = "ENSv2 path decisions that schedule Project's summary deadlines";
 /// The lifecycle evaluation and the control rows it loads and decides from.
 const LIFECYCLE: &str = "the lifecycle evaluation Project's summary decides from";
+/// The children relation, whose listed rows Project stores as the child listing family.
+const LISTING: &str = "Project's child listing composition";
+/// The address-names rows, which Project stores as the address listing family.
+const ADDRESS_LISTING: &str = "Project's address listing composition";
 
 /// Reached from Project's family step (`crates/project/src/families`): the name summary
-/// composition (`derived/summary.rs`), its `RequiredOwnerMissing` check, and the family position
-/// ordinals (`position.rs`, `hydrate/{reverse,text}.rs`). Every entry is project-class except one
+/// composition (`derived/summary.rs`), its `RequiredOwnerMissing` check, the child listing
+/// composition (`derived/children.rs`), the address listing composition
+/// (`derived/address_listing.rs`), and the family position ordinals (`position.rs`,
+/// `hydrate/{reverse,text}.rs`). Every entry is project-class except one
 /// Interpret also reaches.
 pub(crate) const COMPOSITION_FILES: &[Classified] = &[
     project("crates/storage/src/families/lookup/mod.rs", LOOKUP),
@@ -75,6 +81,7 @@ pub(crate) const COMPOSITION_FILES: &[Classified] = &[
     project("crates/storage/src/families/name/summary.rs", SUMMARY),
     project("crates/storage/src/families/name/bound_rules.rs", SUMMARY),
     project("crates/storage/src/families/name/batch.rs", SUMMARY),
+    project("crates/storage/src/families/name/publication.rs", SUMMARY),
     project("crates/storage/src/families/name/compose.rs", SUMMARY),
     project("crates/storage/src/families/name/heads.rs", SUMMARY),
     project(
@@ -135,6 +142,37 @@ pub(crate) const COMPOSITION_FILES: &[Classified] = &[
         "crates/storage/src/families/control/permissions/grants.rs",
         PATHS,
     ),
+    project("crates/storage/src/families/topology/children.rs", LISTING),
+    project(
+        "crates/storage/src/families/topology/children/spelling.rs",
+        LISTING,
+    ),
+    project(
+        "crates/storage/src/families/topology/children/wanted.rs",
+        LISTING,
+    ),
+    project(
+        "crates/storage/src/families/topology/children_page/child_flags.rs",
+        LISTING,
+    ),
+    project("crates/storage/src/families/topology/listing.rs", LISTING),
+    project(
+        "crates/storage/src/families/topology/name_summary.rs",
+        LISTING,
+    ),
+    project("crates/storage/src/families/topology/shims.rs", LISTING),
+    project(
+        "crates/storage/src/families/records/address_listing.rs",
+        ADDRESS_LISTING,
+    ),
+    project(
+        "crates/storage/src/families/records/former_owners.rs",
+        ADDRESS_LISTING,
+    ),
+    project(
+        "crates/storage/src/families/topology/registry_children.rs",
+        ADDRESS_LISTING,
+    ),
     project("crates/storage/src/families/control/cutover.rs", LIFECYCLE),
     project("crates/storage/src/families/control/position.rs", LIFECYCLE),
     project("crates/storage/src/families/control/registry.rs", LIFECYCLE),
@@ -165,6 +203,10 @@ pub(crate) const COMPOSITION_FILES: &[Classified] = &[
         LIFECYCLE,
     ),
     project(
+        "crates/storage/src/families/control/lifecycle/graveyard.rs",
+        LIFECYCLE,
+    ),
+    project(
         "crates/storage/src/families/control/lifecycle/laterals.rs",
         LIFECYCLE,
     ),
@@ -186,6 +228,10 @@ pub(crate) const COMPOSITION_FILES: &[Classified] = &[
     ),
     project(
         "crates/storage/src/families/control/lifecycle/tombstone.rs",
+        LIFECYCLE,
+    ),
+    project(
+        "crates/storage/src/families/control/lifecycle/unleased.rs",
         LIFECYCLE,
     ),
     project(
@@ -221,7 +267,6 @@ const READER_FILES: &[&str] = &[
     // The composed-row listings and the API-side topology enrichment (`batch::load`).
     "crates/storage/src/families/name/bound.rs",
     "crates/storage/src/families/name/bound_parity.rs",
-    "crates/storage/src/families/name/bound_walk.rs",
     "crates/storage/src/families/name/list.rs",
     "crates/storage/src/families/name/list/search_rows.rs",
     "crates/storage/src/families/name/list/search_test_support.rs",
@@ -232,8 +277,9 @@ const READER_FILES: &[&str] = &[
     "crates/storage/src/families/name/registry_pointer.rs",
     "crates/storage/src/families/name/seams.rs",
     "crates/storage/src/families/name/topology.rs",
+    // Test-support parity of the address listing family against the route; no Project caller.
+    "crates/storage/src/families/records/address_listing_parity.rs",
     "crates/storage/src/families/records/candidates.rs",
-    "crates/storage/src/families/records/former_owners.rs",
     "crates/storage/src/families/records/inventory.rs",
     "crates/storage/src/families/records/node_inventory.rs",
     "crates/storage/src/families/records/primary.rs",
@@ -243,17 +289,14 @@ const READER_FILES: &[&str] = &[
     "crates/storage/src/families/records/reverse.rs",
     "crates/storage/src/families/records/reverse_page.rs",
     "crates/storage/src/families/records/seams.rs",
-    "crates/storage/src/families/topology/children.rs",
     "crates/storage/src/families/topology/children_page.rs",
-    "crates/storage/src/families/topology/children_page/child_flags.rs",
     "crates/storage/src/families/topology/collections.rs",
+    "crates/storage/src/families/topology/listing_page.rs",
     "crates/storage/src/families/topology/mod.rs",
-    "crates/storage/src/families/topology/name_summary.rs",
     "crates/storage/src/families/topology/name_topology.rs",
     "crates/storage/src/families/topology/overview.rs",
     "crates/storage/src/families/topology/pointers.rs",
-    "crates/storage/src/families/topology/registry_children.rs",
-    "crates/storage/src/families/topology/shims.rs",
+    "crates/storage/src/families/topology/role_holder.rs",
 ];
 
 pub(crate) fn collect(

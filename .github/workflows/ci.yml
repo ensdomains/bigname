@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - main
+      - "release/**"
       - "ci/**"
 
 permissions:
@@ -26,9 +27,7 @@ concurrency:
 # queue ref. So the entries worth keeping are the ones main saves.
 #
 # A push to a ci/** branch restores main's entries the same way and saves no
-# keyed entry. Every save below is either limited to main or limited to main
-# and pull requests, so a burst of proof branches cannot push main's entries
-# out.
+# keyed entry, so a burst of proof branches cannot push main's entries out.
 #
 # sccache is deliberately not used. Its GitHub backend stores one cache entry
 # per compiled crate and makes one cache API call per lookup and per write,
@@ -51,17 +50,16 @@ env:
 #
 # A pull request cannot enter the queue until the full suite has passed on it.
 # The queue's merge_group run then repeats only the fast gates on the merged
-# result: static, schema v2, the core and site tests, and artifacts-and-smoke.
+# result: static, schema v2, the core, locked-controller replay and site tests,
+# and artifacts-and-smoke.
 # The API, phase-runner and e2e jobs are skipped there. A job skipped by its
 # `if` reports its check as skipped, which satisfies a required check, and
 # `test` accepts those three aggregates as skipped on merge_group only.
 #
-# A push to main runs only the cache and artifact work. A push to a ci/**
-# branch runs the full suite with the same jobs and steps as a pull request, so
-# a proof run needs no pull request. That is why the conditions below test
-# `github.ref != 'refs/heads/main'`, which holds for a pull request, a merge
-# queue run and a ci/** push, and not `github.event_name`. Jobs that skip on
-# merge_group also test the event name.
+# A push to main or to a release/** branch runs only the cache and artifact
+# work. A push to a ci/** branch runs the full suite with the same jobs and
+# steps as a pull request, so a proof run needs no pull request. That is why the
+# push conditions below also test whether the ref is a ci/** branch.
 jobs:
   static:
     runs-on: ubuntu-latest
@@ -87,29 +85,29 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: cargo fmt
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: cargo fmt --check
 
       - name: cargo fmt (e2e workspace)
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: cargo fmt --manifest-path tests/e2e/Cargo.toml -- --check
 
       - name: Test Rust source size classifier
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: scripts/test-rust-file-size
 
       - name: Reference sync selection tests
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: scripts/test-sync-refs
 
       - name: Offline OpenAPI generation and freshness
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: |
           python3 scripts/tests/test-generate-openapi.py
           scripts/generate-openapi --check
 
       - name: Rust source size ratchet
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         env:
           # merge_group.base_ref keeps the allowance ratchet enforced at the
           # queue's final gate, where strict up-to-date no longer forces a
@@ -122,17 +120,32 @@ jobs:
             ./scripts/check-rust-file-size --base-ref "refs/remotes/origin/${BASE_REF}"
           elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
             # A ci/** push has no base ref. Its base is where the branch left
-            # main, so allowances main changed since then are not counted as
-            # the branch's own. The merge base needs both histories.
-            git fetch --no-tags --unshallow origin "+refs/heads/main:refs/remotes/origin/main"
-            merge_base="$(git merge-base HEAD refs/remotes/origin/main)"
-            ./scripts/check-rust-file-size --base-ref "$merge_base"
+            # main, a release branch or a hotfix branch, whichever is nearest,
+            # so allowances changed there since are not counted as the branch's
+            # own. The merge bases need full histories.
+            git fetch --no-tags --unshallow origin \
+              "+refs/heads/main:refs/remotes/origin/main" \
+              "+refs/heads/release/*:refs/remotes/origin/release/*" \
+              "+refs/heads/hotfix/*:refs/remotes/origin/hotfix/*"
+            base=""
+            distance=""
+            for ref in $(git for-each-ref --format='%(refname)' refs/remotes/origin/main refs/remotes/origin/release refs/remotes/origin/hotfix); do
+              candidate="$(git merge-base HEAD "$ref")" || continue
+              ahead="$(git rev-list --count "$candidate..HEAD")"
+              if [ -z "$base" ] || [ "$ahead" -lt "$distance" ]; then
+                base="$candidate"
+                distance="$ahead"
+              fi
+            done
+            [ -n "$base" ] || { echo "::error::no merge base with origin/main, origin/release/* or origin/hotfix/*"; exit 1; }
+            echo "size ratchet base: $base, $distance commits behind HEAD"
+            ./scripts/check-rust-file-size --base-ref "$base"
           else
             ./scripts/check-rust-file-size
           fi
 
       - name: Prometheus rule fixtures parse with promtool
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         env:
           PROMETHEUS_VERSION: 3.13.2
           PROMETHEUS_SHA256: 0e8c4d46101bd025ea8265e377d2caabc57f488fc1be1c367f37db69ea41be6f
@@ -155,37 +168,37 @@ jobs:
           )
 
       - name: Install ripgrep
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: scripts/ci-apt-install ripgrep
 
       - name: API/storage query ownership
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: |
           ./scripts/check-query-ownership
           (cd scripts && bash test-query-ownership)
 
       - name: Migration version guard
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: ./scripts/check-migration-versions
 
       # Exercise the test helpers without enabling the optional direct Reth reader.
       - name: cargo check
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: cargo check --workspace --all-targets --features bigname-adapters/test-activation,bigname-storage/test-support
 
       - name: cargo check (e2e workspace)
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: cargo check --manifest-path tests/e2e/Cargo.toml --locked --all-targets
 
       - name: cargo clippy (strict workspace packages)
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: cargo clippy --keep-going --workspace --all-targets --features bigname-adapters/test-activation,bigname-storage/test-support --exclude bigname-adapters --no-deps -- -D warnings
 
       # The adapter crate still carries pre-existing warning classes. Deny
       # every other warning here so new lint classes cannot silently widen the
       # baseline while those targeted classes are paid down.
       - name: cargo clippy (adapter warning-class baseline)
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: >-
           cargo clippy -p bigname-adapters --all-targets --features test-activation --
           -D warnings
@@ -206,15 +219,15 @@ jobs:
           -A clippy::cloned-ref-to-slice-refs
 
       - name: cargo clippy (e2e workspace)
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: cargo clippy --manifest-path tests/e2e/Cargo.toml --locked --all-targets -- -D warnings
 
       - name: Shutdown build-mode tests
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: python3 scripts/tests/test-container-shutdown-build.py
 
       - name: Warm check dependencies
-        if: github.ref == 'refs/heads/main' && steps.cargo_cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/ci/') && steps.cargo_cache.outputs.cache-hit != 'true'
         run: |
           cargo check --workspace --all-targets --features bigname-adapters/test-activation,bigname-storage/test-support
           cargo check --manifest-path tests/e2e/Cargo.toml --locked --all-targets
@@ -231,17 +244,17 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Check the site
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: scripts/check-site
 
       # The runner's preinstalled Node; the tests use only node:test and node:assert.
       - name: Site behaviour tests
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: node --test scripts/tests/site.test.mjs
 
       # The OpenAPI edge regression's failure path, with a stub docker.
       - name: OpenAPI edge regression cleanup
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: scripts/tests/openapi-edge-smoke-cleanup
 
       - name: Upload the site
@@ -253,7 +266,7 @@ jobs:
           if-no-files-found: error
 
   schema_v2:
-    if: github.ref != 'refs/heads/main'
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
     name: test (schema v2)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -292,6 +305,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The storage library's longest test runs alone in core-arms so it no
+          # longer sets core's wall time. `test` needs every entry.
+          # The largest locked-controller replays run in `test (locked-controller replays)`
+          # instead, by the same names.
           - name: core
             packages: >-
               -p bigname-domain
@@ -299,6 +316,16 @@ jobs:
               -p bigname-manifests
               -p bigname-adapters
               -p bigname-test-support
+            test_args: "-- --skip history::paging::tests::resolver_arm_equivalence_tests:: --skip schema_v2::tests::migration::locked_controller_replays::replays_the_email_emoji_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_five_locked_names_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_four_locked_names_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_influenceurs_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_kevindot_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_liberty_emoji_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_madeiradao_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_payflick_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_pissflaps_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_showcasing_and_smells_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_toovey_eth_migration"
+            postgres_initdb_args: "--set=jit=off --set=log_lock_waits=on"
+          - name: core-arms
+            packages: >-
+              -p bigname-domain
+              -p bigname-storage
+              -p bigname-manifests
+              -p bigname-adapters
+              -p bigname-test-support
+            test_args: "-- history::paging::tests::resolver_arm_equivalence_tests::"
             postgres_initdb_args: "--set=jit=off --set=log_lock_waits=on"
     services:
       postgres:
@@ -330,34 +357,56 @@ jobs:
       # and merge queue runs restore main's entry, falling back to main's entry
       # for an older Cargo.lock, and save nothing: their copies were invisible
       # to every other run and pushed main's entries out of the 10 GB limit.
+      # Only core saves, because every entry shares one key.
       - name: Cache cargo artifacts
         id: cargo_cache
         uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.name == 'core' }}
 
       - name: Sync pinned upstream checkouts
-        if: matrix.name == 'core'
+        if: startsWith(matrix.name, 'core')
         uses: ./.github/actions/sync-refs
 
       - name: cargo test (build)
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: cargo test --no-run ${{ matrix.packages }} --features bigname-adapters/test-activation,bigname-storage/test-support
 
       - name: Watch for stalled test databases
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: nohup scripts/ci-pg-hang-watch "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-hang-report.txt" >/dev/null 2>&1 &
 
       # `cargo test` has no per-test time limit. In the log of a run cut off here,
       # a test that never finished has a "has been running for over 60 seconds"
-      # line and no result line.
+      # line and no result line. A filter that matches nothing passes with no
+      # test run, so the step fails unless some binary passed a test.
       - name: cargo test
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         timeout-minutes: 20
-        run: cargo test ${{ matrix.packages }} --features bigname-adapters/test-activation,bigname-storage/test-support
+        shell: bash
+        run: |
+          cargo test ${{ matrix.packages }} --features bigname-adapters/test-activation,bigname-storage/test-support ${{ matrix.test_args }} | tee "$RUNNER_TEMP/cargo-test.log"
+          grep -Eq '^test result: .* [1-9][0-9]* passed;' "$RUNNER_TEMP/cargo-test.log" || { echo "::error::cargo test passed no test. Check the entry's test_args filter."; exit 1; }
+
+      # The address walk's candidate statements at a larger size than core's 32-name run:
+      # 6,000 names held by one address and ten unrelated names for each, sized to take about
+      # two minutes. It asserts the same plan shapes. It runs in core-arms, which runs one other
+      # test, so core's wall time does not grow, and it takes the job's packages and features, so
+      # it reuses the build above. BIGNAME_HISTORY_PLAN_NAMES sizes the fixture, and the step's
+      # time grows about linearly with it. BIGNAME_HISTORY_PLAN_UNRELATED, unset here, defaults
+      # to ten times it.
+      - name: cargo test (address history plans at size)
+        if: matrix.name == 'core-arms' && (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/'))
+        timeout-minutes: 10
+        shell: bash
+        env:
+          BIGNAME_HISTORY_PLAN_NAMES: "6000"
+        run: |
+          cargo test ${{ matrix.packages }} --features bigname-adapters/test-activation,bigname-storage/test-support --lib history::address_walk::plan_tests::address_history_representative_candidate_plans -- --ignored --exact --nocapture | tee "$RUNNER_TEMP/history-plans.log"
+          grep -Eq '^test result: ok\. 1 passed;' "$RUNNER_TEMP/history-plans.log" || { echo "::error::The address history plan test at size did not run."; exit 1; }
 
       - name: Report stalled test databases
-        if: always() && github.ref != 'refs/heads/main'
+        if: always() && (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/'))
         run: |
           cat "$RUNNER_TEMP/pg-hang-report.txt" 2>/dev/null || echo "scripts/ci-pg-hang-watch wrote no report."
           if pgrep -f scripts/ci-pg-hang-watch >/dev/null; then
@@ -367,8 +416,49 @@ jobs:
           fi
 
       - name: Warm core test dependencies
-        if: github.ref == 'refs/heads/main' && steps.cargo_cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/ci/') && steps.cargo_cache.outputs.cache-hit != 'true'
         run: cargo test --no-run ${{ matrix.packages }} --features bigname-adapters/test-activation,bigname-storage/test-support
+
+  # The locked-controller replays with the largest batches, which `test (core)` skips by name. They
+  # replay real mainnet receipts through the adapter, so they run on every pull request, in the
+  # merge queue and on ci/** pushes, in their own job so they add nothing to core's wall time. They
+  # need no database. A push to main only warms this job's cache.
+  locked_replays:
+    name: test (locked-controller replays)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Cache cargo artifacts
+        id: cargo_cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: cargo test (build)
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
+        run: cargo test --no-run -p bigname-adapters --features test-activation --lib
+
+      # A filter that matches nothing passes with no test run, so the step fails unless all the
+      # named replays passed.
+      - name: cargo test
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          cargo test -p bigname-adapters --features test-activation --lib -- --exact schema_v2::tests::migration::locked_controller_replays::replays_the_email_emoji_eth_migration schema_v2::tests::migration::locked_controller_replays::replays_the_five_locked_names_migration schema_v2::tests::migration::locked_controller_replays::replays_the_four_locked_names_migration schema_v2::tests::migration::locked_controller_replays::replays_the_influenceurs_eth_migration schema_v2::tests::migration::locked_controller_replays::replays_the_kevindot_eth_migration schema_v2::tests::migration::locked_controller_replays::replays_the_liberty_emoji_eth_migration schema_v2::tests::migration::locked_controller_replays::replays_the_madeiradao_eth_migration schema_v2::tests::migration::locked_controller_replays::replays_the_payflick_eth_migration schema_v2::tests::migration::locked_controller_replays::replays_the_pissflaps_eth_migration schema_v2::tests::migration::locked_controller_replays::replays_the_showcasing_and_smells_eth_migration schema_v2::tests::migration::locked_controller_replays::replays_the_toovey_eth_migration | tee "$RUNNER_TEMP/cargo-test.log"
+          grep -Eq '^test result: .* 11 passed; 0 failed;' "$RUNNER_TEMP/cargo-test.log" || { echo "::error::expected 11 locked-controller replays to pass."; exit 1; }
+
+      - name: Warm test dependencies
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/ci/') && steps.cargo_cache.outputs.cache-hit != 'true'
+        run: cargo test --no-run -p bigname-adapters --features test-activation --lib
 
   api_shard:
     if: github.event_name != 'merge_group'
@@ -378,7 +468,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(github.ref == 'refs/heads/main' && '[1]' || '[1,2,3,4,5]') }}
+        shard: ${{ fromJSON(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/ci/') && '[1]' || '[1,2,3,4,5]') }}
     services:
       postgres:
         image: postgres:16-alpine
@@ -417,18 +507,18 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}
 
       - name: Install cargo-nextest
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.143
 
       - name: Watch for stalled test databases
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: nohup scripts/ci-pg-hang-watch "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-hang-report.txt" >/dev/null 2>&1 &
 
       # The ci profile (.config/nextest.toml) writes each test's time to a JUnit report.
       - name: cargo nextest (API partition)
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         shell: bash
         run: >-
           cargo nextest run --locked -p bigname-api
@@ -439,7 +529,7 @@ jobs:
           2>&1 | tee nextest.log
 
       - name: Report stalled test databases
-        if: always() && github.ref != 'refs/heads/main'
+        if: always() && (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/'))
         run: |
           cat "$RUNNER_TEMP/pg-hang-report.txt" 2>/dev/null || echo "scripts/ci-pg-hang-watch wrote no report."
           if pgrep -f scripts/ci-pg-hang-watch >/dev/null; then
@@ -449,7 +539,7 @@ jobs:
           fi
 
       - name: Check the API partition's JUnit report
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: |
           report=target/nextest/ci/junit.xml
           test -s "$report" || { echo "::error::$report was not written"; exit 1; }
@@ -460,7 +550,7 @@ jobs:
           [ -n "$ran" ] && [ "$ran" -eq "$cases" ]
 
       - name: Upload the API partition's per-test times
-        if: always() && github.ref != 'refs/heads/main'
+        if: always() && (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/'))
         uses: actions/upload-artifact@v7
         with:
           name: api-junit-${{ matrix.shard }}-${{ github.run_attempt }}
@@ -469,7 +559,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Warm API test dependencies
-        if: github.ref == 'refs/heads/main' && steps.cargo_cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/ci/') && steps.cargo_cache.outputs.cache-hit != 'true'
         run: cargo test --locked --no-run -p bigname-api --features bigname-adapters/test-activation,bigname-storage/test-support
 
   api:
@@ -488,7 +578,7 @@ jobs:
           fi
 
   phase_runner_shard:
-    if: github.event_name != 'merge_group' && github.ref != 'refs/heads/main'
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/ci/')
     name: test (phase-runner shard ${{ matrix.slice }}/5)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -667,7 +757,7 @@ jobs:
     timeout-minutes: 5
     needs:
       - phase_runner_shard
-    if: always() && github.event_name != 'merge_group' && github.ref != 'refs/heads/main'
+    if: always() && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/ci/'))
     steps:
       - name: Check phase-runner shards
         run: |
@@ -719,9 +809,11 @@ jobs:
           add-rust-environment-hash-key: false
           workspaces: ". -> target"
           cache-workspace-crates: false
-          # Main and pull requests save. A ci/** push restores main's entry and
-          # saves nothing (see the cache note at the top).
-          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
+          # Pull requests and pushes to main and release/** save: a base branch's entry is
+          # restorable by the pull requests against it. A merge queue run saves nothing, since its
+          # ref restores for no other run, and a ci/** push restores and saves nothing (see the
+          # cache note at the top).
+          save-if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/ci/')) }}
 
       - name: Report phase-runner dependency cache
         env:
@@ -738,11 +830,11 @@ jobs:
           } >>"$GITHUB_STEP_SUMMARY"
 
       - name: Sync pinned upstream checkouts
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         uses: ./.github/actions/sync-refs
 
       - name: Build and package phase-runner
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         id: package
         run: |
           build_started="$(date +%s)"
@@ -798,7 +890,7 @@ jobs:
           echo "artifact-name=phase-runner-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >>"$GITHUB_OUTPUT"
 
       - name: Upload phase-runner artifact
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         id: artifact_upload
         uses: actions/upload-artifact@v7
         with:
@@ -809,7 +901,7 @@ jobs:
           if-no-files-found: error
 
       - name: Summarize phase-runner artifact
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: |
           {
             echo "### e2e phase-runner artifact"
@@ -827,7 +919,7 @@ jobs:
           } >>"$GITHUB_STEP_SUMMARY"
 
       - name: Warm phase-runner dependencies
-        if: github.ref == 'refs/heads/main' && steps.phase_runner_cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/ci/') && steps.phase_runner_cache.outputs.cache-hit != 'true'
         run: cargo build --locked --package phase-runner --bin phase-runner
 
   e2e_shard:
@@ -843,7 +935,7 @@ jobs:
     needs:
       - e2e_build
     # Start after the artifact and cache build; e2e results remain independently aggregated.
-    if: ${{ !cancelled() && needs.e2e_build.result == 'success' && github.event_name != 'merge_group' && github.ref != 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.e2e_build.result == 'success' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/ci/')) }}
     services:
       postgres:
         image: postgres:16-alpine
@@ -912,8 +1004,8 @@ jobs:
           } >>"$GITHUB_STEP_SUMMARY"
 
       # The action saves its own cache under a per-commit key after the job. A
-      # ci/** push turns it off: main never saves one to restore, and a branch
-      # entry per commit would push main's entries out.
+      # ci/** push turns it off: a branch entry per commit would push main's
+      # entries out.
       - name: Install foundry (anvil)
         uses: foundry-rs/foundry-toolchain@v1
         with:
@@ -1001,20 +1093,20 @@ jobs:
         run: nohup scripts/ci-free-disk >"$RUNNER_TEMP/ci-free-disk.log" 2>&1 &
 
       - uses: dtolnay/rust-toolchain@master
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         with:
           toolchain: ${{ env.RUST_VERSION }}
       # No foundry cache on a ci/** push, as in the e2e shards.
       - uses: foundry-rs/foundry-toolchain@v1
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         with:
           version: ${{ env.FOUNDRY_VERSION }}
           cache: ${{ github.event_name != 'push' }}
       - name: Sync pinned references
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         uses: ./.github/actions/sync-refs
       - name: Compute phase-runner dependency-cache key
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         id: phase_runner_cache_key
         run: |
           root_lock_sha="$(sha256sum Cargo.lock | cut -d' ' -f1)"
@@ -1029,7 +1121,7 @@ jobs:
       # Same workspace, lockfiles, and debug profile as `build (e2e phase-runner)`,
       # so a compatible dependency cache from an earlier run can be reused.
       - name: Cache e2e phase-runner Cargo dependencies
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         uses: Swatinem/rust-cache@v2
         with:
           prefix-key: ${{ steps.phase_runner_cache_key.outputs.prefix }}
@@ -1041,7 +1133,7 @@ jobs:
           save-if: false
 
       - name: Build canonical phase-runner prerequisite
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         env:
           BIGNAME_BUILD_SHA: ${{ github.sha }}
         run: |
@@ -1113,14 +1205,14 @@ jobs:
         run: scripts/ci-disk-report "before the build" "${{ job.services.postgres.id }}"
 
       - name: Prove exact-image API shutdown
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         env:
           BIGNAME_E2E_SHUTDOWN_BUILD_CACHE: ${{ runner.temp }}/shutdown-image-cache
           # Only main saves the layers, and main runs the build-only step below.
           BIGNAME_E2E_SHUTDOWN_CACHE_EXPORT: "0"
         run: scripts/test-container-shutdown
       - name: Warm exact-image build layers
-        if: github.ref == 'refs/heads/main' && steps.shutdown_image_cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/ci/') && steps.shutdown_image_cache.outputs.cache-hit != 'true'
         env:
           BIGNAME_E2E_SHUTDOWN_BUILD_CACHE: ${{ runner.temp }}/shutdown-image-cache
         run: scripts/test-container-shutdown --build-only
@@ -1130,7 +1222,7 @@ jobs:
         run: scripts/ci-disk-report "after the tests" "${{ job.services.postgres.id }}"
 
       - name: Retain shutdown evidence
-        if: (always()) && (github.ref != 'refs/heads/main')
+        if: (always()) && (github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/'))
         uses: actions/upload-artifact@v7
         with:
           name: api-container-shutdown
@@ -1156,7 +1248,7 @@ jobs:
       - name: Check e2e builder and shards
         run: |
           if [ "${{ needs.e2e_build.result }}" != "success" ] ||
-             { [ "${{ github.ref }}" != "refs/heads/main" ] && [ "${{ needs.e2e_shard.result }}" != "success" ]; } ||
+             { [ "${{ github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/') }}" = "true" ] && [ "${{ needs.e2e_shard.result }}" != "success" ]; } ||
              [ "${{ needs.api_container_shutdown.result }}" != "success" ]; then
             echo "API container: ${{ needs.api_container_shutdown.result }}"
             echo "e2e builder:   ${{ needs.e2e_build.result }}"
@@ -1171,6 +1263,7 @@ jobs:
     needs:
       - schema_v2
       - test_shard
+      - locked_replays
       - api
       - phase_runner
       - e2e
@@ -1183,7 +1276,7 @@ jobs:
           if [ "${{ github.event_name }}" = "merge_group" ]; then
             full_suite_result=skipped
           fi
-          if [ "${{ github.ref }}" != "refs/heads/main" ] && [ "${{ needs.schema_v2.result }}" != "success" ]; then
+          if [ "${{ github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/') }}" = "true" ] && [ "${{ needs.schema_v2.result }}" != "success" ]; then
             echo "schema v2 finished with result: ${{ needs.schema_v2.result }}"
             exit 1
           fi
@@ -1191,11 +1284,15 @@ jobs:
             echo "test shards finished with result: ${{ needs.test_shard.result }}"
             exit 1
           fi
+          if [ "${{ needs.locked_replays.result }}" != "success" ]; then
+            echo "locked-controller replays finished with result: ${{ needs.locked_replays.result }}"
+            exit 1
+          fi
           if [ "${{ needs.api.result }}" != "$full_suite_result" ]; then
             echo "API tests finished with result: ${{ needs.api.result }}"
             exit 1
           fi
-          if [ "${{ github.ref }}" != "refs/heads/main" ] && [ "${{ needs.phase_runner.result }}" != "$full_suite_result" ]; then
+          if [ "${{ github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/') }}" = "true" ] && [ "${{ needs.phase_runner.result }}" != "$full_suite_result" ]; then
             echo "phase-runner finished with result: ${{ needs.phase_runner.result }}"
             exit 1
           fi
@@ -1248,33 +1345,33 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Fetch smoke dependencies
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: |
           cargo fetch --locked
           docker pull caddy:2-alpine
 
       - name: Sync upstream refs
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         uses: ./.github/actions/sync-refs
 
       - name: Initialize phase schema
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: cargo run --locked -p phase-runner --bin phase-runner -- init-schema
 
       - name: release smoke gate (no network)
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: ./scripts/release-smoke --no-network
 
       - name: rollback smoke gate (no network)
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: ./scripts/rollback-smoke --no-network
 
       # Exercise the committed Caddyfile against the checked-in OpenAPI artifact
       # served by a fixture. API tests and public-edge-smoke cover the real origin.
       - name: OpenAPI edge regression (fixture upstream)
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: ./scripts/tests/openapi-edge-smoke
 
       - name: Warm smoke build dependencies
-        if: github.ref == 'refs/heads/main' && steps.cargo_cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/ci/') && steps.cargo_cache.outputs.cache-hit != 'true'
         run: cargo build --locked -p phase-runner --bin phase-runner

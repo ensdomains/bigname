@@ -66,6 +66,8 @@ Each manifest contains:
 
 For one `(namespace, source_family, chain)` tuple in a selected deployment-profile root, at most one manifest version may declare `rollout_status = "active"`. Zero active versions remains valid for a family whose versions are only `draft`, `shadow`, or `deprecated`. Each `(namespace, source_family, chain, deployment_epoch, manifest_version)` tuple may come from only one file; the loader rejects duplicate tuples across repository layouts regardless of rollout status. Within one manifest version, every `[[contracts]].role` must be unique, except the instance role `ensv1_mirror_resolver`, which may repeat with distinct addresses (see [ENSv1 mirror resolver declarations](#ensv1-mirror-resolver-declarations)). The loader rejects these violations before repository sync.
 
+Do not change the `[[contracts]]` declarations of a resolver family manifest (`ens_v1_resolver_l1`, `ens_v2_resolver_l1`, `basenames_base_resolver`) under its existing `manifest_version`. Add the next version and deprecate or delete the old file. Manifest synchronization replaces a manifest's contract rows in place when its file changes under the same version. The address-pair rule of the stored [event counts](projections.md#event-counts) (`project_event_count`) reads those rows, so such an edit leaves the stored counts, and the event counts the API serves from them, stale until a full-range Project redo. The loader does not check this. Other edits under the same version, such as the bounded `ens_v2_migration_l1` change ([manifest-authority marker](deployment.md#manifest-authority-marker)), stay valid.
+
 Every active `ens_v2_migration_l1` manifest requires both
 `correlation_addresses.ens_v1_name_wrapper` and
 `correlation_addresses.ens_v1_base_registrar`, because Interpret consumes both
@@ -190,8 +192,8 @@ The official `PermissionedResolver` inherits the empty-address fallback from `Ab
 The official `PublicResolverV2` instead composes the ENSv1 `AddrResolver` profile, and the profile
 source in its deployment compiler input carries the same fallback (the cited line holds that whole source file).
 (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/resolver/PublicResolverV2.sol:L23-L35 @ ens_v2_sepolia_20260916@366de741)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/PublicResolverV2.json:L1272 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L853 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/PublicResolverV2.json:L1288 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-2cc3ba2814de29223832020909d06d338737b82d.json:L875 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 The admitted Basenames address is the legacy L2 resolver. It imports the
 vendored exact-storage address resolver, so it deliberately carries no
@@ -223,7 +225,7 @@ implementation, or lowering its `start_block`, is a [compiled watch
 plan](glossary.md#compiled-watch-plan) change and follows the [mandatory
 historical fetch rule](#mandatory-historical-fetch-after-watch-plan-widening).
 
-For `[[discovery_rules]]`, the only authorable `admission` value is `reachable_from_root` — the discovered edge is authoritative while its `from_role` endpoint remains reachable from an active manifest root under an allowed rule. Internal labels are storage tags, not authored values: `manifest_declared` is an `admission_basis`, and `manifest_declared_proxy` is the `discovery_source` written alongside it for manifest-declared proxy edges.
+For `[[discovery_rules]]`, the only authorable `admission` value is `reachable_from_root` — the discovered edge is authoritative while its `from_role` endpoint remains reachable from an active manifest root under an allowed rule. For an ENSv2 registry's `resolver` rule that is its lifetime: the edge opens when the registry becomes reachable through the [ENSv2 name suffix walk](glossary.md#ensv2-name-suffix-walk), or at the pointer if it already is, and closes when the registry stops being reachable. Internal labels are storage tags, not authored values: `manifest_declared` is an `admission_basis`, and `manifest_declared_proxy` is the `discovery_source` written alongside it for manifest-declared proxy edges.
 
 `[abi]` is optional. When present, it declares the Solidity ABI fragments that this manifest version authorizes for adapter, execution, or watch-plan use. ABI entries are source-family metadata; they do not by themselves promote public capability support.
 
@@ -354,8 +356,9 @@ ABI entries use Alloy-parseable human-readable Solidity fragments, not handwritt
   that adding the event stamps, and the first-effect scan of that change. The
   scan can bound the Interpret and Project redo only where the runner bounds
   them ([Manifest-authority marker](deployment.md#manifest-authority-marker)),
-  which it never does for a change to an ENSv2 root, registry or migration
-  manifest. Adding or editing an event block also rotates the
+  which it never does for a change to an ENSv2 root or registry manifest, or
+  for an event block change of the ENSv2 migration manifest. Adding or editing
+  an event block also rotates the
   [interpreter content hash](glossary.md#interpreter-content-hash), so the
   Interpret and Project redo that follow run over the full range. Runtime
   intake and Interpret keep each emitter's own active range, and intake still
@@ -469,7 +472,7 @@ The ENS primary-name route does not introduce a second manifest capability. `ens
 
 `ens_v1_registry_l1` owns the current ENS registry at `0x00000000000C2E074eC69A0dFb2997BA6C7d2E1E` with `start_block = 9380380`,[^subgraph-l15] plus `ENSRegistryOld` at `0x314159265dd8dbb310642f98f50c066173c1259b` with `start_block = 3327417` as old-registry [fallback-handoff](glossary.md#registry-fallback-handoff) input.[^subgraph-l39][^subgraph-l44] Old-registry logs do not union with current logs by latest block: a current-registry `NewOwner` or `Transfer` establishes the node's current-registry record; later old-registry `NewOwner`, `Transfer`, `NewTTL`, and non-root `NewResolver` updates for that node are suppressed.[^subgraph-ts-l134][^subgraph-ts-l230][^subgraph-ts-l238][^subgraph-ts-l246] Either ownership event creates the first current-registry record and ends a resolver pointer selected from the old registry because `ENSRegistryWithFallback.resolver` delegates only while that record does not exist. Resolver selections already made in the current registry survive later owner reassignments, including an old-registry `Transfer`. (upstream: .refs/ens_v1/contracts/registry/ENSRegistryWithFallback.sol:L18-L24 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L60-L68 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L75-L82 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/registry/ENSRegistryWithFallback.sol:L48-L54 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L150-L172 @ ens_v1@91c966f) Root-resolver updates from the old registry are the one frozen exception.[^v1-ensregfb-l40]
 
-`ens_v1_registrar_l1` owns `.eth` BaseRegistrar at `start_block = 9380410`[^subgraph-l122] plus the legacy, wrapped, and current ETHRegistrarController contracts as label-bearing intake (LegacyEthRegistrarController `9380471`,[^subgraph-l145] WrappedETHRegistrarController `16925618`,[^v1-wrapethrc-l640] current ETHRegistrarController `22764821`).[^v1-ethrc-l706] Controllers do not split into a separate source-family owner. This admitted controller set is the whole of ordinary `.eth` registration and expiry intake: the BaseRegistrar's own `NameRegistered` and `NameRenewed` are decoded but derive no registration or expiry fact, even though it is the registrar that declares those events (upstream: .refs/ens_v1/contracts/ethregistrar/IBaseRegistrar.sol:L15 @ ens_v1@91c966f) and writes `expiries[]` (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L142 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L166 @ ens_v1@91c966f). Controller-sourced events are what carry the human-readable label, so admission is what binds a registration to a name rather than a token id. The operational cost is that a rotation is silent: until a newly authorized controller is admitted here, registrations through it yield no label, registration, or expiry fact for this family, and renewals through it leave a stale expiry that can later settle a spurious `RegistrationReleased`. Adding or rotating a Mainnet controller is therefore a manifest change, not a no-op. The full divergence is recorded in [`upstream.md`](upstream.md#known-divergences). The wrapped controller's `NameRenewed` additionally derives a wrapper-resource expiry observation under this family because its renewal calls `NameWrapper.renew`, which stores registrar expiry plus grace without emitting `ExpiryExtended`. (upstream: .refs/ens_v1/deployments/mainnet/WrappedETHRegistrarController.json:L656 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L318 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L333 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L337 @ ens_v1@91c966f)
+`ens_v1_registrar_l1` owns `.eth` BaseRegistrar at `start_block = 9380410`[^subgraph-l122] plus the legacy, wrapped, and current ETHRegistrarController contracts as label-bearing intake (LegacyEthRegistrarController `9380471`,[^subgraph-l145] WrappedETHRegistrarController `16925618`,[^v1-wrapethrc-l640] current ETHRegistrarController `22764821`).[^v1-ethrc-l706] Controllers do not split into a separate source-family owner. An admitted controller owns each registration and renewal it makes: it calls the BaseRegistrar before it emits its own label-bearing event (upstream: .refs/ens_v1/contracts/ethregistrar/ETHRegistrarController.sol:L288-L341 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/ETHRegistrarController.sol:L366-L368 @ ens_v1@91c966f), so a BaseRegistrar numeric `NameRegistered` or `NameRenewed` derives no registration or expiry fact when the next admitted controller event of the same kind for the same node in its transaction declares `RegistrationGranted` and no other numeric event of that kind for the node comes between them. Every other numeric `NameRegistered` and `NameRenewed` is the lease's own lifecycle row, as on the Sepolia profile, because it is the registrar that declares those events (upstream: .refs/ens_v1/contracts/ethregistrar/IBaseRegistrar.sol:L15 @ ens_v1@91c966f) and writes `expiries[]` (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L142 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L166 @ ens_v1@91c966f). Controller-sourced events are what carry the human-readable label, so admission is what binds a registration to its label. A registration or renewal through a controller this profile does not admit keeps its lease and expiry, named by namehash once the registry path is known, and only its label and cost stay unknown until the controller is admitted. Adding or rotating a Mainnet controller is therefore a manifest change, not a no-op. The January 2020 registrar migration registered names through the BaseRegistrar alone, so a migrated name's lease starts at the migration's own `NameRegistered`, named by namehash whether or not its label is known. The full divergence is recorded in [`upstream.md`](upstream.md#known-divergences). The wrapped controller's `NameRenewed` additionally derives a wrapper-resource expiry observation under this family because its renewal calls `NameWrapper.renew`, which stores registrar expiry plus grace without emitting `ExpiryExtended`. (upstream: .refs/ens_v1/deployments/mainnet/WrappedETHRegistrarController.json:L656 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L318 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L333 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L337 @ ens_v1@91c966f)
 
 `ens_v1_wrapper_l1` owns NameWrapper at `0xD4416b13d2b3a9aBae7AcD5D6C2BbDBE25686401` with `start_block = 16925608`,[^v1-namewrapper-deploy] for wrapper authority, direct fuse/expiry observations, wrapper-revealed names, and wrapper-driven registry changes.[^v1-iname-l27][^v1-iname-l35][^v1-iname-l37][^v1-iname-l38]
 
@@ -513,11 +516,13 @@ starts differ. Every family-wide and all-emitter event of the registry family
 starts at the ETHRegistry's receipt block `26105621`, and every one of the
 resolver family at the ENSv1 mirror resolver's `26105292`. So the Ingest redo
 that admitting them stamps runs from the deployment's first block, not from
-block zero. No manifest declares the contracts the 2026-10-13 and
-2026-10-18 redeploys replaced, and none of them names a name.
+block zero. No manifest declares the contracts the 2026-10-13, 2026-10-18,
+2026-10-23 and 2026-10-26 redeploys replaced, and none of them names a name.
+The resolver family also declares the ENSV2Resolver, as declared and not
+projected ([ENSV2Resolver declaration](#ensv2resolver-declaration)).
 The [complete deployment inventory](mainnet-deployment.md) records every address,
 its admission or explicit exclusion, and how an existing database moves to it.
-(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/.deployment.json:L4 @ ens_v2_mainnet_20261002@b1f97b91)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/.deployment.json:L4 @ ens_v2_mainnet_20261002@4f47cbcc)
 
 ### ENS execution (`mainnet` deployment profile)
 
@@ -540,14 +545,15 @@ arm, is deleted. Its row stays `shadow`, which nothing watches or interprets.
 
 ### ENSv2 (`sepolia` deployment profile)
 
-The current profile admits the official 2026-10-01 Sepolia redeploy under
-`deployment_epoch = "ens_v2_sepolia_20261001"`. It replaced the 2026-09-15
-deployment in place; that deployment's contracts are dropped rather than kept as
-retired history, so Sepolia's ENSv2 history starts with the new set. The root, registry, registrar,
+The current profile admits the official 2026-12-07 Sepolia redeploy under
+`deployment_epoch = "ens_v2_sepolia_20261207"`, as version 3 of each family. It
+replaced the 2026-10-01 redeploy in place, as that one had replaced the 2026-09-15
+deployment. Both earlier sets' contracts are dropped rather than kept as retired
+history, so Sepolia's ENSv2 history starts with the new set. The root, registry, registrar,
 resolver and migration families retain their existing ownership boundaries.
 The [complete deployment inventory](sepolia-deployment.md) records every address,
 its admission or explicit exclusion, historical dependencies, and how an existing database moves to it.
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/.deployment.json:L4 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/.deployment.json:L4 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 The previous June and hackathon manifests are removed.
 
@@ -558,23 +564,23 @@ The previous June and hackathon manifests are removed.
 ownership and explicit `verified_authority_arms = ["ens_v1", "ens_v2"]`.
 The [deployment inventory](sepolia-deployment.md#resolver-and-discovery-coverage)
 requires rollout verification of the proxy route to the selected root.
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/UpgradableUniversalResolverProxy.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UpgradableUniversalResolverProxy.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 The manifest is active, so its events are watched and interpreted. It also
 declares the managed proxy `0x6d80F2172CFdEc5730fE683860C33d26fC42e6F1` as
 `universal_resolver_managed`, admits both proxies' `Upgraded` event, and lists
-the deployment's UniversalResolverV2 `0x24e1d8e068620b647ca097f961a61055f4f42d72`
+the deployment's UniversalResolverV2 `0x9dbc433205fb8611bd8a31d1b7d851e29a3e02ee`
 in `universal_resolver_implementations`. Neither proxy artifact carries a
 receipt, so both start blocks come from chain evidence (`docs/upstream.md`,
 "Sepolia Universal Resolver proxies admitted from chain evidence"). Sepolia
 is cut over from the admission of the `ens_v2_root_l1` root registry, for its
 whole retained history. The managed proxy moved to the listed implementation
-at block `11821680`. The monitoring does not report that block. Its proxy
+at block `12287625`. The monitoring does not report that block. Its proxy
 warning names a block only when the proxy leaves the listed implementation.
-The 2026-09-15 deployment's implementation, installed at block `11710193`, is
-not listed.
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ManagedUniversalResolverProxy.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/UniversalResolverV2.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+The earlier deployments' implementations, installed at blocks `11710193` and
+`11821680`, are not listed.
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ManagedUniversalResolverProxy.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UniversalResolverV2.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 ### ENSv1 (`sepolia` deployment profile)
 
@@ -615,7 +621,7 @@ contract's logs are watched and does not move the chain-wide ingest start.
 
 No ENSv1 registrar-controller contract is admitted on this deployment profile for registrations. The ordinary BaseRegistrar token lifecycle is present, but label-bearing registration observations emitted by registrar controllers are absent. Registrations visible only as numeric BaseRegistrar events establish no ordinary registrar identity after a full lapse, so re-registrations in that coverage gap do not independently restore an exact `.eth` name surface. The pinned `LegacyETHRegistrarController` at `0x7e02892cfc2Bfd53a75275451d73cF620e793fc0`, from block `3790197`, and `ETHRegistrarController` at `0xfb3cE5D01e0f33f41DbB39035dB9745962F1f968`, from block `8579988`, have receipt-backed deployment records. They remain outside this part because admitting either or both would only partially widen label-bearing intake.[^v1-sepolia-receipt-backed-controllers] This part therefore adopts #515 option (b) for registrations; a separate controller capability slice owns any later admission.
 
-The `WrappedETHRegistrarController` at `0xFED6a969AaA60E4961FCD3EBF1A2e8913ac65B72` is admitted as `wrapped_registrar_controller` from block `3790244` for its label-bearing `NameRenewed` only, declared as `ExpiryChanged` and `PreimageObserved`. Its deployment artifact, pinned with the Basenames `ens-contracts` checkout, records the address, a successful creation receipt at that block and the canonical Sepolia NameWrapper and ENS registry as constructor arguments; the NameWrapper enabled it as a controller at block `3790246` and never disabled it.[^v1-sepolia-wrapped-controller] It renews through `NameWrapper.renew`, which writes the wrapper expiry without an event, so its renewal is the only fact that carries that expiry, and its label names the renewed surface. The declaration has no `RegistrationGranted`, so a renewal takes the enrichment path and never opens a registrar registration; its registrations stay unadmitted with the other controllers'. A second wrapped controller, `0x4477cAc137F3353Ca35060E01E5aEb777a1Ca01B`, is admitted the same way for its `NameRenewed` from block `7035078`, where the NameWrapper enabled it; it was created one block earlier and has never been disabled. No pinned reference names it, so its address and floor rest on chain evidence recorded in `docs/upstream.md`.[^v1-sepolia-second-wrapped-controller] Contract roles are singleton declaration names within a manifest version, so it is declared under its own role, `wrapped_registrar_controller_4477cac`, which the registrar adapter treats exactly as `wrapped_registrar_controller`.
+The `WrappedETHRegistrarController` at `0xFED6a969AaA60E4961FCD3EBF1A2e8913ac65B72` is admitted as `wrapped_registrar_controller` from block `3790244` for its label-bearing `NameRenewed` only, declared as `ExpiryChanged` and `PreimageObserved`. Its deployment artifact, pinned with the Basenames `ens-contracts` checkout, records the address, a successful creation receipt at that block and the canonical Sepolia NameWrapper and ENS registry as constructor arguments; the NameWrapper enabled it as a controller at block `3790246` and never disabled it.[^v1-sepolia-wrapped-controller] It renews through `NameWrapper.renew`, which writes the wrapper expiry without an event, so its renewal is the only fact that carries that expiry, and its label names the renewed surface. A renewal carries it only when the renewed lease is later than the block timestamp (see [source families](architecture.md#source-families)). The declaration has no `RegistrationGranted`, so a renewal takes the enrichment path and never opens a registrar registration; its registrations stay unadmitted with the other controllers'. A second wrapped controller, `0x4477cAc137F3353Ca35060E01E5aEb777a1Ca01B`, is admitted the same way for its `NameRenewed` from block `7035078`, where the NameWrapper enabled it; it was created one block earlier and has never been disabled. No pinned reference names it, so its address and floor rest on chain evidence recorded in `docs/upstream.md`.[^v1-sepolia-second-wrapped-controller] Contract roles are singleton declaration names within a manifest version, so it is declared under its own role, `wrapped_registrar_controller_4477cac`, which the registrar adapter treats exactly as `wrapped_registrar_controller`.
 Registrar-controller coverage remains a known asymmetry against the mainnet deployment profile; resolver-log coverage for the approved four-address set is no longer one.
 
 An ordinary active name with facts on both ENSv1 and ENSv2 on this deployment
@@ -672,10 +678,10 @@ current token owner holds on a token's own resource.
 The Sepolia `ens_v2_registry_l1` and `ens_v2_root_l1` manifests declare
 `ApprovalForAll(address indexed account, address indexed operator, bool approved)`
 for the `registry` and `root_registry` roles, as the deployed registries emit it.
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L362 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/RootRegistry.json:L362 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/UserRegistryImpl.json:L425 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/WrapperRegistryImpl.json:L520 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L362 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/RootRegistry.json:L362 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UserRegistryImpl.json:L451 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/WrapperRegistryImpl.json:L553 @ ens_v2_sepolia_20261207@2d1a5f27)
 Both are [standard approval](glossary.md#standard-approval-derivation)
 declarations with an empty `normalized_events` list. The adapter maps each log
 to one `AccountPermissionChanged` with `authority_kind = ens_v2_registry`, the
@@ -715,9 +721,13 @@ coverage decision, not a deployment fact: it is the earliest block at which any
 registry admitted under the registry or root manifest starts on a database
 that has retained Sepolia's history, where `RegistryCreated` announcements
 admit registries created before the current deployment's own contracts, whose
-earliest declared start is the RootRegistry's `11820291`. On that database 1,865 registries are admitted, 1,848
-of them start below `11820291`, and each registry's first retained log is at its
-admission start, so no registry has an approval the floor would cut off. One
+earliest declared registry start is now the RootRegistry's `12287094`. The floor was
+measured under the 2026-10-01 deployment, whose RootRegistry started at `11820291`.
+On that database 1,865 registries were admitted, 1,848 of them starting below
+`11820291`, and each registry's first retained log was at its admission start, so no
+registry had an approval the floor would cut off. The 2026-12-07 redeploy keeps the
+floor: the dropped registries still announce themselves with `RegistryCreated`, so the
+registries admitted before the redeploy stay admitted. One
 value serves every emitter; there is no per-emitter origin. To re-derive it,
 take the least `active_from_block_number` over the `contract_instance_addresses`
 rows of the chain whose instance is admitted as a registry under the active
@@ -814,8 +824,8 @@ undeclared mirror instance keeps the existing `resolver_implementation_unknown`
 result.
 
 The official `sepolia` profile declares `ENSV1Resolver` at
-`0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0`, receipt block `11820288`,
-with the canonical ENSv1 registry correlation. (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ENSV1Resolver.json:L749 @ ens_v2_sepolia_20261001@07e55a05)
+`0x551480f1492c616526badad2c84ae3e13524c9f6`, receipt block `12287092`,
+with the canonical ENSv1 registry correlation. (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ENSV1Resolver.json:L764 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 No reader names a mirror address. The ENSv2 resolution path takes the WrapperRegistry
 fallback's mirror from the `ensv1_mirror_resolver` contract of the active
@@ -823,9 +833,46 @@ fallback's mirror from the `ensv1_mirror_resolver` contract of the active
 [deployment epoch](glossary.md#deployment-epoch) of the chain. A path that reaches the
 fallback with no such declaration, or with two, is unknown. Project's resolution path
 selection treats a classification change of any mirror a chain's ENSv2 resolver manifest
-declares as a change of every `.eth` name. The mainnet deployment's mirror is
+declares as a change of every `.eth` name, when the mirror is supported before or after the
+change. The mainnet deployment's mirror is
 `0x394d8eb4a4fdf599384deab25f31d111d755c398`, and it applies once a mainnet manifest declares
 it. (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ENSV1Resolver.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
+
+#### ENSV2Resolver declaration
+
+An `ens_v2_resolver_l1` manifest may declare upstream's `ENSV2Resolver` with
+role `ensv2_resolver`, `proxy_kind = "none"`, no `read_features`, its deployment
+address and its creation block. The contract walks the ENSv2 registry tree from
+the root registry it was built with and forwards the call to the resolver it
+finds. For `eth` itself it forwards to the ENSv1 `.eth` resolver instead. When
+the resolver it finds is a composite resolver that would send the call back to
+it, it uses none. It stores no records, and its ABI declares no event.
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/resolver/ENSV2Resolver.sol:L35-L45 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/resolver/ENSV2Resolver.sol:L52-L70 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ENSV2Resolver.json:L3-L548 @ ens_v2_mainnet_20261002@4f47cbcc)
+
+The declaration is a classification input only. When the declaration applies
+and the address has a candidate whose family's active manifest is in the
+declaration's namespace, such as an ENS pointer, entry or resolver edge,
+Project files it as `ens_v2_resolver_l1` /
+`ensv2_resolver` with basis `manifest_declared_address`, `unsupported`, with
+`composite_resolver_not_projected`. It takes rank 0 like the other direct
+roles, so ENSv1 pointers, ENSv2 entries and an `Upgraded` never re-file it.
+Every reader withholds the records of a name that points at it with that
+reason. A mirror walk that reaches it reads it as unsupported, so no resolution
+path decision changes. bigname derives no record through it, as for any
+ancestor's extended resolver: the contract implements `IExtendedResolver`, but
+an unsupported row publishes no read feature, and this family permits
+contract-level `read_features` only on the direct `public_resolver_v2`.
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/resolver/AbstractMirrorResolver.sol:L43-L55 @ ens_v2_mainnet_20261002@4f47cbcc)
+
+The `.eth` resolver it forwards `eth` to is not declared, so the `eth` node's
+own records stay unknown. Adding the declaration widens the watch plan by one
+emitter, and the [mandatory historical fetch](#mandatory-historical-fetch-after-watch-plan-widening)
+it stamps is empty. The mainnet declaration is
+`0x3071ad643ce4ed8b3d67b289845b45db82b068a4` from block `26216293`.
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ENSV2Resolver.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ENSV2Resolver.json:L835 @ ens_v2_mainnet_20261002@4f47cbcc)
 
 #### ENSv2 migration-family admission plan
 
@@ -878,8 +925,8 @@ Current fixed sources and receipt blocks are listed in [official Sepolia deploym
 
 The existing Sepolia ENSv1 BaseRegistrar at
 `0x57f1887a8bf19b14fc0df6fd9b2acc9af147ea85` is named by `correlation_addresses.ens_v1_base_registrar`; it is not a migration-family contract declaration or watch-plan input.
-`ens_v1_registrar_l1` admits that address from its historical start block, while the ENSv1→ENSv2 migration correlator accepts its observations only from the Graveyard deployment block `11820435` onward. This preserves the former launch-bounded scope: registrar rows that exist only because of migration correlation retain `ens_v2_migration_l1` normalized-row provenance and remain `consumer_visibility=candidate` unless every group they reference is complete; attribution of the raw log by `ens_v1_registrar_l1` alone does not make them ordinary consumer-visible registrar history.
-The address-keyed contract instance remains the same identity across the two uses. (upstream: .refs/ens_v1/deployments/sepolia/BaseRegistrarImplementation.json:L2 @ ens_v1@91c966f) (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/Graveyard.json:L439 @ ens_v2_sepolia_20261001@07e55a05)
+`ens_v1_registrar_l1` admits that address from its historical start block, while the ENSv1→ENSv2 migration correlator accepts its observations only from the Graveyard deployment block `12287213` onward. This preserves the former launch-bounded scope: registrar rows that exist only because of migration correlation retain `ens_v2_migration_l1` normalized-row provenance and remain `consumer_visibility=candidate` unless every group they reference is complete; attribution of the raw log by `ens_v1_registrar_l1` alone does not make them ordinary consumer-visible registrar history.
+The address-keyed contract instance remains the same identity across the two uses. (upstream: .refs/ens_v1/deployments/sepolia/BaseRegistrarImplementation.json:L2 @ ens_v1@91c966f) (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/Graveyard.json:L440 @ ens_v2_sepolia_20261207@2d1a5f27)
 Correlation is per name, never per transaction alone. Interpretation hashes the decoded bridge label bytes exactly as emitted; it does not normalize or rewrite them. That labelhash, interpreted as `uint256`, must equal the BaseRegistrar token ID. Interpretation then derives the `.eth` namehash from `ETH_NODE` and that labelhash and requires it to equal the v2 logical name/namehash. (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registrar/ETHRenewerV1.sol:L134 @ ens_v2_sepolia_20260629@ccaeb58) (upstream: .refs/ens_v2/contracts/src/utils/LibLabel.sol:L7 @ ens_v2@a971bd64) (upstream: .refs/ens_v2/contracts/src/utils/LibLabel.sol:L8 @ ens_v2@a971bd64) (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L108 @ ens_v2@a971bd64) (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L113 @ ens_v2@a971bd64) A direct child under an already-migrated parent uses the same check without `ETH_NODE`: interpretation derives the child namehash from the parent [migration registry](glossary.md#migration-registry-wrapperregistry)'s own migration evidence — the CREATE2 salt of the factory log that created that registry, which is the parent's namehash — together with the registered labelhash, and requires the result to equal the ENSv2 logical name/namehash the registry topology resolves for that label. A mismatch means the evidence chain is incomplete and no boundary is derived. (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/migration/LockedWrapperReceiver.sol:L151 @ ens_v2_sepolia_20260629@ccaeb58) The participating logs must have a valid path-specific order and come from the declared emitters and controller path; decoded expiry or duration values must agree for that path without reconstructing an expiry. A transaction-hash-only join is forbidden because one transaction can contain several labels through `syncWrapper` or a multi-item wrapper transfer. (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registrar/ETHRenewerV1.sol:L106 @ ens_v2_sepolia_20260629@ccaeb58) (upstream: .refs/ens_v2/contracts/src/migration/AbstractWrapperReceiver.sol:L132 @ ens_v2@a971bd64) Each name produces an independent correlation group, and unrelated co-located logs remain outside every group.
 
 Each group carries `correlation_kind`. A synchronized bridge renewal uses
@@ -1020,7 +1067,7 @@ every participating name; it is not duplicated per name and remains candidate
 until all referenced groups activate. A controller event outside such a batch
 uses the name-independent `controller_configuration` derivation group above.
 (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registrar/ETHRenewerV1.sol:L106-L111 @ ens_v2_sepolia_20260629@ccaeb58) Wrapper-expiry correlation requires the complete controller-addition, renewal, and matching controller-removal envelope in one transaction. An incomplete envelope remains historical evidence, and candidate correlation never advances the independently admitted NameWrapper state; an unmatched addition therefore cannot affect later ordinary output whether the blocks are interpreted in one batch or several.
-The proven wrapper expiry is retained separately and may refine only the registrar expiry when a later ordered `NameUnwrapped` then BaseRegistrar `Transfer` first materializes a missing registrar identity; full replay, incremental replay, and cold restore make the same choice. When more than one completed correlation group exists for a name, bigname retains the monotone maximum correlated wrapper expiry. This remains correct across full lapse and re-registration: BaseRegistrar makes a lease available only after its stored expiry plus grace is earlier than `block.timestamp`, and a successful re-registration writes `block.timestamp + duration` with a strictly positive duration, so a legitimate successor lease expiry — and the corresponding wrapper expiry — is strictly greater than its predecessor. `syncWrapper` performs a zero-duration renewal, which reads that current registrar expiry without reducing it. A lower later-correlated value therefore cannot be the successor lease expiry that should govern this unwrap fallback. (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L17 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L100-L103 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L130-L168 @ ens_v1@91c966f) (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registrar/ETHRenewerV1.sol:L104-L111 @ ens_v2_sepolia_20260629@ccaeb58) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L382-L395 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L1022-L1031 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L318-L337 @ ens_v1@91c966f)
+An envelope whose renewal leaves the lease expired at its block, as on a name in grace, proves no wrapper expiry, because `NameWrapper.renew` writes nothing then (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L318-L330 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L71-L76 @ ens_v1@91c966f). The proven wrapper expiry is retained separately and may refine only the registrar expiry when a later ordered `NameUnwrapped` then BaseRegistrar `Transfer` first materializes a missing registrar identity; full replay, incremental replay, and cold restore make the same choice. When more than one completed correlation group exists for a name, bigname retains the monotone maximum correlated wrapper expiry. This remains correct across full lapse and re-registration: BaseRegistrar makes a lease available only after its stored expiry plus grace is earlier than `block.timestamp`, and a successful re-registration writes `block.timestamp + duration` with a strictly positive duration, so a legitimate successor lease expiry — and the corresponding wrapper expiry — is strictly greater than its predecessor. `syncWrapper` performs a zero-duration renewal, which reads that current registrar expiry without reducing it. A lower later-correlated value therefore cannot be the successor lease expiry that should govern this unwrap fallback. (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L17 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L100-L103 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L130-L168 @ ens_v1@91c966f) (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registrar/ETHRenewerV1.sol:L104-L111 @ ens_v2_sepolia_20260629@ccaeb58) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L382-L395 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L1022-L1031 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L318-L337 @ ens_v1@91c966f)
 (upstream: .refs/ens_v1/contracts/ethregistrar/IBaseRegistrar.sol:L8 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/ethregistrar/IBaseRegistrar.sol:L9 @ ens_v1@91c966f) (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registrar/ETHRenewerV1.sol:L106 @ ens_v2_sepolia_20260629@ccaeb58) (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registrar/ETHRenewerV1.sol:L107 @ ens_v2_sepolia_20260629@ccaeb58) (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registrar/ETHRenewerV1.sol:L111 @ ens_v2_sepolia_20260629@ccaeb58) The correlated bridge, ENSv1 registrar, and ENSv2 registry renewal observations remain separate normalized rows; no transaction-level synthetic renewal is created. A resource-bearing registry observation retains its resource, and the bridge observation uses that already-materialized ENSv2 `resource_id`. When the reserved registry resource cannot be derived, both observations remain resource-less rather than inventing an anchor. A launch-bounded BaseRegistrar row carries a deterministic candidate registrar-resource selector in `after_state.resource_anchor`; it materializes no ordinary ENSv1 resource or token lineage unless its complete correlation group activates, and incomplete or refused groups leave it candidate. This scoped declaration supplies ENSv1→ENSv2 correlation; it does not transfer ordinary ENSv1 registrar authority to the ENSv2 migration family.
 
 The production migration driver revokes the superseded public ENSv1
@@ -1042,8 +1089,8 @@ as a controller solely so the test mnemonic can drive v1 registration calls.
 Production fixtures therefore reject a controller sequence copied from that
 fork/test-helper topology as evidence of a fresh ENSv1 registration stream.
 
-`MigrationHelper` at `0xa8f86ee5cdd28703bd876f3a8c10b1de70f36899`,
-starting at block `11820455`,
+`MigrationHelper` at `0x20abfac81b953bf291422e167bd30de978c9a0af`,
+starting at block `12287231`,
 is declared as fixed deployment metadata. It emits no event and only orders
 transfers through the two controllers and already-migrated parent registries.
 Its order is unwrapped, unlocked-wrapped, locked-wrapped, then locked children.
@@ -1053,7 +1100,7 @@ transfers itself, so correlation never keys on the helper's participation.
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/migration/MigrationHelper.sol:L101-L145 @ ens_v2_sepolia_20261001@07e55a05)
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/migration/MigrationHelper.sol:L134 @ ens_v2_sepolia_20261001@07e55a05)
 The current family-wide watch planner (`crates/manifests/src/schema_v2_watch/compile.rs`) assigns the
-ENSv1→ENSv2 migration manifest's complete topic set to this declared address. (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/MigrationHelper.json:L2 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/MigrationHelper.json:L558 @ ens_v2_sepolia_20261001@07e55a05)
+ENSv1→ENSv2 migration manifest's complete topic set to this declared address. (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/MigrationHelper.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27) (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/MigrationHelper.json:L584 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 ENSv1→ENSv2 migration-created `WrapperRegistry` proxies are not direct declarations and
 do not use a new discovery rule. Each proxy's initializer emits
@@ -1086,52 +1133,29 @@ prove the current parent subregistry is the migration-created
 consumes either row directly. A later
 `SubregistryUpdated` remains the bidirectional parent-child topology edge and
 does not itself admit the target. (upstream: .refs/ens_v2/contracts/src/registry/WrapperRegistry.sol:L131 @ ens_v2@a971bd64) (upstream: .refs/ens_v2/contracts/src/registry/WrapperRegistry.sol:L133 @ ens_v2@a971bd64) (upstream: .refs/ens_v2/contracts/src/registry/WrapperRegistry.sol:L134 @ ens_v2@a971bd64) The implementation at
-`0xbe768b63e5fbbfbb0ae97e9064e0002df8001880`, starting at block `11820449`,
+`0x5e3f47539c2f3792a8ebf71e420f957ddf07f5dc`, starting at block `12287226`,
 is implementation metadata, not a root or a registry admission. It remains a declared
-address in the family-wide watch plan. (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/WrapperRegistryImpl.json:L2 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/WrapperRegistryImpl.json:L3936 @ ens_v2_sepolia_20261001@07e55a05)
+address in the family-wide watch plan. (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/WrapperRegistryImpl.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27) (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/WrapperRegistryImpl.json:L3942 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 The same migration source also retains the declared factory's independent
 `ContractDiscovered` origins for the exact Wrapper implementation above and
-UserRegistry implementation `0x9bd8a88719068d09ecee662f36c0e3856708366a`
-(start block `11820439`). Both implementation declarations are metadata,
+UserRegistry implementation `0xfbf40d9eb1938c88609144c0307343a0ff42d1f1`
+(start block `12287217`). Both implementation declarations are metadata,
 neither root nor registry admission. An uncorrelated retained origin has no
 migration correlation and does not change correlated visibility. It may
 precede delayed initialization: ordinary `RegistryCreated` remains required
 to admit the proxy, and no pre-initialization approvals are added. Other
 uncorrelated migration-source observations remain omitted.
 
-The reviewed factory and implementation pairs are listed per
-[deployment epoch](glossary.md#deployment-epoch) in
-`crates/adapters/src/schema_v2/migration/registry_origin.rs`.
-
-- A pair applies only while the active migration manifest has that epoch and declares
-  the factory and the implementation.
-- The `ens_v2_mainnet_20261002` row names factory
-  `0x77510ba162dfea3d8989e3f0928a691b345730d2` and implementations
-  `0xcf3edb3f5501de63b57254d910b6782ee370039b` (Wrapper) and
-  `0x75ff9adbcfce2469b097ac68f6ae650eae1351bb` (UserRegistry).
-- Earlier mainnet WrapperRegistry implementations are not listed, so a proxy that names
-  one keeps no origin. A redeploy adds a row.
-
-The permission reader keeps the same rows, with the deployment's chain, in
-`crates/storage/src/families/control/permissions/registry_support.rs`.
-
-- It reads a factory origin only under its own chain's row.
-- It reads a root or registry declaration as whichever registry an active root or
-  registry manifest of a reviewed epoch declares.
-
-(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/VerifiableFactory.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
-(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/WrapperRegistryImpl.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
-(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/UserRegistryImpl.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
 The existing watch compiler adds two address-scoped entries for this UserRegistry
 implementation: the migration family's `ProxyDeployed` and `NameRenewed` topics,
-from `11820439`; its existing 16 entries remain unchanged. This is a watch-plan
+from `12287217`; its existing 16 entries remain unchanged. This is a watch-plan
 widening even though the declaration is implementation metadata. Complete the
 normal required Ingest repair before the full Interpret/Project rebuild. A
 release already repairing from an earlier block covers this later start.
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/UserRegistryImpl.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/UserRegistryImpl.json:L3269 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L1564 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UserRegistryImpl.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UserRegistryImpl.json:L3345 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-9efa2d6f9d31a9371ea4edfabfe974d14ae7425f.json:L199 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 Consumer slice 3A admits the same shape at any depth. The registry created for a
 locked child is deployed by its parent's registry, not by the locked migration
@@ -1147,9 +1171,9 @@ second-level name, the parent's `WrapperRegistry` for a deeper one) and its `sal
 name's namehash. The CREATE2 salt the factory actually uses is the hash of that caller and `salt`,
 not the namehash alone. The factory is a library contract with no source file in the pin; the cited
 build-info line holds its whole source in the deployment's compiler input.
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/VerifiableFactory.json:L48 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/VerifiableFactory.json:L156 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L1564 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/VerifiableFactory.json:L53 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/VerifiableFactory.json:L161 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-9efa2d6f9d31a9371ea4edfabfe974d14ae7425f.json:L199 @ ens_v2_sepolia_20261207@2d1a5f27)
 Such a registry is admitted exactly as a controller-deployed one is — from the
 registry's own `RegistryCreated` announcement plus the factory log naming that
 registry — so admitted depth is unbounded: second level, third level, fourth
@@ -1307,6 +1331,61 @@ The [official Sepolia deployment inventory](sepolia-deployment.md) accounts for
 all upstream addresses, including admitted resolution surfaces and explicit
 exclusions for payment, oracle, and administration helpers.
 
+#### Registry implementation declarations
+
+The supported registry implementations are the active migration manifest's own
+declarations. No code constant lists them. Two contract roles name them:
+`wrapper_registry_implementation` and `user_registry_implementation`.
+
+- Both roles are repeatable, like `ensv1_mirror_resolver`. A manifest may declare several
+  addresses under one role, each with its own `start_block`. The persisted
+  `declaration_name` is `<role>@<lowercase address>`. The same address twice under one
+  role is a load error.
+- A factory origin is kept exactly when its emitter is the declared `verifiable_factory`
+  and its implementation is a declared address for one of the two roles, and both
+  declarations' admitted ranges hold the origin's block. Ranges are inclusive at both ends.
+- The same rule holds for the locked and unlocked migration controllers. Each transaction
+  correlates against the controller address whose declared range holds its block.
+- Each controller role needs exactly one live declaration, one with no end block, beside any
+  retired ranges. Interpret refuses a batch whose migration manifest has none or two, or
+  whose declared ranges name two controllers at one of the batch's blocks. A role never
+  loses its live controller. A sender the manifest does not declare at that block, such as a
+  controller replaced before the live one's start, is not a controller, and its registration
+  reads as ordinary.
+- Declaring a further implementation pair adds two `[[contracts]]` entries. On the mainnet
+  profile it also moves two tests: the pinned-artifact test's role map, which looks for each
+  declared contract in `deployments/mainnet/`, and the rule that no replaced contract is
+  declared, since an earlier pair's artifacts live only in a replaced folder.
+- A pair that leaves the manifest is treated as never declared. A rebuild retains none of its
+  origins, and Project serves no model for registries created through it. An implementation
+  that produced registries must stay declared. The manifest has no way to end a range at a
+  chosen block.
+- Each origin's model follows the role its implementation is declared under. An address
+  declared under both roles is supported under neither.
+
+The mainnet manifest declares the one pair that produced registries: implementations
+`0xe86a4ef4d7a210aaa1d6a9594fc7add7cd2cf888` (Wrapper, from `26277138`) and
+`0xfaa23592aca10a6d8875b18ea86954e8eb6d8d72` (UserRegistry, from `26277137`), with
+factory `0x77510ba162dfea3d8989e3f0928a691b345730d2`. Earlier mainnet implementations
+are not declared, so a proxy that names one keeps no origin.
+
+The permission reader in
+`crates/storage/src/families/control/permissions/registry_support.rs` reads the same
+declarations from the active migration manifest of a reviewed
+[deployment epoch](glossary.md#deployment-epoch).
+
+- It reads a factory origin only under its own chain's epoch.
+- It reads a root or registry declaration as whichever registry an active root or
+  registry manifest of a reviewed epoch declares.
+- A later canonical `Upgraded` of the proxy to any other implementation, or to none,
+  is a departure, and the registry is no longer supported.
+  `normalized_events_registry_departure_idx` keys the implementation, so the probe
+  never visits a same-code upgrade.
+
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/VerifiableFactory.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/WrapperRegistryImpl.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/UserRegistryImpl.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
+
 ### Basenames mainnet
 
 Basenames mainnet admits six families:[^bn-readme-l22][^bn-readme-l28][^bn-readme-l29][^bn-readme-l30][^bn-readme-l33][^bn-readme-l34][^bn-readme-l36][^bn-readme-l37][^bn-readme-l69][^bn-readme-l70]
@@ -1345,7 +1424,7 @@ creates the new bounded active range.
 
 - `[[roots]]` seed canonical graph and watch-plan expansion; otherwise they follow the same identity rules as `[[contracts]]`.
 - Reusing the same address on the same chain across manifest versions, even across an inactive gap, carries forward the existing `contract_instance_id` and appends a new non-overlapping active range.
-- Changing a declared address closes the prior active range and admits a new instance, with a new `contract_instance_id` rather than ID reuse. No discovery edge records the succession: the loader writes only `proxy_implementation` edges, and the [`migration` edge kind](glossary.md#migration-edge-migration) the schema permits is [reserved surface](glossary.md#reserved-surface) with no writer. What ties the two instances together is the manifest declaration, not their addresses: successive manifest versions carry the same `(chain_id, declaration_kind, declaration_name, role)` tuple against different declared addresses. `declaration_name` is the role for every singleton role; the repeatable `ensv1_mirror_resolver` instance role persists `ensv1_mirror_resolver@<lowercase address>` per instance, so mirror instances are identified by address, never succeed one another, and a re-addressed mirror is a new declaration plus a retired one. Do not try to recover succession from the instances' active ranges — a retired address is closed at the chain head observed when the manifest loaded, while its successor opens at its own declared `start_block`, so the two ranges frequently overlap instead of abutting.
+- Changing a declared address closes the prior active range and admits a new instance, with a new `contract_instance_id` rather than ID reuse. No discovery edge records the succession: the loader writes only `proxy_implementation` edges, and the [`migration` edge kind](glossary.md#migration-edge-migration) the schema permits is [reserved surface](glossary.md#reserved-surface) with no writer. What ties the two instances together is the manifest declaration, not their addresses: successive manifest versions carry the same `(chain_id, declaration_kind, declaration_name, role)` tuple against different declared addresses. `declaration_name` is the role for every singleton role. The repeatable roles, `ensv1_mirror_resolver` and the two [registry implementation roles](#registry-implementation-declarations), persist `<role>@<lowercase address>` per instance, so their instances are identified by address, never succeed one another, and a re-addressed instance is a new declaration plus a retired one. Do not try to recover succession from the instances' active ranges — a retired address is closed at the chain head observed when the manifest loaded, while its successor opens at its own declared `start_block`, so the two ranges frequently overlap instead of abutting.
 - `proxy_kind = "none"` resolves the declared address directly; `implementation` is omitted.
 - `proxy_kind != "none"` requires `implementation`. The proxy and implementation are separate instances linked by a time-ranged proxy/implementation edge.
 - Changing only `implementation` keeps the proxy's identity. The implementation instance is reused if its address reappears, otherwise a new one is minted.
@@ -1404,7 +1483,11 @@ catalog. A malformed event log from an address declared in an active
 of event selection scope. A malformed event log from an undeclared address is
 skipped and recorded as an operator diagnostic whether that address was
 admitted through discovery or the event was selected across every emitting
-address. All other interpretation error classes keep their fatal posture. This
+address. A well-formed ENSv2 registry log from an undeclared address that
+contradicts itself or that address's own earlier logs is skipped and recorded
+the same way, one log at a time. The same log from a declared address is
+fatal. [Table ownership](storage.md#table-ownership) lists the five checks.
+All other interpretation error classes keep their fatal posture. This
 decision uses only the catalog's declaration record for the emitting address,
 never an address or role claimed by the log itself. Missing or extra topics are
 malformed ABI input under this rule. ENSv2 `setSubregistry` stores the registry pointer and
@@ -1413,7 +1496,7 @@ registry (upstream: .refs/ens_v2/contracts/src/registry/PermissionedRegistry.sol
 
 Discovery is forward-only from the announcement event. ENSv1 and Basenames registries are manifest-declared singletons; registry owners are leaves and do not create contract instances. A registry `NewOwner` log still records the child-name assignment and its history, including removal through the zero address, but the assigned owner is not admitted as a registry contract. (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L75 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L82 @ ens_v1@91c966f) ENSv1 and Basenames resolver record history is the exception to address admission: their manifest-declared ENS-specific signature sets are matched across all emitters because those resolver generations have no creation announcement. `NewResolver` changes a name's resolver pointer but creates no discovery edge. `VersionChanged` before-state is tracked independently for each `(emitting resolver, node)` pair because each resolver contract stores its own per-node record-version mapping. (upstream: .refs/ens_v1/contracts/resolvers/ResolverBase.sol:L7 @ ens_v1@91c966f) (upstream: .refs/ens_v1/contracts/resolvers/ResolverBase.sol:L22 @ ens_v1@91c966f) (upstream: .refs/basenames/src/L2/resolver/ResolverBase.sol:L11 @ basenames@1809bbc) (upstream: .refs/basenames/src/L2/resolver/ResolverBase.sol:L38 @ basenames@1809bbc)
 
-For ENSv2, `RegistryCreated()` admits the emitting registry with a [`registry_announcement` edge](glossary.md#registry-announcement-edge-registry_announcement) anchored by the active registry manifest. The edge records indexability only. It is not a parent-child edge and does not make the announced registry reachable through any name. Manifest-declared `RootRegistry` and `ETHRegistry` instances seed suffix anchors. An announced registry below them gains a suffix from its mount path, an unexpired parent token whose `SubregistryUpdated` pointer leads to it. Its child-side parent claim chooses among mount paths only when it points back at one, and only the loss of every mount path retracts the suffix and its name bindings. Naming a mounted registry whose claim does not point back is recorded in [`upstream.md` § Known divergences](upstream.md#known-divergences). The additional `ETHRegistry` suffix anchor is recorded in [`upstream.md` § Known divergences](upstream.md#known-divergences). `SubregistryUpdated` remains the only source of registry parent-child relationship truth, and `ResolverUpdated` remains the source of resolver target truth. Resolver pointer edges are topology-only: they preserve binding and retirement history,
+For ENSv2, `RegistryCreated()` admits the emitting registry with a [`registry_announcement` edge](glossary.md#registry-announcement-edge-registry_announcement) anchored by the active registry manifest. The edge records indexability only. It is not a parent-child edge and does not make the announced registry reachable through any name. Manifest-declared `RootRegistry` and `ETHRegistry` instances seed suffix anchors. An announced registry below them gains a suffix from its mount path, an unexpired parent token whose `SubregistryUpdated` pointer leads to it. Its child-side parent claim chooses among mount paths only when it points back at one, and only the loss of every mount path retracts the suffix and its name bindings. Naming a mounted registry whose claim does not point back is recorded in [`upstream.md` § Known divergences](upstream.md#known-divergences). The additional `ETHRegistry` suffix anchor is recorded in [`upstream.md` § Known divergences](upstream.md#known-divergences). `SubregistryUpdated` remains the only source of registry parent-child relationship truth, and `ResolverUpdated` remains the source of resolver target truth. A registry's resolver pointer is an edge only while the registry is reachable: an announced registry nothing reachable mounts opens no resolver edge, and losing its last mount path closes them. Resolver pointer edges are topology-only: they preserve binding and retirement history,
 but do not admit their targets to Ingest or Interpret. Changing, clearing, expiring,
 or regenerating a name cannot create or retire the resolver's independent capture interval.
 Address-scoped interpretation begins at the `RegistryCreated()` block, including same-block recovery: direct `PermissionedRegistry` construction emits it first, while a `UserRegistry` proxy emits it during initialization. (upstream: .refs/ens_v2/contracts/src/registry/interfaces/IRegistryEvents.sol:L9 @ ens_v2@a971bd64) (upstream: .refs/ens_v2/contracts/src/registry/PermissionedRegistry.sol:L113 @ ens_v2@a971bd64) (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registry/UserRegistry.sol:L43 @ ens_v2_sepolia_20260629@ccaeb58) (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registry/UserRegistry.sol:L47 @ ens_v2_sepolia_20260629@ccaeb58)
@@ -1463,10 +1546,10 @@ initializer calls can write records.
 Because the constructor emits it too, the implementation contract itself is
 admitted by its own construction log: the Sepolia `PermissionedResolverImpl`
 address
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/PermissionedResolverImpl.json:L2 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/PermissionedResolverImpl.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27)
 is captured like any proxy. Capture decides nothing about support. That
 address is declared only under `resolver_implementations` in
-`manifests/sepolia/ethereum/ens/ens_v2_resolver_l1/v2.toml`, not as a
+`manifests/sepolia/ethereum/ens/ens_v2_resolver_l1/v3.toml`, not as a
 resolver contract, and Project's support rule serves an `ens_v2_resolver_l1`
 candidate that has no canonical `Upgraded` observation naming it as the proxy
 as unsupported with `resolver_implementation_unknown` (the `support_reason`
@@ -2018,8 +2101,12 @@ of a removed or narrowed discovery rule and a retired declaration are read from
 their old start. A move across namespaces retires one manifest and adds
 another, and is bounded the same way. Retiring a family that matches every
 emitter costs the full pair. A change to the ENSv2
-root, registry or migration family gains nothing from the timing, because
-stored rows of every name read it, so its redo stays the full range.
+root or registry family gains nothing from the timing, because stored rows of
+every name read it, so its redo stays the full range. An `ens_v2_migration_l1`
+change that only adds an address or moves a role to another address is bounded
+from the lowest start on either side. Every other change of that family keeps
+the full range ([manifest-authority
+marker](deployment.md#manifest-authority-marker)).
 
 The legacy resolver-profile authority journal, input queue, and reconciliation tables remain only in immutable migration history. Their Rust APIs and consumers have been deleted. Current manifests and schema-v2 discovery edges are the admission truth; legacy rows do not gate synchronization or interpretation.
 
@@ -2048,10 +2135,10 @@ and neither its constructor nor its initializer emits anything
 Among the pinned sources the event first appears in the post-audit `ens_v2`
 pin, declared on `IRecordResolver`
 (upstream: .refs/ens_v2/contracts/src/resolver/interfaces/IRecordResolver.sol:L31 @ ens_v2@a971bd64),
-and the 2026-10-01 Sepolia redeploy is the admitted generation whose
+and the 2026-12-07 Sepolia redeploy is the admitted generation whose
 resolver emits it
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/src/resolver/PermissionedResolver.sol:L108 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/src/resolver/PermissionedResolver.sol:L121 @ ens_v2_sepolia_20261001@07e55a05).
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/src/resolver/PermissionedResolver.sol:L108 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/src/resolver/PermissionedResolver.sol:L121 @ ens_v2_sepolia_20261207@2d1a5f27).
 Resolvers of the older generation never announce this way, and the support
 rule needs the resolver's implementation observation in any case, so
 `ens_v2_resolver_l1` also admits a resolver from the block in which it, or its
@@ -2075,7 +2162,7 @@ factory, announces a declared implementation:
   signature set — but narrowed by `topic1` to the declared implementation
   addresses, both in the [compiled watch plan](glossary.md#compiled-watch-plan)
   and in Interpret selection. `Upgraded` naming an undeclared implementation from
-  an unadmitted emitter is neither fetched nor selected. (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/PermissionedResolverImpl.json:L514-L526 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/basenames/lib/openzeppelin-contracts/contracts/interfaces/IERC1967.sol:L13 @ basenames@1809bbc)
+  an unadmitted emitter is neither fetched nor selected. (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/PermissionedResolverImpl.json:L514-L526 @ ens_v2_sepolia_20261207@2d1a5f27) (upstream: .refs/basenames/lib/openzeppelin-contracts/contracts/interfaces/IERC1967.sol:L13 @ basenames@1809bbc)
 - `ProxyDeployed(sender, proxyAddress, salt, implementation)` from a declared
   `ens_v2_migration_l1` `verifiable_factory` whose `implementation` is declared
   the same way admits `proxyAddress` as an `ens_v2_resolver_l1` instance from
@@ -2083,7 +2170,7 @@ factory, announces a declared implementation:
   implementation observation: an `Upgraded` normalized event on the proxy's own
   `Upgraded` stream with `after_state.source_event = "ProxyDeployed"`, written
   under the resolver manifest when that manifest declares `Upgraded`. No extra
-  fetch is involved; the factory's logs are already watched. (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/VerifiableFactory.json:L48 @ ens_v2_sepolia_20261001@07e55a05)
+  fetch is involved; the factory's logs are already watched. (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/VerifiableFactory.json:L53 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 Both announcements write a `resolver` discovery edge with `discovery_source`
 `Upgraded` or `ProxyDeployed`, `admission_basis`
@@ -2094,22 +2181,56 @@ instance (the same instance the log's `proxy_implementation` edge names),
 because only registry announcements and `ResolverCreated` observations may produce self-edges. The
 announcement edge never closes: a later registry pointer to another resolver
 closes only the pointer edge. A registry-pointer edge is binding history only
-and admits nothing. A resolver that announces nothing (no `ResolverCreated()`,
+and admits nothing for capture. Project still reads it when it classifies the
+address: it admits a same-namespace declaration at rank 0, and it proposes its
+family at rank 1 only for an address without ENSv1 evidence
+([architecture.md § Discovery graph](architecture.md#discovery-graph)). A resolver that announces nothing (no `ResolverCreated()`,
 and no `Upgraded` or `ProxyDeployed` naming a declared implementation) is not
 admitted, so none of its events are read, including any record events it
 emitted before or after a registry pointed a name at it. This is expected
 behaviour, not a gap to repair. Names that point at such a resolver still show
-it, and it stays `unsupported` with `resolver_implementation_unknown`
+it, and it stays `unsupported` with `resolver_implementation_unknown`, or with
+`resolver_not_declared` when an ENSv1 name points at it too
 ([projections.md](projections.md#resolver-and-records)).
 
 Same-block admission: when a discovery observation admits an address at block
 `B`, Interpret also interprets that address's earlier logs in block `B` (lower
-log index) in a second pass after the block's remaining logs, then restores
-chain order for the block's normalized events so stream-chained before-states
-follow log order. The result is a pure function of the block's raw logs. A log
-whose emitter is admitted only in a later block of the same batch stays
-uninterpreted — no lookback — and is recorded as an operator diagnostic in
-`interpret_decode_skips` ([storage.md](storage.md#table-ownership)).
+log index). It does so by interpreting the block again:
+
+| Pass | What Interpret does |
+| --- | --- |
+| First | Interprets the block's logs in log order with the admissions it holds. A log whose emitter is not admitted yet stays uninterpreted. |
+| Next | If the previous pass admitted a new entry, discards that pass and interprets the whole block again from its first log, in log order, with every admission so far. |
+| Last | The first pass that admits no new entry. Its output is the block's output. |
+
+A pass counts as admitting only an entry the catalog neither holds nor admitted
+earlier in the block. So every pass but the last admits a distinct entry, and a block takes
+at most one pass more than the distinct entries its logs admit. A discarded pass
+leaves only its admissions behind: every entry it retired is put back, so the
+next pass starts from the block's starting admissions plus every entry admitted
+in the block, and a retirement takes effect only at its log in the last pass.
+In a rerun's earlier logs, more than one entry can be live for one address: a
+restored entry and the entry that replaced it, or, after repeated discards,
+equal copies of one entry. Selection reads them as one when they share
+instance, manifest and role. If they ever differ and both read a log,
+selection stops the batch instead of dropping the log. Each deployment today
+declares one authority manifest. Each admission
+is made by a log that is selected without an earlier admission from its block:
+a `RegistryCreated` or `ResolverCreated` announcement, an `Upgraded` naming a
+declared implementation, or a declared factory's `ProxyDeployed`. With the
+current adapters the first pass finds them all, so every block that admits a
+catalog entry not already live is interpreted twice and every other block once.
+
+An emitter announced in block `B` therefore has every log in `B` interpreted
+in Ethereum order, as if it had been admitted at the block's start, and a later
+log of any emitter reads the state those logs leave. The result is a pure
+function of the block's raw logs. A log whose emitter is never admitted in the
+block, or whose selection is refused, stays uninterpreted. A log whose emitter
+is admitted only in a later block of the same batch stays uninterpreted — no
+lookback — and is recorded as an operator diagnostic in
+`interpret_decode_skips` ([storage.md](storage.md#table-ownership)). An
+earlier same-block log skipped as malformed or inconsistent is recorded once,
+as that skip.
 
 The project support rule for `ens_v2_resolver_l1` is unchanged in shape: an
 exact `public_resolver_v2` declaration is supported directly; otherwise the
@@ -2226,10 +2347,10 @@ above does not change that provenance rule.
 | ENSv1 ReverseRegistrar | `16925606` | [^v1-revreg-deploy-l379] |
 | ENSv1 DefaultReverseRegistrar | `22764819` | [^v1-default-revreg-mainnet] |
 | ENSv1 DefaultReverseRegistrar (Sepolia) | `8579966` | [^v1-default-revreg-sepolia] |
-| ENSv2 RootRegistry (official Sepolia) | `11820291` | [^v2-deploy-root] |
-| ENSv2 ETHRegistry (official Sepolia) | `11820399` | [^v2-deploy-ethreg] |
-| ENSv2 ETHRegistrar (official Sepolia) | `11820440` | [^v2-deploy-ethrc] |
-| ENSv2 PermissionedResolver implementation (official Sepolia) | `11820406` | [^v2-deploy-pres-impl] |
+| ENSv2 RootRegistry (official Sepolia) | `12287094` | [^v2-deploy-root] |
+| ENSv2 ETHRegistry (official Sepolia) | `12287164` | [^v2-deploy-ethreg] |
+| ENSv2 ETHRegistrar (official Sepolia) | `12287218` | [^v2-deploy-ethrc] |
+| ENSv2 PermissionedResolver implementation (official Sepolia) | `12287168` | [^v2-deploy-pres-impl] |
 
 ---
 
@@ -2295,10 +2416,10 @@ above does not change that provenance rule.
 [^subgraph-ts-l238]: (upstream: .refs/ens_subgraph/src/ensRegistry.ts:L238 @ ens_subgraph@723f1b6)
 [^subgraph-ts-l246]: (upstream: .refs/ens_subgraph/src/ensRegistry.ts:L246 @ ens_subgraph@723f1b6)
 
-[^v2-deploy-root]: (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/RootRegistry.json:L2 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/RootRegistry.json:L2995 @ ens_v2_sepolia_20261001@07e55a05)
-[^v2-deploy-ethreg]: (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistry.json:L2995 @ ens_v2_sepolia_20261001@07e55a05)
-[^v2-deploy-ethrc]: (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistrar.json:L2 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/ETHRegistrar.json:L1427 @ ens_v2_sepolia_20261001@07e55a05)
-[^v2-deploy-pres-impl]: (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/PermissionedResolverImpl.json:L2 @ ens_v2_sepolia_20261001@07e55a05) (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/PermissionedResolverImpl.json:L2250 @ ens_v2_sepolia_20261001@07e55a05)
+[^v2-deploy-root]: (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/RootRegistry.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27) (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/RootRegistry.json:L2995 @ ens_v2_sepolia_20261207@2d1a5f27)
+[^v2-deploy-ethreg]: (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27) (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistry.json:L2995 @ ens_v2_sepolia_20261207@2d1a5f27)
+[^v2-deploy-ethrc]: (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistrar.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27) (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/ETHRegistrar.json:L1427 @ ens_v2_sepolia_20261207@2d1a5f27)
+[^v2-deploy-pres-impl]: (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/PermissionedResolverImpl.json:L2 @ ens_v2_sepolia_20261207@2d1a5f27) (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/PermissionedResolverImpl.json:L2250 @ ens_v2_sepolia_20261207@2d1a5f27)
 [^v2-deploy-pres]: (upstream: .refs/ens_v2/contracts/deployments/sepolia-20260629-r1/PermissionedResolverImpl.json:L2 @ ens_v2@a971bd64)
 [^v2-pres-uups]: (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/resolver/PermissionedResolver.sol:L22 @ ens_v2_sepolia_20260629@ccaeb58) (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/resolver/PermissionedResolver.sol:L89 @ ens_v2_sepolia_20260629@ccaeb58)
 [^v2-pres-upgraded]: (upstream: .refs/ens_v2/contracts/deployments/sepolia-20260629-r1/PermissionedResolverImpl.json:L627 @ ens_v2@a971bd64) (upstream: .refs/ens_v2/contracts/deployments/sepolia-20260629-r1/PermissionedResolverImpl.json:L637 @ ens_v2@a971bd64)

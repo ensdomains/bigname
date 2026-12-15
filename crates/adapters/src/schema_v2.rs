@@ -24,9 +24,10 @@ mod state_residency;
 mod state_restore;
 
 pub use lookahead::{
-    UnloadedKeys, V1BatchDependencies, V1NodeRequest, collect_v1_batch_dependencies,
-    prepare_schema_v2_batch_lookahead, restore_schema_v2_lookahead_session,
-    v1_lookahead_supports_family, v2_event_keys, v2_key, v2_key_loaded, v2_registry_key,
+    LookaheadRestore, UnloadedKeys, V1BatchDependencies, V1NodeRequest,
+    collect_v1_batch_dependencies, prepare_schema_v2_batch_lookahead,
+    restore_schema_v2_lookahead_session, v1_lookahead_supports_family, v2_event_keys, v2_key,
+    v2_key_loaded, v2_registry_key,
 };
 pub use model::*;
 pub use session::{
@@ -457,7 +458,8 @@ fn settle_block_boundary(
             normalized::materialize_boundary(&source, block, events, state, output);
         }
     }
-    Ok(())
+    let drafts = protocol::v2_registry::reachability::reachability_drafts(state)?;
+    discovery::materialize_boundary(catalog, block, drafts, output)
 }
 
 fn authority_boundary_state(authority: Option<&state::V1NameState>) -> serde_json::Value {

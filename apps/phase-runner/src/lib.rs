@@ -20,6 +20,8 @@ pub mod manifest_startup;
 pub mod metrics;
 pub mod phase;
 pub mod phase_lock;
+#[cfg(test)]
+mod phase_state_table_tests;
 mod progress_monitor;
 pub mod project_phase;
 mod redo_bounded_adoption;
@@ -57,9 +59,12 @@ mod verify_compare;
 mod verify_level;
 pub mod verify_phase;
 mod verify_store;
+pub mod walk_index_restore;
 
 pub use bigname_content_hash::{INTERPRETER_CONTENT_HASH, PROJECTION_CONTENT_HASH};
 pub use progress_monitor::RunnerPhaseProgress;
+#[doc(hidden)]
+pub use redo_bounded_adoption::migration::sender_statement;
 #[doc(hidden)]
 pub use redo_first_effect::first_effect_statements;
 #[doc(hidden)]

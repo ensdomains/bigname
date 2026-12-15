@@ -15,12 +15,11 @@ use super::history_context::HistoryRowContext;
 use super::history_keyset;
 use super::support::normalize_inferred_route_name;
 use super::{
-    CursorPayload, Envelope, EventDetail, HISTORY_TOTAL_COUNT_CAP, HistoryEventType,
-    HistoryInclude, Page, QueryParamAllowlist, QueryParams, StrictQueryParams, V2Error, V2Result,
-    build_event_detail, decode, encode, format_timestamp, history_event_type, history_include,
-    history_sort_token, history_storage_order, history_total_count, insert_history_filter_keys,
-    map_history_page_error, raw_event_kind, resolve_history_block_window,
-    validate_latest_collection_selectors,
+    CursorPayload, Envelope, EventDetail, HistoryEventType, HistoryInclude, Page,
+    QueryParamAllowlist, QueryParams, StrictQueryParams, V2Error, V2Result, build_event_detail,
+    decode, encode, format_timestamp, history_event_type, history_include, history_sort_token,
+    history_storage_order, insert_history_filter_keys, map_history_page_error, raw_event_kind,
+    resolve_history_block_window, validate_latest_collection_selectors,
 };
 
 const NAMESPACE_FILTER_KEY: &str = "namespace";
@@ -88,8 +87,8 @@ pub(crate) struct Event {
 pub(crate) struct ParsedEventsFilter {
     pub(crate) storage_filter: EventHistoryFilter,
     pub(crate) cursor_filters: BTreeMap<String, String>,
-    /// Whether an anchor (name, registration, address, or resolver) bounds the
-    /// read, which is what makes a capped `total_count` affordable.
+    /// Whether a name, registration, address, or resolver anchor bounds the read.
+    /// `include=total_count` counts such a read, as `events_summary_mode` decides.
     pub(crate) anchored: bool,
 }
 
@@ -105,6 +104,17 @@ pub(crate) async fn get_events(
     let include = history_include(&params.include)?;
     let namespace = resolve_events_namespace(&params)?;
     let mut parsed = parse_events_filter(&params, namespace.as_deref())?;
+    if let Some((address, namespace)) = walked_address(&params, namespace.as_deref()) {
+        return super::events_address::get_address_events(
+            &state,
+            &params,
+            address,
+            namespace,
+            include,
+            parsed.cursor_filters,
+        )
+        .await;
+    }
     let kinds = super::history_filters::event_kinds(&params);
     parsed.storage_filter.match_no_events = kinds.is_empty();
     parsed.storage_filter.event_kinds = kinds;
@@ -138,14 +148,7 @@ pub(crate) async fn get_events(
         &snapshot.block_bounds(),
     ));
     parsed.storage_filter.publication_block_bounds = Some(snapshot.block_bounds());
-    let exact_count = params.include.iter().any(|v| v == "total_count");
-    let summary_mode = if exact_count && (parsed.anchored || params.contract_address.is_some()) {
-        HistorySummaryMode::Count
-    } else if parsed.anchored {
-        HistorySummaryMode::CappedCount(HISTORY_TOTAL_COUNT_CAP)
-    } else {
-        HistorySummaryMode::None
-    };
+    let summary_mode = events_summary_mode(&params, parsed.anchored);
 
     let storage_page = bigname_storage::load_event_history_page_with_redo_policy(
         &state.pool,
@@ -168,24 +171,72 @@ pub(crate) async fn get_events(
     .await
     .map_err(|_| V2Error::internal_error("failed to run history read test hook"))?;
 
+    let (data, page) = events_page(
+        &state,
+        &params,
+        include,
+        &parsed.cursor_filters,
+        &storage_page,
+        &snapshot.block_bounds(),
+    )
+    .await?;
+    Ok(Json(Envelope {
+        data,
+        page: Some(page),
+        meta: snapshot.finish_history(&state).await?,
+    }))
+}
+
+/// The address of a read that `address` alone anchors, with its namespace. Such a read pages
+/// through the address-history walk; a name, registration or resolver anchor keeps the SQL page.
+fn walked_address<'a>(
+    params: &'a QueryParams,
+    namespace: Option<&'a str>,
+) -> Option<(&'a str, &'a str)> {
+    #[cfg(test)]
+    if ADDRESS_SQL_PAGE.try_with(|_| ()).is_ok() {
+        return None;
+    }
+    if params.name.is_some() || params.registration_id.is_some() || params.resolver.is_some() {
+        return None;
+    }
+    Some((params.address.as_deref()?, namespace?))
+}
+
+/// The rows and page fields of one `/v1/events` page, with each row's name and context read on
+/// the pool.
+pub(super) async fn events_page(
+    state: &AppState,
+    params: &QueryParams,
+    include: HistoryInclude,
+    cursor_filters: &BTreeMap<String, String>,
+    storage_page: &bigname_storage::HistoryPage,
+    block_bounds: &BTreeMap<String, i64>,
+) -> V2Result<(Vec<Event>, Page)> {
+    let order = history_storage_order(params.order);
     let next_cursor = storage_page.next_cursor.as_ref().map(|cursor| {
         encode(&history_keyset::cursor_payload(
             cursor,
             history_sort_token(order),
-            parsed.cursor_filters.clone(),
+            cursor_filters.clone(),
         ))
     });
     let has_more = next_cursor.is_some();
-    let total_count = if params.include.iter().any(|v| v == "total_count") {
-        storage_page.summary.as_ref().map(|s| s.total_count)
-    } else {
-        history_total_count(storage_page.summary.as_ref())
-    };
+    // A capped count above its cap means the exact count was not computed.
+    let total_count = storage_page
+        .summary
+        .as_ref()
+        .filter(|summary| {
+            summary
+                .count_cap
+                .is_none_or(|cap| summary.total_count <= cap)
+        })
+        .map(|summary| summary.total_count);
     let context = super::history_context::load_history_row_context(
         &state.pool,
         &storage_page.rows,
         include,
-        &snapshot.block_bounds(),
+        block_bounds,
         storage_page.interpret_redo_fence.as_ref(),
     )
     .await?;
@@ -225,17 +276,16 @@ pub(crate) async fn get_events(
             build_event(row, name, include, &context)
         })
         .collect();
-    Ok(Json(Envelope {
+    Ok((
         data,
-        page: Some(Page {
+        Page {
             cursor: params.cursor.clone(),
             next_cursor,
             page_size: params.page_size,
             total_count,
             has_more,
-        }),
-        meta: snapshot.finish_history(&state).await?,
-    }))
+        },
+    ))
 }
 
 pub(crate) fn build_event(
@@ -333,6 +383,88 @@ pub(crate) fn events_storage_cursor(
         event_identity,
         position: None,
     })
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static EMITTER_EXACT_COUNT_CAP: u64;
+    static ROW_COUNTS_ONLY: ();
+    static ADDRESS_SQL_PAGE: ();
+}
+
+/// Runs `future` with every emitter-anchored count read from the rows, as before the stored
+/// event counts served, so a test can compare the two.
+#[cfg(test)]
+pub(crate) async fn with_row_counts_only<F: std::future::Future>(future: F) -> F::Output {
+    ROW_COUNTS_ONLY.scope((), future).await
+}
+
+/// Whether an emitter-anchored count may be served from the stored event counts.
+pub(crate) fn stored_event_counts_served() -> bool {
+    #[cfg(test)]
+    if ROW_COUNTS_ONLY.try_with(|_| ()).is_ok() {
+        return false;
+    }
+    true
+}
+
+/// Runs `future` with every address-only read on the SQL page that served it before the
+/// address-history walk, so a test can compare the two.
+#[cfg(test)]
+pub(crate) async fn with_address_sql_page<F: std::future::Future>(future: F) -> F::Output {
+    ADDRESS_SQL_PAGE.scope((), future).await
+}
+
+/// Runs `future` with `cap` in place of the opt-in count cap on emitter-anchored reads.
+#[cfg(test)]
+pub(crate) async fn with_emitter_count_cap<F: std::future::Future>(
+    cap: u64,
+    future: F,
+) -> F::Output {
+    EMITTER_EXACT_COUNT_CAP.scope(cap, future).await
+}
+
+/// `include=total_count` on a `/v1/events` read that only an emitting contract anchors
+/// (`resolver` or `contract_address`, with no `name`, `registration_id` or `address`) and that
+/// the stored event counts cannot serve counts at most this many rows and reports
+/// `total_count=null` above it. Such a contract can emit more rows than an exact count reads
+/// inside the request deadline. The registry overview's `counts.events` uses the same cap. The
+/// cap bounds rows, not time, and each counted row also pays for the duplicate and lineage
+/// filters. On the heaviest contracts a cap of 100,000 rows reached the request deadline. Sized
+/// from staging timings, 2026-11-03.
+const EVENTS_EMITTER_EXACT_COUNT_CAP: u64 = 10_000;
+
+pub(crate) fn emitter_exact_count_cap() -> u64 {
+    #[cfg(test)]
+    if let Ok(cap) = EMITTER_EXACT_COUNT_CAP.try_with(|cap| *cap) {
+        return cap;
+    }
+    EVENTS_EMITTER_EXACT_COUNT_CAP
+}
+
+/// The summary a `/v1/events` read runs for its anchors and `include=total_count`.
+pub(crate) fn events_summary_mode(params: &QueryParams, anchored: bool) -> HistorySummaryMode {
+    let exact_count = params.include.iter().any(|v| v == "total_count");
+    let emitter_only = params.name.is_none()
+        && params.registration_id.is_none()
+        && params.address.is_none()
+        && (params.resolver.is_some() || params.contract_address.is_some());
+    // The stored counts hold no record key and no block or time window. A resolver with another
+    // contract_address is left to storage, which reads the parsed addresses.
+    let key_filters_only = params.history_filters.record_key.is_none()
+        && params.from_block.is_none()
+        && params.to_block.is_none()
+        && params.from_timestamp.is_none()
+        && params.to_timestamp.is_none();
+    if exact_count && emitter_only && key_filters_only && stored_event_counts_served() {
+        HistorySummaryMode::StoredOrCapped(emitter_exact_count_cap())
+    } else if exact_count && emitter_only {
+        HistorySummaryMode::CappedCount(emitter_exact_count_cap())
+    } else if exact_count && anchored {
+        HistorySummaryMode::Count
+    } else {
+        HistorySummaryMode::None
+    }
 }
 
 pub(crate) fn resolve_events_namespace(params: &QueryParams) -> V2Result<Option<String>> {

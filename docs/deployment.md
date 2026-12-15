@@ -397,6 +397,9 @@ The implemented phases use:
 - `BIGNAME_PHASE_RUNNER_METRICS_BIND_ADDR`
 - `BIGNAME_PHASE_RUNNER_REDO_METRICS_BIND_ADDR`
 - `BIGNAME_PHASE_RUNNER_HEARTBEAT_STALE_AFTER_SECS`
+- `BIGNAME_PHASE_RUNNER_LIVE_PUBLICATION_LAG_BLOCKS` — optional, 0 (default) to 3; see [Live publication lag](#live-publication-lag)
+- `BIGNAME_PHASE_RUNNER_RESTORE_MAINTENANCE_WORK_MEM` — optional `maintenance_work_mem` for the walk index rebuild; see [The phase runner rebuilds the indexes drop.sql drops before Project](#the-phase-runner-rebuilds-the-indexes-dropsql-drops-before-project)
+- `BIGNAME_PHASE_RUNNER_RESTORE_PARALLEL_MAINTENANCE_WORKERS` — optional `max_parallel_maintenance_workers` for the same rebuild
 - `BIGNAME_PHASE_RUNNER_PROJECT_FAMILIES_MAX_BLOCKS` — most owned key family blocks one Project batch applies or undoes, 256 by default
 - `BIGNAME_PHASE_RUNNER_PROJECT_FAMILIES_MAX_RANGE_EVENTS` — most interpreted events one [rebuild range](glossary.md#rebuild-range) applies, 4,096 by default
 - `BIGNAME_PHASE_RUNNER_PROJECT_FAMILIES_COMPOSE_BLOCK_SPANS` — block spans of the [composition pass](glossary.md#composition-pass)'s history catalogue build, 64 by default; see [The composition pass builds the history catalogue once](#the-composition-pass-builds-the-history-catalogue-once)
@@ -406,6 +409,7 @@ The implemented phases use:
 
 An unset optional ceiling configures no limit; Docker inspection may show its bare
 variable name without `=`. An explicitly empty `KEY=` value is invalid.
+The two rebuild settings follow the same rule: unset keeps the server's value.
 A configured ceiling must parse as an unsigned 64-bit integer; zero is a limit,
 not a way to disable it. The floor must also parse as an unsigned 64-bit integer.
 Operational admission rejects floor zero: Compose only enforces presence, and
@@ -413,6 +417,53 @@ the unchanged CLI accepts zero. Direct CLI defaults remain floor zero, path `.`
 and no ceiling; the existing capacity poll interval remains five seconds.
 These settings are read at startup. Shell values override `--env-file`, so inspect
 both interpolation inputs and the effective service/container configuration.
+
+### Live publication lag
+
+`BIGNAME_PHASE_RUNNER_LIVE_PUBLICATION_LAG_BLOCKS` (`--live-publication-lag-blocks`)
+makes live follow publish the readable head that many blocks below the newest block
+it has loaded. The blocks above it stay `observed`, and Interpret, Project,
+hydration and the API read none of them. A reorg that replaces only those blocks
+orphans them with no downstream redo. Without the lag, a one-block reorg at the
+head redoes Interpret and Project for that block, and the API refuses to serve the
+chain until the redo completes. A reorg deeper than the lag still redoes the
+readable blocks it replaces.
+
+Served data runs N blocks behind head, about 24 seconds at N=2. Each live poll
+loads those N blocks again from the node. The writes are no-ops, so the cost is N
+block reads per poll. The setting applies to every chain the runner follows.
+Finite Ingest and a rewind publish without it. A redo publishes no heads.
+Server Compose forwards the variable to the phase-runner service, 0 when unset or empty.
+
+The API's `BIGNAME_API_PUBLICATION_LAG_TOLERANCE_BLOCKS` keeps its default. The
+stored head itself lags, so the publication stands at the head as before. The
+runner refuses a value above 3 at startup. `/v1/status` reads `stale` once the
+published block is more than 60 seconds (`DEFAULT_MAX_LAG_SECS`) older than the
+network head. On a chain with 12-second blocks, each lagged block adds 12 seconds
+to the age the head already has, up to one block plus the five-second network-head
+refresh. That makes 53 seconds at 3 blocks and 65 at 4.
+
+Metrics under the lag:
+
+- `phase_runner_publication_lag_blocks{chain}` is the configured lag.
+- `phase_runner_publication_gap_blocks{chain}` is the newest block Live has loaded
+  minus the published chain head. At steady state it equals the configured lag,
+  and it is 0 without one. It also reads 0 while the node reports a head below
+  the published one: Live then records the published head as its position, even
+  though the observed blocks above it are still stored. Both gauges carry the
+  same `chain` label, so the two join on instance and chain.
+- `phase-runner redo` exports `phase_runner_publication_lag_blocks` as 0 on its
+  own metrics listener, whatever `run` was given.
+- `phase_runner_chain_head_block` is the published, lagged head.
+- `phase_runner_head_lag_blocks{phase="live"}` reads 0 when Live is caught up.
+  Live's target is the node's head and its position the newest block it loaded,
+  which match once it has caught up.
+  Interpret and Project stand on the published head, so theirs read 0 too.
+- `phase_runner_served_lag_blocks` measures from the node's head, so at steady
+  state it reads the lag rather than 0. A rule that alerts on it above 1 fires at
+  a lag of 2.
+- `/v1/status` reports the network head beside the canonical block, so its
+  `ingestion_lag_blocks` reads the lag.
 
 The runner syncs every manifest in the
 [deployment profile](glossary.md#deployment-profile), whichever chains
@@ -778,11 +829,9 @@ moves mid-run is refused, but one repointed between starts is checked only for
 the chain id and a readable block 0. A mismatch then stops
 that chain with a configuration error, which is not retried. On an Ingest or
 Live source it also sets `phase_runner_rpc_chain_mismatch` (see the
-[monitoring runbook](runbooks/pipeline-monitoring.md#alerts)). That gauge pages
-only if Prometheus scrapes it before the process exits, so it covers runners
-that keep serving other chains; a single-chain runner exits on the mismatch and
-is caught by `BignamePhaseRunnerDown` and the refusal log. A Verify reference
-that fails pages through `BignamePhaseFailed`. Hydration URLs are
+[monitoring runbook](runbooks/pipeline-monitoring.md#alerts)). The runner stays
+up after a mismatch found while running, so Prometheus scrapes that gauge. A
+Verify reference that fails pages through `BignamePhaseFailed`. Hydration URLs are
 checked at startup only.
 
 Each intake cursor records the chain id its endpoint reported and, once checked
@@ -1069,14 +1118,54 @@ The redo keeps the full range, and the refusal says why after "because", when:
 
 - the owned key families were last published under another interpreter content
   hash, or, for the Project redo only, another projection content hash
-- the change edits a manifest of the ENSv2 root, registry or migration family,
-  whose declarations stored rows of every name read
+- the change edits a manifest of the ENSv2 root or registry family, whose
+  declarations stored rows of every name read
+- the change edits the `ens_v2_migration_l1` manifest other than by adding an
+  address or moving one, as the next paragraph describes
+- an address such a migration change adds or moves emitted a retained log
+  below its declared `start_block`, or a retained factory `ProxyDeployed` or
+  registry `LabelRegistered` log below that start names it as `sender`
 - the change edits `universal_resolver_implementations` or
   `correlation_addresses`, which Interpret reads at every block
 - the marker records no change of the published set, as when manifest sync
   repaired an address floor
 - the family marker records no published set, as on a fresh corpus or after a
   cold restore.
+
+An `ens_v2_migration_l1` change is bounded when the manifest stays active and
+only its `[[contracts]]` entries differ. Each role whose entries differ either
+gains an entry it did not declare before, or moves its one entry to another
+address. Each added or moved entry has `proxy_kind = "none"`, and its role emits
+none of the family's `[[abi.events]]`. Every other field must be equal. So must
+the compiled watch plan, apart from the watches of the added and moved
+addresses. Every reader of the family's declarations reads one at or above its
+`start_block`, or where the declared contract already existed, so the redo runs
+from the lowest start on either side. For an addition that is the new start.
+For a move it is the lower of the two starts, normally the old one. Removing a
+declaration, or editing one in place, keeps the full range. That includes a
+`start_block` edit of an unchanged address.
+
+The bound assumes each changed `start_block` is the contract's deployment block.
+Interpret reads the locked migration controller as the `sender` of a factory
+`ProxyDeployed` log, and both migration controllers as the `sender` of a
+registry `LabelRegistered` log, by address alone. The first-effect scan cannot
+search that field. A changed address that emitted a retained log below its
+declared start shows the assumption is wrong, so the redo keeps the full range.
+For a changed controller, on each side of a move, the redo also reads the
+retained logs below that start whose `sender` topic is the controller's
+address: the declared `verifiable_factory`'s `ProxyDeployed` logs for the locked
+controller, and the `LabelRegistered` logs of the registry family's current
+`registry` declarations for both. Each topic's position comes from the event's
+indexed inputs in its manifest's `[[abi.events]]`. A hit keeps the full range,
+and the refusal names the log's block.
+
+The stamped Project redo undoes to the bound and replays from it while the bound
+lies inside the [family undo journal](glossary.md#family-undo-journal). Once
+the chain publishes finalized and safe blocks, each publication prunes the
+journal to 256 blocks below the block it publishes, or to the finalized or safe
+block when that is lower. A deeper bound makes the Project redo clear its
+families and rebuild them, which costs as much as a full-range Project redo.
+The Interpret redo stays bounded either way.
 
 Retiring a family that matches events from every emitter, such as
 `ens_v1_resolver_l1`, finds its first matched log near the family's start, so
@@ -1290,8 +1379,10 @@ one count for every chain, so the same value covers six times as much time on a
 `/v1/status` report `stale` while the API still serves. Same-chain verified
 record and primary-name calls run at the publication's block, and Basenames
 calls at the Ethereum position the projected name carries, so verified answers
-keep serving through the same lag. Every API path is read-only, including verified records, automatic
-live fallback, primary names with an omitted `source`, and diagnostics.
+keep serving through the same lag. Every API path reads only, including verified records, automatic
+live fallback, primary names with an omitted `source`, and diagnostics, with
+one exception: the [label candidates](#api-label-candidates) below, the API's
+only write.
 `BIGNAME_API_DATABASE_URL` may point at a primary or a physical streaming hot
 standby with the reviewed schema installed. Logical replicas are not supported:
 lookup authority checks compare PostgreSQL manifest row versions, which physical
@@ -1309,13 +1400,46 @@ when connected to a writable primary. Existing observations remain available to
 operators and may still be retired by Project or reorg handling. No serving
 path reads them.
 
+<a id="api-label-candidates"></a>
+The API's first and only write path is the label candidate. A name request
+whose plain label hashes to a labelhash the response serves as its placeholder
+proves that label's text, and the response shows it
+([name inputs](api-v1.md#name-inputs)). After the response is complete, the API
+inserts each such `(labelhash, label)` pair into `bigname_phase.ens_names` on
+its own connection, with conflicts ignored and a one-second statement timeout.
+No serving path reads `ens_names`. Only
+`phase-runner label-preimages import-ens-rainbow` reads it, and the import
+proof-checks every row ([storage](storage.md#rainbow-table-preimage-import)).
+So a write changes no served answer until the operator runs the import.
+
+The write is best effort and never delays or fails a response. On a hot
+standby, or for a role without `INSERT` on the table, the database refuses it.
+The API then serves exactly as before and counts each refusal. It logs one
+warning for the first refusal of each kind, and a warning at each doubling of
+the count of other failures. A refused label is offered again by a later
+request, within the same bounds, so a grant applied to a running API takes
+effect without a restart. An API that always reads from a hot standby can set
+`BIGNAME_API_LABEL_STAGING_PER_SECOND=0` to skip those attempts. The counter is `label_candidate_writes_total`, by `outcome`:
+`staged`, `duplicate`, `throttled`, `denied`, `read_only`, `disabled`, or
+`failed`. These settings bound the writes of one process:
+
+- `BIGNAME_API_LABEL_STAGING_PER_SECOND`: writes a second, 10 by default. Zero
+  stages nothing, and responses still show proven labels.
+- `BIGNAME_API_LABEL_STAGING_BURST`: the writes allowed at once after a quiet
+  period, 20 by default.
+- `BIGNAME_API_LABEL_STAGING_MAX_IN_FLIGHT`: concurrent writes, 2 by default.
+- `BIGNAME_API_LABEL_STAGING_MAX_LABELS`: labelhashes the process remembers as
+  staged, so it writes each label once, 65,536 by default.
+
 The API role needs `USAGE` on `bigname_phase`, `SELECT` on the serving relations
-below, and `EXECUTE` only on the fixed read-only snapshot guard below. This
-fixed-`search_path`, security-definer function is owned by the schema owner; its
+below, `EXECUTE` only on the fixed read-only snapshot guard below, and `INSERT`
+on `bigname_phase.ens_names` for the label candidates. The snapshot guard is a
+fixed-`search_path`, security-definer function owned by the schema owner. Its
 installer revokes default `PUBLIC` execution. Do not grant the API role
-`CREATE` on `bigname_phase` or `public`, writes on any application relation, or
-execution of the retained diagnostic ledger writer. The nine-argument boolean
-core is private to the schema owner and must not be granted to the API role.
+`CREATE` on `bigname_phase` or `public`, any other write on an application
+relation, or execution of the retained diagnostic ledger writer. The
+nine-argument boolean core is private to the schema owner and must not be
+granted to the API role.
 
 API startup tolerates a wholly absent phase schema so `/v1/status` can return
 its empty, `degraded` response. Once the phase schema exists, startup checks
@@ -1323,7 +1447,10 @@ every phase-schema relation, function, and type its serving paths read:
 relations by name and `SELECT` privilege, the snapshot guard by exact signature
 and `EXECUTE` privilege, and the `canonicality_state` type. If an object or its
 required privilege is unavailable, the API refuses to start and its diagnostic
-names every unavailable identity.
+names every unavailable identity. Startup does not check the `INSERT` on
+`ens_names`: the API serves without it. The child listing tables only warn:
+without their `SELECT` the API starts and only the routes that read them fail
+(see [the child listing family and its counts](#the-child-listing-family-and-its-counts)).
 
 After the phase schema exists, the schema owner provisions the dedicated login
 with these privileges (substitute
@@ -1386,16 +1513,20 @@ GRANT SELECT ON TABLE
     bigname_phase.project_ens_v2_registry_parent,
     bigname_phase.project_child_edge_candidate,
     bigname_phase.project_parent_subregistry,
+    bigname_phase.project_child_listing,
+    bigname_phase.project_child_listing_count,
     bigname_phase.project_reverse_tuple,
     bigname_phase.project_reverse_node_claim,
     bigname_phase.project_claim_normalization,
     bigname_phase.project_address_name_fold,
     bigname_phase.project_address_controller_candidate,
     bigname_phase.project_address_name_index,
+    bigname_phase.project_address_listing,
     bigname_phase.project_address_history_anchor,
     bigname_phase.project_history_source,
     bigname_phase.project_history_source_edge,
     bigname_phase.project_history_catalogue_marker,
+    bigname_phase.project_event_count,
     bigname_phase.project_address_record_node_index,
     bigname_phase.project_address_record_id_index,
     bigname_phase.project_name_history,
@@ -1408,21 +1539,31 @@ TO bigname_api;
 GRANT EXECUTE ON FUNCTION bigname_phase.revalidate_resolution_lookup_state_read_only(
     text, bigint, text, jsonb, jsonb, uuid, text, text
 ) TO bigname_api;
+GRANT INSERT ON TABLE bigname_phase.ens_names TO bigname_api;
 ```
+
+For an existing API role, the schema owner applies the `INSERT` grant on
+`bigname_phase.ens_names` on the primary before serving the first API image
+that stages label candidates. An image that runs without it serves exactly as
+before and counts every candidate `denied`.
 
 <a id="address-history-catalogue-role-upgrade"></a>
 For an existing API role, after applying
 `20261005170000_project_address_history_catalogue.sql`, the schema owner must apply these
 additional SELECT grants before serving the new API binary. On a serving standby, wait for
 the schema-migration and grants applied on the primary to replay there. The API startup check
-refuses to start if any of these relations is absent or unreadable.
+refuses to start if any of the four catalogue relations is absent or unreadable. The list also
+carries `project_event_count`, which needs `20261104130000_project_event_count.sql` and which
+the startup check does not require (see
+[serving the stored event counts](#serving-the-stored-event-counts)).
 
 ```sql
 GRANT SELECT ON TABLE
     bigname_phase.project_address_history_anchor,
     bigname_phase.project_history_source,
     bigname_phase.project_history_source_edge,
-    bigname_phase.project_history_catalogue_marker
+    bigname_phase.project_history_catalogue_marker,
+    bigname_phase.project_event_count
 TO bigname_api;
 ```
 
@@ -1578,12 +1719,78 @@ routes fail closed with `409 stale` and `GET /v1/namespaces/ens` reports
 `verified_records` and `verified_primary_name` as `unsupported` with
 `unsupported_reason=execution_provider_not_configured` for chain `11155111`;
 with it, both report `full`. The Sepolia entrypoint is the checked-in active
-`manifests/sepolia/ethereum/ens/ens_execution/v2.toml`, which the normal
+`manifests/sepolia/ethereum/ens/ens_execution/v3.toml`, which the normal
 manifest sync installs. The request pool uses `BIGNAME_DATABASE_MAX_CONNECTIONS`; together
-with the reserved readiness connection, one API process can open at most
-`BIGNAME_DATABASE_MAX_CONNECTIONS + 1` PostgreSQL connections. A current-state
-collection request holds one request-pool connection while its read snapshot is
-open.
+with the reserved readiness connection and the cancel connection described
+below, one API process holds at most `BIGNAME_DATABASE_MAX_CONNECTIONS + 2`
+PostgreSQL connections. The server can briefly hold one more session per
+cancel that went unanswered, as described below. A current-state collection
+request holds one request-pool connection while its read snapshot is open.
+
+Before either pool hands out an idle connection, the API asks the server in one
+statement whether the session is still inside a transaction. That statement
+takes the place of the empty ping the database driver sends otherwise. A request
+dropped while its `BEGIN` was in flight, as when its client disconnects, can
+return its connection with that transaction still open. The API rolls such a
+transaction back, logs a warning that it did, and then hands the connection out.
+A connection the server has already ended is closed and replaced. After a
+server restart this happens once per pooled connection and logs at info. A
+request's shared read snapshot that still meets such a transaction when it pins
+its isolation level rolls it back, logs the same warning and starts again once,
+rather than failing with `500`.
+
+Each API connection also sets `idle_in_transaction_session_timeout` to
+`BIGNAME_API_REQUEST_TIMEOUT_MS` plus 5 seconds. A request never holds a
+transaction past its deadline, so the server only ends a session whose
+transaction was left open and that no request has taken again. The API logs a
+warning with SQLSTATE `25P03` when it then replaces that connection. A
+transaction left open holds its locks and, after a snapshot pin, its snapshot.
+On a hot standby either can hold up WAL replay that conflicts with it, until the
+standby cancels the session. The request timeout may be at most 2147478647 ms,
+so that this setting stays within PostgreSQL's limit.
+
+A request can be dropped while its statement still runs: its client
+disconnects, or `BIGNAME_API_REQUEST_TIMEOUT_MS` passes and the API answers
+`408`. The database driver gives that connection back to the pool only once
+the statement ends, so without a cancel the statement and the connection would
+stay taken until `BIGNAME_API_DB_STATEMENT_TIMEOUT_MS`. A request's read
+snapshot that is dropped before it ends therefore cancels its statement with
+`pg_cancel_backend`, sent through one more connection, `bigname-api-cancel`.
+That connection opens on the first cancel and closes after ten idle minutes.
+The cancel goes out before the request's connection returns to the pool, so it
+cannot reach another request's statement. A cancelled statement costs its
+connection, which the pool replaces on the next acquire. A cancel that reaches a
+backend between statements, as for a request that answered without its commit,
+is ignored. The cancel waits at most one second for its connection. Past that,
+or on an error, the API logs a warning and the statement runs to its end, as it
+would without the cancel. Once a cancel is sent, the request's connection
+stays out of the pool until the server answers, since the cancel could
+otherwise reach the next request on that connection. The cancel connection's
+own `statement_timeout` of 5 seconds bounds that wait while the server answers.
+A server that never answers, as on a dead socket, holds it for at most 20
+seconds. The API then closes the request's connection and the cancel connection
+rather than reuse them, since the server could still run the cancel later. No
+request uses the closed connection's session again, and the session ends once
+its statement does, so a late cancel reaches no other request, unless the OS has
+given that pid to a new API backend in the meantime. Closing
+the connection needs the pool connection itself, which the database driver's
+transaction type does not expose, so a request's read snapshot runs its
+transaction through the driver's own transaction calls on a connection it holds
+(`crates/storage/src/read_db/owned_transaction.rs`). That copy follows sqlx-core
+0.8.6, and a test fails when the locked sqlx-core version changes, so an upgrade
+re-checks it. The cancel needs no privilege beyond the API role's own, and it
+works on a hot standby.
+
+The server's sessions can therefore briefly exceed the connections the API
+holds. A closed connection's session ends only when its statement ends or
+reaches its own `statement_timeout`, and that statement had already run for the
+20 seconds the cancel waited. The cancel pool has one connection, so only one
+cancel can wait on its reply at a time. Every other read dropped meanwhile
+times out waiting for the cancel connection, sends nothing, and returns its
+connection as usual. Outside a server stall, at most one such lingering session
+exists at a time, and only briefly. During a stall that outlasts the 20
+seconds, they add one per 20 seconds until the server recovers, and by then the
+server is already not answering.
 
 ### Database connection budget
 
@@ -1699,12 +1906,12 @@ than inheriting the PostgreSQL default, and size it as the sum of:
 | Explicit maintenance, one process at a time | `7` (a redo; a rewind needs `6`) — add `7` per additional process you intend to overlap |
 | Superuser reservation | `superuser_reserved_connections`, `3` by default |
 | Administrative headroom | `2` for `psql` and `sqlx migrate` |
-| Each API process | `BIGNAME_DATABASE_MAX_CONNECTIONS + 1` |
+| Each API process | `BIGNAME_DATABASE_MAX_CONNECTIONS + 2`, plus at most one lingering session outside a server stall (see the cancel on drop above) |
 
 One chain with one API process at the default pool of `10` and one explicit
-process at a time: `8 + 7 + 3 + 2 + 11 = 31`. Three chains: `18 + 7 + 3 + 2 +
-11 = 41`. A redo (`7`) and a rewind (`6`) overlapping would need `37` rather than
-`31`. The shipped default of `100` clears all of these; the arithmetic
+process at a time: `8 + 7 + 3 + 2 + 12 = 32`. Three chains: `18 + 7 + 3 + 2 +
+12 = 42`. A redo (`7`) and a rewind (`6`) overlapping would need `38` rather than
+`32`. The shipped default of `100` clears all of these; the arithmetic
 matters when the ceiling is lowered to fit `work_mem`. Then budget it against `work_mem`: a single
 backend can hold several `work_mem` allocations at once, so the worst case a
 server commits to is roughly `max_connections x work_mem x concurrent sort or
@@ -2297,6 +2504,39 @@ publication trails the head within the
 at the publication instead of `409 stale`, and its verified-only `meta.as_of`
 reports the publication's block rather than the head. The lookup RPC provider
 needs the same `eth_call`-by-hash depth as verified record lookups.
+
+### ENSv1 registry clear on an auto records read
+
+The build that answers a `source=auto` records read of an ENSv1 registry clear
+`not_found` from the index
+([records route](api-v1-routes.md#ensv1-registry-clear-on-an-auto-read))
+changes only the API's records route, which is not a hashed source, so neither
+the [interpreter content hash](glossary.md#interpreter-content-hash) nor the
+[projection content hash](glossary.md#projection-content-hash) rotates and no
+redo is needed. It adds no schema-migration and no manifest change, so an API
+image swap deploys it. Those reads stop calling the RPC provider, and they
+answer the same when the provider is down. `source=verified` reads of the same
+names still call it.
+
+### CCIP-Read gateway destination filter
+
+The build that refuses CCIP-Read gateway fetches to loopback, private,
+link-local and the other refused ranges
+([CCIP-Read gateway transport](execution.md#ccip-read-gateway-transport))
+changes only the lookup crate's gateway client and the API's startup
+configuration and metrics, none of them hashed sources, so neither the
+[interpreter content hash](glossary.md#interpreter-content-hash) nor the
+[projection content hash](glossary.md#projection-content-hash) rotates and no
+redo is needed. It adds no schema-migration and no manifest change, so an API
+image swap deploys it.
+
+It adds `BIGNAME_API_CCIP_GATEWAY_DENY_CIDRS`, an operator deny list that is
+empty by default ([API request bounds](production.md#api-request-bounds)). An
+API with an entry that is not a CIDR range refuses to start. A deployment whose
+resolvers point at a gateway on a private or local address now serves those
+records as `failed` with `failure_reason=gateway_destination_refused`. The
+gateway client no longer reads `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`.
+Refusals are counted in `ccip_gateway_destination_refused_total{class}`.
 
 ### Lookahead loader on Base
 
@@ -3261,8 +3501,8 @@ runner behavior, so it needs no redo and no historical ingest fetch. Deploying i
 nothing until an operator runs the scripts.
 
 The scripts are an optional step for a from-zero walk or a full-history Interpret redo:
-`drop.sql` drops the 37 `normalized_events` indexes Interpret does not read, so Interpret
-maintains 17 indexes on the table instead of 54, and `install.sql` rebuilds them concurrently with their
+`drop.sql` drops the 38 `normalized_events` indexes Interpret does not read, so Interpret
+maintains 17 indexes on the table instead of 55, and `install.sql` rebuilds them concurrently with their
 reviewed definitions and analyzes the table before Project runs. `drop.sql` refuses while any
 chain on the database may be served. Rebuilding takes a pass over the table per index; on a
 large database, schedule it before Project starts, as the
@@ -4767,7 +5007,7 @@ admission changes (see
   (`phase-runner redo --chain <chain> --phase project`).
 - A manifest sync still moves the manifest-authority fingerprint, so the runner
   asks for the attested redo before it follows again. A change to the ENSv2
-  root, registry or migration family keeps that redo the full range
+  root or registry family keeps that redo the full range
   ([manifest-authority marker](#manifest-authority-marker)), so a followed
   chain meets a changed admission only inside a redo that composes every name
   anyway.
@@ -4849,6 +5089,28 @@ observes `eth`, and a busy contract emits many logs in one batch.
   matching runner and API binaries. The change rides the next re-derivation release and
   shares that release's one Interpret and Project redo pair with its other hash-rotating
   changes. Do not mark old rows ready under the new hash.
+
+## Address-only ENSv2 migration manifest changes redo from their first effect
+
+The build that bounds the redo of an `ens_v2_migration_l1` change that only adds
+an address or moves a role to another address
+([manifest-authority marker](#manifest-authority-marker)) changes
+`apps/phase-runner` only, which is an input of neither content hash.
+
+- The [interpreter content hash](glossary.md#interpreter-content-hash) and the
+  [projection content hash](glossary.md#projection-content-hash) do not rotate.
+  The build needs no redo of its own and ships as an image swap.
+- It adds no schema-migration, table, manifest or setting. The
+  manifest-authority fingerprint and the compiled watch plan are unchanged, so
+  stamp no Ingest redo.
+- A later migration manifest change of that shape still records a marker and
+  stamps any Ingest redo its widened watches need. Run the full range the fence
+  error prints, as for any marker. The attested Interpret redo then runs from
+  the lowest declared start on either side of the change, and the Project redo
+  it stamps runs from there too.
+- When that start lies below Project's family undo journal, the Project redo
+  rebuilds its families, so it takes as long as a full-range Project redo. The
+  Interpret redo stays bounded.
 
 ## A family rebuild in ranges composes once, in a composition pass
 
@@ -4964,6 +5226,1974 @@ content hash, then check on Sepolia that `GET /v1/names/phantombug01.eth` serves
 `0x8948458626811dd0c23eb25cc74291247077cc51`, equal to its `ens_v1.resolver` (registry
 `NewResolver` at block 11982720), and that `GET /v1/names/phantombug01.eth/records?keys=addr:61`
 finds the record.
+
+## A registry pointer change recomposes only the names that read it
+
+The build that narrows which names an ENSv1 registry pointer change recomposes
+(see [owned key families](projections.md#owned-key-families)) changes one
+Project statement, `project:families.resolution_paths.prepare`.
+
+- A name whose only change in a publication is its registry pointer recomposes
+  itself and the `.eth` names under it that read that pointer: names of three or
+  more labels with no resolver of their own. Before, it recomposed every name
+  under it, so a pointer change at `eth` recomposed every `.eth` name.
+- One ENSv1 `ResolverChanged` of a name with a resource also changes the
+  resource's pointer. That change counts as the same registry pointer change,
+  so the rule applies to registered names too.
+- A name that also has another change in the publication still recomposes every
+  name under it.
+- Which names Project recomposes in each batch changes, not what they serve.
+  Stored rows and API responses are the same as before.
+- The statement is in `crates/project/src`, an input of the
+  [projection content hash](glossary.md#projection-content-hash) only. That hash
+  rotates for every chain. The
+  [interpreter content hash](glossary.md#interpreter-content-hash) does not.
+  Every chain needs one full-range Project redo and no Interpret redo, at a
+  planned [re-derivation boundary](glossary.md#re-derivation-boundary) under
+  matching runner and API binaries. The change rides the next release that
+  redoes Project and shares that release's Project redo.
+- It adds no table, schema-migration, manifest or setting. The
+  manifest-authority fingerprint and the compiled watch plan are unchanged, so
+  stamp no Ingest redo.
+
+## Changed registries in the resolution path selection
+
+The build that makes a publication with a changed ENSv2 registry read only the
+names under the entries that point at it (see
+[owned key families](projections.md#owned-key-families) and
+[table ownership](storage.md#table-ownership)) changes one Project statement
+and no schema.
+
+- `project:families.resolution_paths.prepare` read every `name_surfaces` row of
+  the namespace when a publication created, upgraded or announced a registry,
+  or touched a name at or under one whose ENSv1→ENSv2 migration evidence holds
+  a created registry. It now finds the entries that point at the registry
+  through indexes that already exist. The names it selects are the same.
+- Stored rows do not change. API responses do not change.
+- It adds no schema-migration, index, table, manifest or setting.
+- The statement now reads `normalized_events_v2_key_probe_idx`. That index is
+  in the [walk index set](storage.md#walk-index-set), so
+  `ops/walk-index-set/drop.sql` does not drop it.
+- The statement is in `crates/project/src`, an input of the
+  [projection content hash](glossary.md#projection-content-hash) only. That hash
+  rotates for every chain. The
+  [interpreter content hash](glossary.md#interpreter-content-hash) does not.
+  Every chain needs one full-range Project redo and no Interpret redo, at a
+  planned [re-derivation boundary](glossary.md#re-derivation-boundary) under
+  matching runner and API binaries. The change rides the next release that
+  redoes Project and shares that release's Project redo. The
+  manifest-authority fingerprint and the compiled watch plan are unchanged, so
+  stamp no Ingest redo.
+- The lookup by registry reads a GIN index. Flush its pending list before a
+  Project redo:
+  `SELECT gin_clean_pending_list('bigname_phase.normalized_events_v2_key_probe_idx');`
+
+## Changed entries in the resolution path selection
+
+The build that makes a changed ENSv2 entry read only the names where the walk
+from the root registry can read it (see
+[owned key families](projections.md#owned-key-families) and
+[table ownership](storage.md#table-ownership)) changes one Project statement
+and no schema.
+
+- `project:families.resolution_paths.prepare` read every `name_surfaces` row
+  that held a changed entry's label, wherever the label sat and whether or not
+  anything pointed at the entry's registry. For a registry other than the root
+  it now reads only the names that hold both the entry's label and the label of
+  an entry that points at the registry, and keeps those that hold them
+  adjacent. A registry that nothing points at reads no name. A root registry
+  entry still reads every name that holds its label and keeps those whose last
+  label has its key, or that hold it directly above a slot of the root. The
+  names it selects are the same.
+- Its last step, which reads the surfaces of the names it selects, now counts
+  them first. Up to 5% of the rows of `name_surfaces` it reads each surface by
+  its primary or unique key, so a high row estimate cannot turn a few names
+  into a read of every surface. Beyond that it reads every row of
+  `name_surfaces` once and joins the result to the names by a hash or merge
+  join, never a probe per name. Either way it looks up each surface's block in
+  `chain_lineage` by the block's key, once per surface. Each lookup holds only
+  its key, so the access paths hold on tables with no statistics too. A
+  rebuild range journals all its blocks under its last one, so a range that
+  covers most registrations takes that arm.
+- The bound is 5% of the planner's row count of `name_surfaces`
+  (`pg_class.reltuples`), across every chain the database holds. The full join
+  reads that whole table, so its cost follows that count. Until the table is
+  first analyzed the statement counts its rows instead, a million at most.
+- The bound follows the statistics. With autovacuum off for `name_surfaces`,
+  or ANALYZE behind a bulk load, the row count lags and large selections take
+  the one-pass arm. A TRUNCATE resets the count, and the bound falls back to
+  the capped count until the next ANALYZE.
+- Stored rows do not change. API responses do not change.
+- It adds no schema-migration, index, table, manifest or setting.
+- The statement now reads `normalized_events_v2_key_probe_idx` for the registry
+  of each changed entry too. That index is in the
+  [walk index set](storage.md#walk-index-set), so
+  `ops/walk-index-set/drop.sql` does not drop it.
+- The statement is in `crates/project/src`, an input of the
+  [projection content hash](glossary.md#projection-content-hash) only. That hash
+  rotates for every chain. The
+  [interpreter content hash](glossary.md#interpreter-content-hash) does not.
+  Every chain needs one full-range Project redo and no Interpret redo, at a
+  planned [re-derivation boundary](glossary.md#re-derivation-boundary) under
+  matching runner and API binaries. The change rides the next release that
+  redoes Project and shares that release's Project redo. The
+  manifest-authority fingerprint and the compiled watch plan are unchanged, so
+  stamp no Ingest redo.
+- The lookup by registry reads a GIN index. Flush its pending list before a
+  Project redo:
+  `SELECT gin_clean_pending_list('bigname_phase.normalized_events_v2_key_probe_idx');`
+
+## Resolvers that both protocols name stay ENSv1
+
+The build that ranks a resolver's ENSv2 candidates after its ENSv1 evidence, and lets an ENSv2
+declaration take rank 0 without a resolver edge
+([architecture](architecture.md#discovery-graph)), changes the resolver classification Project
+stores (`crates/project/src/families/classification/sql.rs`). It also walks an ENSv1 pointer at
+an ENSv1 mirror resolver as the mirror would (`crates/storage/src/families/records/mirror.rs`),
+which changes the record inventories Project stores. It rotates the
+[projection content hash](glossary.md#projection-content-hash) for every chain. The
+[interpreter content hash](glossary.md#interpreter-content-hash) does not rotate.
+
+What changes for names:
+
+- A handful of undeclared resolvers that both protocols name move back to the ENSv1 family,
+  unsupported before and after. Names that point at one see the coverage reason of their
+  records change once, from `resolver_implementation_unknown` to `resolver_not_declared`.
+- An ENSv2 registry `ResolverUpdated` that names a resolver an ENSv1 name already points at
+  no longer re-files that resolver, so it recomposes nothing that reads its classification.
+- A declared ENSv2 resolver that an ENSv1 name points at keeps its declaration with or without
+  an ENSv2 edge to it.
+- An ENSv1 name whose own resolver is a declared ENSv1 mirror resolver serves its records as
+  `unsupported` with `mirrored_resolver_not_projected`, not as an empty record set
+  ([projections](projections.md#resolver-and-records)).
+
+These rows arrive through re-derivation. Every chain needs one full-range Project redo and no
+Interpret redo, at a planned [re-derivation boundary](glossary.md#re-derivation-boundary)
+under matching runner and API binaries. The change shares the release's Project redo. Do not
+mark old rows ready under the new hash.
+
+It adds no schema-migration, table, manifest or setting. The manifest-authority fingerprint
+and the compiled watch plan are unchanged, so stamp no Ingest redo.
+
+## History reads probe each event's lineage row by key
+
+The build that makes history reads look up each event's `chain_lineage` row by key changes
+the history source (`crates/storage/src/history/source.rs`), the registration identity and
+its lookups (`registration_identity.rs`, `registry_registration.rs` and `filters.rs` beside
+it), the child-registration arm (`child_arm.rs`), the resolver page arms
+(`resolver_source.rs`) and the registry reads (`crates/storage/src/registries/reads.rs`).
+
+- The history source joins each event to its block's lineage row through a correlated
+  lookup that ends in `LIMIT 1`. PostgreSQL can only run it as one index probe per event.
+  Before, it was a plain join, and a registration-scoped events page or count on mainnet
+  could hash or walk the whole lineage table to join a few hundred events.
+- Each registration lookup, the precheck of a registration handle, the child-registration
+  arm, the resolver page arms and the registry reads reach their rows' lineage rows the same
+  way.
+- The two lookups that judge a surface binding at an event's time read that event's lineage
+  row themselves, instead of the joined row.
+- Stored rows and API responses are the same as before. Only the plans change.
+- Other request-path lineage reads keep their plain joins, for a follow-up that measures
+  each route first: the address evidence read (`address_evidence.rs`), the readable surface
+  (`push_readable_surface`: attribution, mirror and address walk), the anchor loads in
+  `wrapped_registrar.rs`, and the page decorations in `token_ids.rs`, `payment_values.rs`
+  and `registry_handoffs.rs`.
+- The fork walk of a non-canonical read in `lineage.rs` keeps its plain joins too. It is off
+  the request path, because no route makes a non-canonical read.
+- The address-pair lookup (`pair_lineage` in `count_contract.rs`) stays as it is, because
+  outer parameters bind its key.
+- The history source is an input of the
+  [projection content hash](glossary.md#projection-content-hash) only, because Project's
+  history-catalogue membership reads through it. That hash rotates for every chain. The
+  [interpreter content hash](glossary.md#interpreter-content-hash) does not. Every chain
+  needs one full-range Project redo and no Interpret redo, at a planned
+  [re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and
+  API binaries. The change rides the next release that redoes Project and shares that
+  release's Project redo.
+- It adds no table, schema-migration, manifest or setting. The manifest-authority
+  fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
+
+## A migrated `.eth` name serves its BaseRegistrar lease
+
+The build that composes a `.eth` name the January 2020 registrar migration moved on its
+[implied lease](glossary.md#implied-lease)
+([projections](projections.md#exact-name-projection), implied lease) changes the lifecycle composition
+Project stores (`crates/storage/src/families/control/lifecycle/`). It rotates the
+[projection content hash](glossary.md#projection-content-hash) for every chain. The
+[interpreter content hash](glossary.md#interpreter-content-hash) does not rotate.
+
+What changes for names:
+
+- A migrated name renewed since the migration serves its lease's `registration_id`,
+  `ens_v1.expires_at` and `registered_at`, the time of the migration's own transaction. A
+  lease lapsed past grace serves `released`. Before, the name served `active` with no lease.
+- A `.eth` second-level name whose registry owner is zero and whose lease has a registrar row,
+  migrated or not, serves that lease as registered, or released once lapsed. Its registrant is
+  the lease's token holder when the lease records one. It serves no `authority` and no registry
+  owner. Before, it served `unregistered`.
+- A cut-over registrar lease whose premigration reservation was replaced keeps its
+  `registered_at` and `registration_id`.
+- A reservation already expired when written no longer supplies an ENSv1 name's expiry or
+  status, and neither does the lapsed reservation it replaced. The lease's own expiry and
+  grace serve until a later reservation.
+
+These rows arrive through re-derivation. Every chain needs one full-range Project redo and no
+Interpret redo, at a planned [re-derivation boundary](glossary.md#re-derivation-boundary)
+under matching runner and API binaries. The change rides the next release that redoes
+Project and shares that release's Project redo. Do not mark old rows ready under the new
+hash.
+
+It adds no schema-migration, table, manifest or setting. The manifest-authority fingerprint
+and the compiled watch plan are unchanged, so stamp no Ingest redo.
+
+Before the release is recorded, confirm that the Project redo adopted the new projection
+content hash, then check on Ethereum Mainnet that `GET /v1/names/coathup.eth` serves a
+`registered_at`, a `registration_id` and `ens_v1.expires_at`, and that
+`GET /v1/names/kaaboosd.eth` serves `active` with a `registered_at`.
+
+## Read indexes for history windows and `resolves_to`
+
+The build that adds three read-only btree indexes changes no stored row and no response
+body. Each serves an API read that otherwise scans its whole table:
+
+- History, address-history and events pages with `from_timestamp` or `to_timestamp` map each
+  bound to a block through `chain_lineage_timestamp_idx` on `chain_lineage`.
+- `relation=resolves_to` on `GET /v1/addresses/{address}/names` finds its candidate
+  resources through `project_resource_pointer_namehash_resolver_idx` on
+  `project_resource_pointer`, and the names that reach them through
+  `project_registry_pointer_resource_idx` on `project_registry_pointer`.
+
+[Table ownership](storage.md#table-ownership) lists each index with the statement it
+serves.
+
+- Neither content hash rotates. The baselines and schema-migrations are inputs of neither
+  hash. The served statements are in files that are inputs of neither, and the Rust change
+  only names them for their plan tests. No redo is needed. The change ships as an image
+  swap plus the schema-migration.
+- It adds no table, manifest or setting. The manifest-authority fingerprint and the compiled
+  watch plan are unchanged, so stamp no Ingest redo.
+
+Schema-migration `20261028120000_serving_read_indexes.sql` installs the three indexes. An
+index that already exists under its name, with the reviewed definition, is adopted without a
+build and without a lock on its table. This covers an index an operator created
+concurrently under the same name before the release. A missing index is built with an
+ordinary `CREATE INDEX`, which holds a SHARE lock on its table until the schema-migration
+commits and blocks the table's writers. Apply the schema-migration with the phase runner,
+redo processes and API stopped, with the same `lock_timeout`, `statement_timeout` and retry
+procedure as the other index schema-migrations and `--target-version 20261028120000`.
+
+On a large initialized database, prebuild the missing indexes concurrently first, outside a
+transaction. The phase runner and API can keep running while they build. The
+schema-migration then finds them by name and skips the builds:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS chain_lineage_timestamp_idx
+    ON bigname_phase.chain_lineage (chain_id, block_timestamp, block_number);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS project_resource_pointer_namehash_resolver_idx
+    ON bigname_phase.project_resource_pointer (chain_id, namehash, resolver_address);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS project_registry_pointer_resource_idx
+    ON bigname_phase.project_registry_pointer (chain_id, resource_id);
+```
+
+`IF NOT EXISTS` matches the index name only. An interrupted concurrent build leaves an
+invalid index. The schema-migration checks all three names before its own builds and again
+after them. It refuses a name that is not an index, is on another table, is not valid and
+ready, or has another definition, and its error names the index. Check the same things
+yourself after each concurrent build, so the schema-migration does not stop inside the
+maintenance window:
+
+```sql
+SET search_path = pg_catalog;
+SELECT c.relname, c.relkind, i.indrelid::regclass, i.indisvalid, i.indisready,
+       pg_get_indexdef(i.indexrelid)
+FROM pg_class AS c
+LEFT JOIN pg_index AS i ON i.indexrelid = c.oid
+WHERE c.relnamespace = 'bigname_phase'::regnamespace
+  AND c.relname IN (
+      'chain_lineage_timestamp_idx',
+      'project_resource_pointer_namehash_resolver_idx',
+      'project_registry_pointer_resource_idx');
+RESET search_path;
+```
+
+Each row has `relkind` `i`, its own table as `indrelid`, and `indisvalid` and `indisready`
+true. The definitions must be exactly these lines, which are the text the schema-migration
+compares:
+
+```text
+CREATE INDEX chain_lineage_timestamp_idx ON bigname_phase.chain_lineage USING btree (chain_id, block_timestamp, block_number)
+CREATE INDEX project_resource_pointer_namehash_resolver_idx ON bigname_phase.project_resource_pointer USING btree (chain_id, namehash, resolver_address)
+CREATE INDEX project_registry_pointer_resource_idx ON bigname_phase.project_registry_pointer USING btree (chain_id, resource_id)
+```
+
+A missing index has no row. The schema-migration then builds it under the SHARE lock, so
+build it concurrently first.
+
+The remedy depends on the refusal:
+
+- A name that is not an index: remove or rename that relation, then build the index.
+- An index of the name on another table, or one that is not valid and ready: drop it with
+  `DROP INDEX CONCURRENTLY bigname_phase.<index name>`, then build it again with the
+  statement above.
+- Another definition: the error prints the definition it found and the one it expects.
+  Drop the index the same way and build it again with the statement above.
+
+Before any drop, confirm in `pg_stat_progress_create_index` that no build of the index is
+still running. Then run the schema-migrations again.
+
+Ingest writes one more btree entry for each block it stores. Project writes one more for
+each resource pointer and registry pointer it stores. Interpret writes one more for each
+readable, active name surface whose raw name is at most 2000 bytes.
+
+## Inconsistent logs from undeclared emitters are skipped
+
+The build that skips a well-formed ENSv2 registry log that contradicts itself or its emitter's
+earlier logs, when no manifest declares the emitter
+([table ownership](storage.md#table-ownership)), changes the ENSv2 registry adapter, the skip
+decision and the interpretation of a block that announces a registry in `crates/adapters/src`. It rotates the
+[interpreter content hash](glossary.md#interpreter-content-hash) for every chain. The
+[projection content hash](glossary.md#projection-content-hash) moves with it.
+
+What changes:
+
+- Interpret no longer stops a chain on such a log. Before, one `LabelRegistered` whose label
+  did not hash to its `labelHash` from any contract that had emitted `RegistryCreated()`
+  failed the Interpret phase until an operator intervened. Now the log is skipped and the
+  chain keeps up.
+- The skipped log writes one `interpret_decode_skips` row whose `decode_context` starts with
+  `inconsistent`, logs one warning and counts in
+  `phase_runner_interpret_inconsistent_log_skips_total`
+  ([pipeline monitoring](runbooks/pipeline-monitoring.md#interpret-inconsistent-log-skips)).
+- Served data can change only where a chain holds such a log, or in a block that admits a
+  registry or a resolver (`RegistryCreated`, `ResolverCreated`, `ProxyDeployed` or `Upgraded`):
+  the admitted contract's logs in the block now run in Ethereum order as if it had been
+  admitted at the block's start. A manifest-declared emitter still stops on the same log.
+- Every block that admits a catalog entry not already live is interpreted twice, so Interpret
+  does that block's work twice. That includes a later block that announces an admitted
+  contract again, such as a proxy's `Upgraded` naming a declared implementation once more.
+  Every other block is interpreted once.
+
+Every chain needs a full-history Interpret redo, then the stamped Project redo it installs,
+at a planned [re-derivation boundary](glossary.md#re-derivation-boundary) under matching
+runner and API binaries. The change shares the release's one Interpret and Project redo
+pair with its other hash-rotating changes. Do not mark old rows ready under the new hash.
+
+It adds no schema-migration, table, manifest or setting. The manifest-authority fingerprint
+and the compiled watch plan are unchanged, so stamp no Ingest redo.
+
+## ENSv1→ENSv2 migration of a lease with no known holder
+
+The build that reconciles the unwrapped ENSv1→ENSv2 migration of a `.eth` lease bigname first
+learned of from a legacy-controller `NameRenewed`
+([storage](storage.md#ensv1ensv2-correlation-visibility)) changes the migration proof in
+`crates/adapters/src`. It rotates the
+[interpreter content hash](glossary.md#interpreter-content-hash) for every chain. The
+[projection content hash](glossary.md#projection-content-hash) moves with it.
+
+What changes for names:
+
+- Interpret no longer stops at such a migration with "leaves 1 ENSv1 bindings open at its
+  predecessor cleanup". The name serves its ENSv2 registration after the migration block, like a
+  name with a known holder.
+- Such a lease records the zero address as its holder. The proof now skips only its holder
+  comparison for that lease, and checks every other clause. The writer's stop is unchanged.
+- A migration of such a lease that had already moved on the BaseRegistrar, or that went through
+  the NameWrapper, is unchanged.
+- Each unwrapped boundary that derives without the proof logs a warning,
+  `unwrapped ENSv1→ENSv2 migration boundary derives without its cleanup proof`, with a
+  `clause` field naming the check that refused it.
+
+These rows arrive through re-derivation, not through an in-place change. Every chain needs a
+full-history Interpret redo, then the Project redo it installs, at a planned
+[re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+binaries. A Project redo alone does not apply it. The change rides the next re-derivation
+release and shares that release's one Interpret and Project redo pair with its other
+hash-rotating changes. Do not mark old rows ready under the new hash.
+
+It adds no schema-migration, table, manifest or setting. The manifest-authority fingerprint
+and the compiled watch plan are unchanged, so stamp no Ingest redo.
+
+## Wrapper expiry from a renewal that leaves the lease expired
+
+The build that derives a wrapped `.eth` name's NameWrapper expiry from a wrapped-controller
+renewal only when the renewed lease is later than the block timestamp
+([architecture](architecture.md)) changes `crates/adapters/src`. It rotates the
+[interpreter content hash](glossary.md#interpreter-content-hash) for every chain. The
+[projection content hash](glossary.md#projection-content-hash) moves with it.
+
+What changes for names:
+
+- A renewal that leaves the lease expired, such as `ETHRenewerV1.syncWrapper`'s
+  `renew(label, 0)` on a name in grace or a renewal in grace too short to reach the block time,
+  no longer moves the stored wrapper expiry. `NameWrapper.renew` writes nothing in that case,
+  because `BaseRegistrar.ownerOf` reverts unless the lease ends after the block timestamp.
+  (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registrar/ETHRenewerV1.sol:L106-L112 @ ens_v2_sepolia_20260629@ccaeb58)
+  (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L318-L330 @ ens_v1@91c966f)
+  (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L71-L76 @ ens_v1@91c966f)
+- An emancipated or locked name whose stored wrapper expiry has passed while its lease is in
+  grace serves the lapsed-wrapper shape: no `owner` or `manager`, `ens_v1.wrapper_state`
+  `lapsed`, and `ens_v1.wrapper_expires_at` equal to the NameWrapper's own stored expiry. Its
+  `status` and lease dates are unchanged.
+- A renewal that brings the lease back still moves the wrapper expiry to the new lease plus the
+  grace period.
+
+These rows arrive through re-derivation, not through an in-place change. Every chain needs a
+full-history Interpret redo, then the Project redo it installs, at a planned
+[re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+binaries. A Project redo alone does not apply it. The change rides the next re-derivation
+release and shares that release's one Interpret and Project redo pair with its other
+hash-rotating changes. Do not mark old rows ready under the new hash.
+
+It adds no schema-migration, table, manifest or setting. The manifest-authority fingerprint
+and the compiled watch plan are unchanged, so stamp no Ingest redo.
+
+## A resolver's classification change recomposes only the names that read it
+
+The build that narrows which names a resolver's classification change recomposes
+(see [owned key families](projections.md#owned-key-families)) changes one
+Project statement, `project:families.resolution_paths.prepare`.
+
+- A name whose ENSv1 registry pointer names the changed resolver reads it as its
+  own pointer. It recomposes itself and the `.eth` names under it that read
+  that pointer: names of three or more labels with no resolver of their own.
+  Before, it recomposed every name under it, so a change of the resolver `eth`
+  points at recomposed every `.eth` name.
+- The same holds for an ENSv1 resource pointer at the resolver, which one ENSv1
+  `ResolverChanged` writes beside the registry pointer.
+- A name whose ENSv2 resource pointer names the resolver, or that also has
+  another change in the publication, still recomposes every name under it.
+- Which names Project recomposes in each batch changes, not what they serve.
+  Stored rows and API responses are the same as before.
+- The statement is in `crates/project/src`, an input of the
+  [projection content hash](glossary.md#projection-content-hash) only. That hash
+  rotates for every chain. The
+  [interpreter content hash](glossary.md#interpreter-content-hash) does not.
+  Every chain needs one full-range Project redo and no Interpret redo, at a
+  planned [re-derivation boundary](glossary.md#re-derivation-boundary) under
+  matching runner and API binaries. The change rides the next release that
+  redoes Project and shares that release's Project redo.
+- It adds no table, schema-migration, manifest or setting. The
+  manifest-authority fingerprint and the compiled watch plan are unchanged, so
+  stamp no Ingest redo.
+
+## Registry implementations read from the migration manifest
+
+The build that reads the supported ENSv2 registry implementations from the active migration
+manifest ([registry implementation declarations](manifests.md#registry-implementation-declarations))
+removes the per-epoch implementation tables from `crates/adapters/src` and from the storage
+families' registry support. The two implementation roles become repeatable, so a manifest
+can declare several pairs, each from its own start block. The migration controllers are
+read by the range that holds each transaction's block. The build moves the
+`ens_v2_mainnet_20261002` pin to namechain `4f47cbcc`, which records the 2026-10-23 and
+2026-10-26 mainnet redeploys, and the mainnet migration manifest declares the
+2026-10-26 set ([mainnet deployment](mainnet-deployment.md)).
+
+- Both hashes rotate for every chain. The manifest crate and the adapter files are inputs
+  of the [interpreter content hash](glossary.md#interpreter-content-hash), and the manifest
+  crate and storage registry support are inputs of the
+  [projection content hash](glossary.md#projection-content-hash). Every chain needs a
+  full-history Interpret redo, then the Project redo it installs, at a planned
+  [re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and
+  API binaries. The change rides the next full re-derivation release and shares its
+  Interpret and Project redo pair.
+- The mainnet migration manifest declares new addresses for the locked migration
+  controller, the migration helper and both registry implementations. The earlier ones leave
+  the manifest and are treated as never declared. Manifest synchronization records a
+  [manifest-authority marker](glossary.md#manifest-authority-marker) on mainnet and stamps
+  a required Ingest redo from block `26277137`, the earliest new declaration's start
+  ([watch-plan widening](manifests.md#mandatory-historical-fetch-after-watch-plan-widening)).
+  Complete that Ingest redo, then the full-history Interpret redo with
+  `--attest-watch-set-coverage`, then the Project redo it installs, before the matching
+  API serves. Sepolia changes no manifest and gets no marker and no Ingest redo.
+- Schema-migration `20261027150000_registry_permission_departure_index.sql` installs one
+  read-only normalized-event index, `normalized_events_registry_departure_idx`, the
+  upgrade-disqualifier probe for every declared implementation. A populated
+  `normalized_events` requires it. Before applying the migration on an initialized
+  database, run
+  [`ops/registry-permission-indexes/install.sql`](../ops/registry-permission-indexes/install.sql)
+  outside a transaction, following its
+  [prebuild, headroom and recovery instructions](../ops/registry-permission-indexes/README.md).
+  The schema-migration validates the index, refuses a populated table without it or with
+  another definition, then adopts it without a rebuild. Empty schemas build it directly.
+  `ops/walk-index-set/drop.sql` drops it with the other Project and API indexes, and its
+  `install.sql` rebuilds it. The four earlier per-implementation departure indexes stay
+  in place and are no longer read.
+- It adds no table or setting.
+
+After the redo, check on mainnet that a registry the factory created through the declared
+WrapperRegistry implementation lists its parent owner's grants on
+[`GET /v1/permissions`](api-v1-routes.md#get-v1permissions).
+
+## A `.eth` lease's holder owns the name whatever the registry owner is
+
+The build that serves a live BaseRegistrar lease's token holder as `owner` when the name's
+registry owner is zero, and that omits `owner` and `manager` whenever a name serves `status`
+`released` ([projections](projections.md#exact-name-projection), ownerless registry), changes
+the lifecycle composition and the name relations Project stores
+(`crates/storage/src/families/control/lifecycle/`, `crates/storage/src/families/name/`,
+`crates/storage/src/families/records/`, `crates/storage/src/address_names/`). It rotates the
+[projection content hash](glossary.md#projection-content-hash) for every chain. The
+[interpreter content hash](glossary.md#interpreter-content-hash) does not rotate.
+
+What changes for names:
+
+- A `.eth` second-level name whose registry owner is zero and that has an
+  [implied lease](glossary.md#implied-lease) serves the lease's token holder as `owner`, its
+  arm's `authority` (`ens_v1`, or `ens_v0` while only the 2017 registry records the node), and
+  no `manager` or registry owner. It is listed for the holder under `owner`, in address names
+  and in batch lookup, and it matches that `authority` filter. Before, it served no owner and
+  no authority and was listed for nobody.
+- A name the registrar schedule or a lapsed ENSv2 reservation released, while no release of its
+  lease is retained, serves no `owner` or `manager` and is listed for neither. Before, it served
+  `released` with the last owner.
+
+These rows arrive through re-derivation. Every chain needs one full-range Project redo and no
+Interpret redo, at a planned [re-derivation boundary](glossary.md#re-derivation-boundary)
+under matching runner and API binaries. The change rides the next release that redoes
+Project and shares that release's Project redo. Do not mark old rows ready under the new
+hash.
+
+## ENSv2 registry resolver edges only while reachable
+
+The build that gates an ENSv2 registry's resolver pointers on its reachability
+([architecture](architecture.md#discovery-graph)) changes `crates/adapters/src`. It rotates the
+[interpreter content hash](glossary.md#interpreter-content-hash) for every chain. The
+[projection content hash](glossary.md#projection-content-hash) moves with it.
+
+What changes:
+
+- A registry that announces itself with `RegistryCreated()` and that nothing reachable mounts
+  no longer opens `resolver` discovery edges. The resolvers it points at get no classification
+  row, no Project work block and no name selection from it.
+- When a reachable registry mounts it, each of its tokens with a resolver opens its edge in the
+  mount block. The entries it held before the mount serve from there, as before.
+- When it loses its last mount path, its edges close in that block, or at the start of the block
+  where the expiry is first seen. When an expiry makes it reachable, because the entry its parent
+  claim names expired and a reachable mount takes over, its edges open at the start of that block.
+- A registry that stays reachable keeps byte-identical edges.
+
+A later change to the ENSv2 suffix anchors, from a manifest's `[[roots]]` or a declared ENSv2
+registry, does not rotate the interpreter content hash. Plan a re-derivation from the first block
+the change affects. Interpret re-derives names under the new anchors, but it does not open or close
+the resolver edges of registries whose reachability the change moves.
+
+The announcement admission itself is unchanged, so the watch plan is too. Every announcement is
+read from all emitters, so one Interpret pass admits all the announcements in its range, one
+Ingest repair fetches their logs, and a resolver they announce adds at most one more. The
+discovery repair loop's pass limit bounds those kinds of repair, not the number of admitted
+addresses.
+
+These rows arrive through re-derivation, not through an in-place change. Every chain needs a
+full-history Interpret redo, then the Project redo it installs, at a planned
+[re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+binaries. The change shares the release's one Interpret and Project redo pair with its other
+hash-rotating changes. Do not mark old rows ready under the new hash.
+
+It adds no schema-migration, table, manifest or setting. The manifest-authority fingerprint
+and the compiled watch plan are unchanged, so stamp no Ingest redo.
+
+## An ENSv1 name with no pointer on its selected resource serves its registry resolver
+
+The build that serves the node's ENSv1 registry pointer as `resolver`, and that resolver's
+records, for an `ens_v1` name whose selected resource carries no pointer of its own
+([projections](projections.md#an-ensv1-name-serves-the-resolver-its-registry-record-holds)),
+changes the composed resolver and the record inventory Project stores
+(`crates/storage/src/families/name/serving.rs`,
+`crates/storage/src/families/records/serving.rs`,
+`crates/storage/src/families/records/inventory_selection.rs`). It rotates the
+[projection content hash](glossary.md#projection-content-hash) for every chain. The
+[interpreter content hash](glossary.md#interpreter-content-hash) does not rotate.
+
+What changes for names:
+
+- A name such as a legacy `.eth` name whose registry `NewResolver` sits on another resource of
+  its node, or carries no name, serves the registry's resolver and its records on name detail,
+  lookup, the records route and the name lists. Before, it served a null `resolver` with no
+  reason while `ens_v1.resolver` named one.
+- `relation=resolves_to` lists such a name under an address its registry resolver holds for
+  the node.
+- Such a name whose registry pointer is a clear serves a null `resolver` with the clear as its
+  latest event. Before, it served no latest event.
+
+These rows arrive through re-derivation. Every chain needs one full-range Project redo and no
+Interpret redo, at a planned [re-derivation boundary](glossary.md#re-derivation-boundary)
+under matching runner and API binaries. The change rides the next release that redoes
+Project and shares that release's Project redo. Do not mark old rows ready under the new
+hash.
+
+It adds no schema-migration, table, manifest or setting. The manifest-authority fingerprint
+and the compiled watch plan are unchanged, so stamp no Ingest redo.
+
+## The ENSV2Resolver is declared and not projected
+
+The mainnet ENSv2 resolver manifest declares the ENSV2Resolver
+`0x3071ad643ce4ed8b3d67b289845b45db82b068a4` from block `26216293`, with role `ensv2_resolver`
+([ENSV2Resolver declaration](manifests.md#ensv2resolver-declaration)). Project files the
+address under that declaration as unsupported, with `composite_resolver_not_projected`. It is
+the ENSv1 `eth` node's resolver, and a handful of names point at it. Their records stay
+withheld, and only the reason changes, from `resolver_not_declared`. No resolution outcome
+changes. The resolver's own summary moves to the ENSv2 resolver family and manifest.
+
+- The [projection content hash](glossary.md#projection-content-hash) rotates for every chain.
+  The [interpreter content hash](glossary.md#interpreter-content-hash) does not: the change
+  touches no `[[abi.events]]` block and no interpret-side source. The change rides the next
+  full re-derivation release and shares its Interpret and Project redo pair. A Project redo
+  alone does not apply it.
+- The manifest is edited in place as version 1, so it keeps its `manifest_id`, and no
+  supported row is re-stamped. Manifest synchronization records a
+  [manifest-authority marker](glossary.md#manifest-authority-marker) on mainnet and stamps a
+  required Ingest redo from block `26216293`, the declaration's start
+  ([watch-plan widening](manifests.md#mandatory-historical-fetch-after-watch-plan-widening)).
+  The contract's deployed ABI declares no event, so it emits none of the family's events and
+  that fetch returns no log.
+  (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ENSV2Resolver.json:L3-L548 @ ens_v2_mainnet_20261002@4f47cbcc)
+  Complete it before the Interpret redo, as for any marker. Sepolia changes no manifest and
+  gets no marker and no Ingest redo.
+- Schema-migration `20261102120000_project_resolver_classification_reason_comment.sql`
+  replaces the comment on `project_resolver_classification.unsupported_reason` so it names the
+  new reason. It changes no column, index or row, and needs no preparation.
+- It adds no table or setting.
+
+After the redo, check on mainnet that the address's `project_resolver_classification` row is
+`ens_v2_resolver_l1` / `ensv2_resolver`, `unsupported`, with `composite_resolver_not_projected`.
+
+## Numeric BaseRegistrar lifecycle on Mainnet
+
+The build that interprets the BaseRegistrar's own numeric `NameRegistered` and `NameRenewed` on
+the Mainnet profile, except the BaseRegistrar call of an admitted controller event of the same
+kind for the same node later in the transaction ([manifests](manifests.md#ens-mainnet),
+[storage semantics](storage.md)) changes `crates/adapters/src` and
+`manifests/mainnet/ethereum/ens/ens_v1_registrar_l1/v1.toml`. It
+rotates the [interpreter content hash](glossary.md#interpreter-content-hash) for every chain.
+
+What changes for names:
+
+- A name the January 2020 registrar migration moved has its lease from the migration's own
+  transaction, named by its namehash whether or not its label is known. A later label import or
+  label-bearing event renames it on read and re-keys nothing.
+- A migrated name never renewed since is `expired` in grace and `released` after it, with no
+  `owner` or `manager`, like any other lapsed `.eth` name. Before, it served `active` with its
+  registry owner and no expiry.
+- A migrated name that is still live serves the same `owner`, `manager`, `expires_at` and
+  `registered_at` as before. Its selected binding is now the lease, and its address-name history
+  shows the migration contract as a registrant for the length of the migration transaction.
+- A registration or renewal through a controller this profile does not admit now keeps its lease
+  and expiry.
+- A registration or renewal through an admitted controller is interpreted exactly as before. The
+  controller's event owns it, and the numeric event in its transaction derives nothing.
+- After the ENSv2 activation, a renewal through the ENSv1 renewal bridge has no admitted
+  controller event, so its numeric `NameRenewed` renews the ENSv1 lease, as on Sepolia. The
+  lease's rows change under a name the ENSv2 arm decides, and what that name serves does not.
+- A Graveyard cleanup is still skipped and opens no lease.
+
+The manifest-authority fingerprint changes on Ethereum Mainnet. The registrar manifest now
+declares the lifecycle events of the two numeric events. Synchronization records a
+[manifest-authority marker](glossary.md#manifest-authority-marker), so Mainnet needs the
+token-attested full-range Interpret redo and the downstream stamped Project redo described under
+[phase-runner configuration](#phase-runner-configuration). The same event signatures, emitter and
+start block are watched, so the compiled watch plan is unchanged and no Ingest redo is needed.
+
+These rows arrive through re-derivation, not through an in-place change. Every chain needs a
+full-history Interpret redo, then the Project redo it installs, at a planned
+[re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+binaries. The one redo per chain discharges both the hash rotation and the marker. The change
+rides the next re-derivation release and shares that release's one Interpret and Project redo
+pair with its other hash-rotating changes. Do not mark old rows ready under the new hash.
+
+It adds no schema-migration, table or setting.
+
+## Prefix bucket indexes for search
+
+The build that bounds a short-prefix `GET /v1/search` by its page changes how a dense class
+reads its candidates. A dense class is a [search document](storage.md#durable-search-data)
+class whose postings exceed 1,024 for every term of the prefix.
+
+- Before, such a class walked the whole name order from its first entry, or from the
+  cursor, and filtered each entry by the prefix. A one- or two-character prefix read every
+  name that sorts before it on the first page.
+- It now reads the bucket of the first one, two or three characters of the prefix, from
+  the cursor, in page order, and stops at the page limit. A longer prefix reads the
+  three-character bucket and filters it. The statements are
+  `storage:families.name.search_candidates.prefix1` to `prefix3`
+  ([table ownership](storage.md#table-ownership)).
+- Contains and exact searches, and prefixes with a term of 1,024 postings or fewer, read
+  as before. Responses, their order and their cursors do not change.
+- Neither content hash rotates. `crates/storage/src/families/search_dictionary.rs` and
+  `search_dictionary/candidates.rs` are serving reads outside both hashes, and the baselines
+  and schema-migrations are inputs of neither. No redo is needed. The change ships as an
+  API image swap plus the schema-migration.
+- It adds no table, manifest or setting. The manifest-authority fingerprint and the compiled
+  watch plan are unchanged, so stamp no Ingest redo.
+
+Schema-migration `20261029120000_search_prefix_bucket_indexes.sql` installs three read-only
+btree indexes on `name_search_documents`. An index that already exists under its name, with
+the reviewed definition, is adopted without a build and without a lock on the table. A
+missing index is built with an ordinary `CREATE INDEX`, which holds a SHARE lock on
+`name_search_documents` until the schema-migration commits and blocks Interpret's writes to
+it. Apply the schema-migration with the phase runner, redo processes and API stopped, with
+the same `lock_timeout`, `statement_timeout` and retry procedure as the other index
+schema-migrations and `--target-version 20261029120000`.
+
+On a large initialized database, prebuild the indexes concurrently first, outside a
+transaction. The phase runner and API can keep running while they build, and the new API
+image reads them as soon as it serves. The schema-migration then finds them by name and
+skips the builds:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS name_search_documents_prefix1_idx
+    ON bigname_phase.name_search_documents
+    (spelling_class, left(name, 1), name, namespace, namehash)
+    WHERE spelling_class IN (0, 1);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS name_search_documents_prefix2_idx
+    ON bigname_phase.name_search_documents
+    (spelling_class, left(name, 2), name, namespace, namehash)
+    WHERE spelling_class IN (0, 1);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS name_search_documents_prefix3_idx
+    ON bigname_phase.name_search_documents
+    (spelling_class, left(name, 3), name, namespace, namehash)
+    WHERE spelling_class IN (0, 1);
+```
+
+Then analyze the table. An expression index has no statistics until the table is analyzed:
+
+```sql
+ANALYZE bigname_phase.name_search_documents;
+```
+
+`IF NOT EXISTS` matches the index name only. An interrupted concurrent build leaves an
+invalid index. The schema-migration checks all three names before its own builds and again
+after them. It refuses a name that is not an index, is on another table, is not valid and
+ready, or has another definition, and its error names the index. Check the same things
+yourself after each concurrent build, so the schema-migration does not stop inside the
+maintenance window:
+
+```sql
+SET search_path = pg_catalog;
+SELECT c.relname, c.relkind, i.indrelid::regclass, i.indisvalid, i.indisready,
+       pg_get_indexdef(i.indexrelid)
+FROM pg_class AS c
+LEFT JOIN pg_index AS i ON i.indexrelid = c.oid
+WHERE c.relnamespace = 'bigname_phase'::regnamespace
+  AND c.relname IN (
+      'name_search_documents_prefix1_idx',
+      'name_search_documents_prefix2_idx',
+      'name_search_documents_prefix3_idx');
+RESET search_path;
+```
+
+It must return three rows. Each has `relkind` `i`, `indrelid`
+`bigname_phase.name_search_documents`, and `indisvalid` and `indisready` true. The
+definitions must be exactly these lines, which are the text the schema-migration compares:
+
+```text
+CREATE INDEX name_search_documents_prefix1_idx ON bigname_phase.name_search_documents USING btree (spelling_class, "left"(name, 1), name, namespace, namehash) WHERE (spelling_class = ANY (ARRAY[0, 1]))
+CREATE INDEX name_search_documents_prefix2_idx ON bigname_phase.name_search_documents USING btree (spelling_class, "left"(name, 2), name, namespace, namehash) WHERE (spelling_class = ANY (ARRAY[0, 1]))
+CREATE INDEX name_search_documents_prefix3_idx ON bigname_phase.name_search_documents USING btree (spelling_class, "left"(name, 3), name, namespace, namehash) WHERE (spelling_class = ANY (ARRAY[0, 1]))
+```
+
+A missing index has no row. The schema-migration then builds it under the SHARE lock, so
+build it concurrently first.
+
+The remedy depends on the refusal:
+
+- A name that is not an index: remove or rename that relation, then build the index.
+- An index of the name on another table, or one that is not valid and ready: drop it with
+  `DROP INDEX CONCURRENTLY bigname_phase.<index name>`, then build it again with the
+  statement above.
+- Another definition: the error prints the definition it found and the one it expects.
+  Drop the index the same way and build it again with the statement above.
+
+Before any drop, confirm in `pg_stat_progress_create_index` that no build of the index is
+still running. Then run the schema-migrations again.
+
+Interpret and the verified label-preimage importer write three more btree entries for each
+raw-backed or structural search document of at most 2000 bytes they insert or change.
+
+## A partial index for the Transfer arm of the history handoff probe
+
+The build that adds `normalized_events_v1_transfer_node_idx` changes how history's registry
+handoff read finds a name's registry `Transfer` events. The read runs for history pages with
+`include=data` ([table ownership](storage.md#table-ownership)).
+
+- Before, its two `Transfer` arms read `normalized_events_project_name_node_idx`. Under a
+  top-level node such as `eth` that index holds every second-level name's `NewOwner` events,
+  none of which is a `Transfer`, so the arms read all of them. On a large database the history
+  of such a node failed at the API's statement timeout.
+- The arms now read the new partial index, which holds `Transfer` events only. Responses do
+  not change. The statement in `crates/storage/src/history/registry_handoffs.rs` is unchanged.
+- Neither content hash rotates. The baseline and the schema-migration are inputs of neither,
+  and no hashed file changes. No redo is needed. The change ships as an image swap plus the
+  schema-migration.
+- It adds no table, manifest or setting. The manifest-authority fingerprint and the compiled
+  watch plan are unchanged, so stamp no Ingest redo.
+
+Schema-migration `20261102130000_normalized_events_v1_transfer_node_index.sql` installs the
+index. Where an index of that name already exists, valid and ready, with the reviewed
+definition, the schema-migration adopts it without a build and without a lock, so it is a
+no-op on a database where the index was already built by hand with the statement below. An
+empty `normalized_events` builds it directly. A populated table without it is refused, so on
+an initialized database prebuild it concurrently first, outside a transaction. The phase
+runner and API can keep running while it builds, and the API reads it as soon as it is
+valid:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS normalized_events_v1_transfer_node_idx
+    ON bigname_phase.normalized_events (chain_id, (namespace || ':' || lower(after_state ->> 'node')), block_number)
+    INCLUDE (normalized_event_id)
+    WHERE event_kind = 'AuthorityTransferred'
+      AND source_family IN ('ens_v1_registry_l1', 'basenames_base_registry')
+      AND after_state ->> 'source_event' = 'Transfer'
+      AND canonicality_state IN ('canonical', 'safe', 'finalized');
+ANALYZE bigname_phase.normalized_events;
+```
+
+`IF NOT EXISTS` matches the index name only, and an interrupted concurrent build leaves an
+invalid index. Check the index after the build:
+
+```sql
+SET search_path = pg_catalog;
+SELECT c.relkind, i.indrelid::regclass, i.indisvalid, i.indisready,
+       pg_get_indexdef(i.indexrelid)
+FROM pg_class AS c
+LEFT JOIN pg_index AS i ON i.indexrelid = c.oid
+WHERE c.relnamespace = 'bigname_phase'::regnamespace
+  AND c.relname = 'normalized_events_v1_transfer_node_idx';
+RESET search_path;
+```
+
+It must return one row with `relkind` `i`, `indrelid` `bigname_phase.normalized_events`, and
+`indisvalid` and `indisready` true. The definition must be exactly this line, which is the
+text the schema-migration compares:
+
+```text
+CREATE INDEX normalized_events_v1_transfer_node_idx ON bigname_phase.normalized_events USING btree (chain_id, (((namespace || ':'::text) || lower((after_state ->> 'node'::text)))), block_number) INCLUDE (normalized_event_id) WHERE ((event_kind = 'AuthorityTransferred'::text) AND (source_family = ANY (ARRAY['ens_v1_registry_l1'::text, 'basenames_base_registry'::text])) AND ((after_state ->> 'source_event'::text) = 'Transfer'::text) AND (canonicality_state = ANY (ARRAY['canonical'::bigname_phase.canonicality_state, 'safe'::bigname_phase.canonicality_state, 'finalized'::bigname_phase.canonicality_state])))
+```
+
+The schema-migration refuses a name that is not an index, an index on another table or one
+that is not valid and ready, and another definition. Its error names the index and, for
+another definition, prints the definition it found and the one it expects. The recovery
+steps:
+
+- A name that is not an index: remove or rename that relation, then build the index with the
+  statement above.
+- Any other refusal: confirm in `pg_stat_progress_create_index` that no build of the index is
+  still running, drop it with
+  `DROP INDEX CONCURRENTLY bigname_phase.normalized_events_v1_transfer_node_idx`, then build
+  it again with the statement above.
+
+Then run the schema-migrations again. `ops/walk-index-set/drop.sql` drops the index with the
+other Project and API indexes, and its `install.sql` rebuilds it.
+
+## A partial index for the registry role counts
+
+The build that adds `normalized_events_registry_roles_idx` changes how a registry's role
+counts are read. The registry detail route and its labels route read them with
+`include=counts` ([table ownership](storage.md#table-ownership)).
+
+- Before, the statement in `apps/api/src/v2/registries/role_counts.rs` read
+  `normalized_events_emitter_history_idx`, which holds every event a registry emitted, and
+  dropped every row that was not a role change. For a registry with a long history the counts
+  could fail at the API's statement timeout.
+- The statement now reads the new partial index, which holds the registry role changes only.
+  Responses do not change. The statement is unchanged.
+- Neither content hash rotates. The baseline and the schema-migration are inputs of neither,
+  and no hashed file changes. No redo is needed. The change ships as an image swap plus the
+  schema-migration.
+- It adds no table, manifest or setting. The manifest-authority fingerprint and the compiled
+  watch plan are unchanged, so stamp no Ingest redo.
+
+Schema-migration `20261102140000_normalized_events_registry_roles_index.sql` installs the
+index. Where an index of that name already exists, valid and ready, with the reviewed
+definition, the schema-migration adopts it without a build and without a lock, so it is a
+no-op on a database where the index was already built by hand with the statement below. An
+empty `normalized_events` builds it directly. A populated table without it is refused, so on
+an initialized database prebuild it concurrently first, outside a transaction. The phase
+runner and API can keep running while it builds, and the API reads it as soon as it is
+valid:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS normalized_events_registry_roles_idx
+    ON bigname_phase.normalized_events (
+        chain_id,
+        lower(raw_fact_ref ->> 'emitting_address'),
+        resource_id,
+        lower(after_state ->> 'subject'),
+        block_number DESC,
+        transaction_index DESC NULLS LAST,
+        log_index DESC NULLS LAST,
+        normalized_event_id DESC
+    )
+    WHERE source_family IN ('ens_v2_root_l1', 'ens_v2_registry_l1')
+      AND event_kind IN ('PermissionChanged', 'RootPermissionChanged')
+      AND after_state ->> 'source_event' = 'EACRolesChanged'
+      AND resource_id IS NOT NULL
+      AND after_state ->> 'subject' IS NOT NULL
+      AND consumer_visibility = 'activated'
+      AND canonicality_state IN ('canonical', 'safe', 'finalized');
+ANALYZE bigname_phase.normalized_events;
+```
+
+`ops/walk-index-set/install.sql` also builds it, together with any other index of the walk
+index set that is missing. The statement above builds this one only.
+
+`IF NOT EXISTS` matches the index name only, and an interrupted concurrent build leaves an
+invalid index. Check the index after the build:
+
+```sql
+SET search_path = pg_catalog;
+SELECT c.relkind, i.indrelid::regclass, i.indisvalid, i.indisready,
+       pg_get_indexdef(i.indexrelid)
+FROM pg_class AS c
+LEFT JOIN pg_index AS i ON i.indexrelid = c.oid
+WHERE c.relnamespace = 'bigname_phase'::regnamespace
+  AND c.relname = 'normalized_events_registry_roles_idx';
+RESET search_path;
+```
+
+It must return one row with `relkind` `i`, `indrelid` `bigname_phase.normalized_events`, and
+`indisvalid` and `indisready` true. The definition must be exactly this line, which is the
+text the schema-migration compares:
+
+```text
+CREATE INDEX normalized_events_registry_roles_idx ON bigname_phase.normalized_events USING btree (chain_id, lower((raw_fact_ref ->> 'emitting_address'::text)), resource_id, lower((after_state ->> 'subject'::text)), block_number DESC, transaction_index DESC NULLS LAST, log_index DESC NULLS LAST, normalized_event_id DESC) WHERE ((source_family = ANY (ARRAY['ens_v2_root_l1'::text, 'ens_v2_registry_l1'::text])) AND (event_kind = ANY (ARRAY['PermissionChanged'::text, 'RootPermissionChanged'::text])) AND ((after_state ->> 'source_event'::text) = 'EACRolesChanged'::text) AND (resource_id IS NOT NULL) AND ((after_state ->> 'subject'::text) IS NOT NULL) AND (consumer_visibility = 'activated'::text) AND (canonicality_state = ANY (ARRAY['canonical'::bigname_phase.canonicality_state, 'safe'::bigname_phase.canonicality_state, 'finalized'::bigname_phase.canonicality_state])))
+```
+
+The schema-migration refuses a name that is not an index, an index on another table or one
+that is not valid and ready, and another definition. Its error names the index and, for
+another definition, prints the definition it found and the one it expects. The recovery
+steps:
+
+- A name that is not an index: remove or rename that relation, then build the index with the
+  statement above.
+- Any other refusal: confirm in `pg_stat_progress_create_index` that no build of the index is
+  still running, drop it with
+  `DROP INDEX CONCURRENTLY bigname_phase.normalized_events_registry_roles_idx`, then build it
+  again with the statement above.
+
+Then run the schema-migrations again. `ops/walk-index-set/drop.sql` drops the index with the
+other Project and API indexes, and its `install.sql` rebuilds it.
+
+## An ordered index for the resolver links page
+
+The build that adds `project_resolver_link_order_idx` changes how
+`GET /v1/resolvers/{chain_id}/{address}/links` reads a resolver's links
+([table ownership](storage.md#table-ownership)).
+
+- Before, the statement in `crates/storage/src/families/topology/collections.rs` rendered every
+  link of the resolver, with its name and link event, then sorted them all to cut one page. It
+  counted the total from the same rendered rows.
+- The page now walks the new index from the cursor and stops at the page size, and only the
+  page's links are rendered. The total counts the resolver's links directly. Rows, order,
+  cursors and totals do not change.
+- Neither content hash rotates. The baseline and the schema-migration are inputs of neither,
+  and the changed statement is in a serving reader, not a hashed file. No redo is needed. The
+  change ships as an image swap plus the schema-migration.
+- It adds no table, manifest or setting. The manifest-authority fingerprint and the compiled
+  watch plan are unchanged, so stamp no Ingest redo.
+
+Roll it out in this order:
+
+1. Prebuild the index with the statement below.
+2. Apply schema-migration `20261103130000_project_resolver_link_order_index.sql`.
+3. Swap the image.
+
+The schema-migration installs the index. Where an index of that name already exists, valid and
+ready, with the reviewed definition, it adopts it without a build and without a lock, so it is
+a no-op on a database where the index was already built by hand with the statement below. An
+empty `project_resolver_link` builds it directly. A populated table without it is refused, so
+on an initialized database prebuild it concurrently first, outside a transaction. The phase
+runner and API can keep running while it builds. The previous image does not read the index,
+and the family step keeps it current like the table's primary key:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS project_resolver_link_order_idx
+    ON bigname_phase.project_resolver_link
+        (chain_id, resolver_address, lpad(record_id, 78, '0'), node)
+    WHERE record_id <> '0';
+ANALYZE bigname_phase.project_resolver_link;
+```
+
+`IF NOT EXISTS` matches the index name only, and an interrupted concurrent build leaves an
+invalid index. Check the index after the build:
+
+```sql
+SET search_path = pg_catalog;
+SELECT c.relkind, i.indrelid::regclass, i.indisvalid, i.indisready,
+       pg_get_indexdef(i.indexrelid)
+FROM pg_class AS c
+LEFT JOIN pg_index AS i ON i.indexrelid = c.oid
+WHERE c.relnamespace = 'bigname_phase'::regnamespace
+  AND c.relname = 'project_resolver_link_order_idx';
+RESET search_path;
+```
+
+It must return one row with `relkind` `i`, `indrelid` `bigname_phase.project_resolver_link`,
+and `indisvalid` and `indisready` true. The definition must be exactly this line, which is the
+text the schema-migration compares:
+
+```text
+CREATE INDEX project_resolver_link_order_idx ON bigname_phase.project_resolver_link USING btree (chain_id, resolver_address, lpad(record_id, 78, '0'::text), node) WHERE (record_id <> '0'::text)
+```
+
+The schema-migration refuses a name that is not an index, an index on another table or one
+that is not valid and ready, and another definition. Its error names the index and, for
+another definition, prints the definition it found and the one it expects. The recovery
+steps:
+
+- A name that is not an index: remove or rename that relation, then build the index with the
+  statement above.
+- Any other refusal: confirm in `pg_stat_progress_create_index` that no build of the index is
+  still running, drop it with
+  `DROP INDEX CONCURRENTLY bigname_phase.project_resolver_link_order_idx`, then build it again
+  with the statement above.
+
+Then run the schema-migrations again. An image swap without the index serves the same
+responses, but each page sorts every link of the resolver first.
+
+## The phase runner rebuilds the indexes drop.sql drops before Project
+
+The build that has the phase runner rebuild the `normalized_events` indexes
+[`ops/walk-index-set/drop.sql`](../ops/walk-index-set/README.md) drops (TYR-457, see
+[walk index set](storage.md#walk-index-set)) changes the runner and adds a read of the drop
+list's catalog state to `bigname-storage`.
+
+- Before, after `drop.sql` an operator had to stop the runner or the one-shot redo while
+  Interpret's last batches ran and run `install.sql`. A missed stop let Project, and the API
+  after it, read without those indexes, and on a large database an API read could exceed
+  `BIGNAME_API_DB_STATEMENT_TIMEOUT_MS`.
+- Now, at every Project entry, the runner builds any index of the list that is missing, and
+  drops and rebuilds one that is not valid and ready, before Project's first batch. It uses
+  `install.sql`'s statements, one at a time with `CREATE INDEX CONCURRENTLY`, then analyzes
+  the table. With every index in place it reads the catalog once and builds nothing.
+- Neither content hash rotates: no hashed file changes. It adds no schema-migration, no
+  manifest change and no redo. It ships as an image swap.
+- It adds two optional settings for the rebuild's connection,
+  `BIGNAME_PHASE_RUNNER_RESTORE_MAINTENANCE_WORK_MEM` and
+  `BIGNAME_PHASE_RUNNER_RESTORE_PARALLEL_MAINTENANCE_WORKERS`. Unset, the server's
+  `maintenance_work_mem` and `max_parallel_maintenance_workers` apply.
+
+The runner's login must own `normalized_events`, as it does when that login ran
+`init-schema`. Check it before the swap:
+
+```sql
+SELECT tableowner = current_user FROM pg_tables
+WHERE schemaname = 'bigname_phase' AND tablename = 'normalized_events';
+```
+
+If any index of the list is missing on a database whose chains are served, run
+`install.sql` by hand before the swap, with the runner still on the old image. The new runner
+then finds every index in place and builds nothing, so Project and Live do not wait.
+
+While the runner builds:
+
+- The chain's Project, and so its Live, wait. Another chain's Project entry waits too, on the
+  rebuild's lock, and then finds the indexes in place.
+- Interpret on another chain keeps running, and the API keeps serving what was published.
+- The runner records loop progress, so a long build does not raise the stale-loop alert.
+- Each build first waits for storage capacity, with the batch loop's ceiling and floor. While
+  either is breached the runner logs
+  `the rebuild of the normalized_events indexes the walk index set scripts drop waits until storage capacity recovers`
+  with `breach_reasons`, `database_size_bytes` and `free_disk_bytes`, and the gauge
+  `phase_runner_walk_index_capacity_blocked{chain}` reads 1. A running Project row is paused
+  meanwhile and resumed after. An idle or completed one records no loop progress, so a long
+  wait raises the stale-loop alert. An invalid leftover is dropped before the wait, which
+  frees the space it holds.
+
+When a build fails:
+
+- A build or drop that fails stops the chain with an error that names the index and the
+  cause. The runner does not retry it in the process: another chain's Project entry stops
+  with the same error instead of building again. The runner stays up until it is stopped.
+- Each start drops the invalid leftover and builds it again, so fix the cause and then restart
+  the runner. A cause that persists stops the chain again with the same error.
+- A name held by another relation is refused and never dropped.
+
+The [walk index set README](../ops/walk-index-set/README.md#the-phase-runners-rebuild) lists
+the log lines and the recovery.
+
+A release that adds an index to the drop list is deployed in this order:
+
+1. The phase runner. On an initialized database it builds the new index at its first Project
+   entry, and after the build logs
+   `every normalized_events index the walk index set scripts drop is in place`. On a served
+   chain that build holds Project and Live for its length, so prefer building the index by
+   hand first with the release's statement while the runner keeps running. The runner then
+   finds it in place, builds nothing and logs no build line.
+2. The schema-migrations, once the runner has logged that line or the operator's build has
+   finished. A schema-migration that installs such an index adopts the valid index the runner
+   or the operator built, without a build. Run while the build is still going, it finds an
+   invalid index under the name and fails its check.
+3. The API, once every index on the list is in place. An API of a release that has the
+   [startup check](#the-api-refuses-to-start-without-the-indexes-dropsql-drops) refuses to
+   start before then. The API and the runner share an image, so keep the API on the previous
+   image until the runner has logged that line or the operator's build has finished, or start
+   it with `BIGNAME_API_WALK_INDEX_SET_CHECK=warn` and unset that after.
+
+## The child listing family and its counts
+
+The build that stores each parent's listed children (TYR-455) adds the child listing family,
+`project_child_listing`, and its counts, `project_child_listing_count`
+(see [child listing](projections.md#child-listing)). Project derives a listed child's
+row from the children relation at every publication, journals it with the other families, and
+keeps each parent's count and each (parent, label registry) count from the same diff. The
+composition pass derives every parent's rows in a children stream after the names stream.
+
+- It needs `20261103120000_project_child_listing.sql`. The schema-migration creates the three
+  tables and their indexes, plus `project_parent_subregistry_address_idx`, which the family step's
+  work list reads. It takes the family marker table in `EXCLUSIVE` mode first and builds that
+  index on a populated table in its own transaction, so apply it in the redo's maintenance window.
+  It resets nothing: the new tables start empty and the redo fills them.
+- Each listing row keeps the label hashes its stored name still spells as `[labelhash]`
+  (`unhealed_labelhashes`), with a GIN index. A preimage observation derives again, by that
+  index, only the rows that hold one of its labels. Those are the labels of the observed name, or
+  the one label an observation with no name carries. The adapter writes such an observation for
+  a label whose full name it does not know yet, such as a label an ENSv2 registry registers before
+  the registry's parent name is known. On mainnet most blocks carry a preimage observation and
+  most labels are unhealed, so selecting by label instead would derive every unspelled name under
+  a shared label, such as every unspelled `.eth` name, at nearly every block.
+- An undo restores the listing rows and counts from the journal like the other families. It then
+  derives the restored rows that still spell a label as `[labelhash]` again at the restored block,
+  and writes only those it spells further, journalling nothing and moving no count. Interpret's
+  redo never removes a label from `label_preimages`, so a row the undone block healed keeps its
+  healed name, as a rebuild at that block spells it.
+- A label first learned on another chain reaches the stored name at this chain's next block
+  once the watermark below has caught up to that chain's finalized block (its safe block when
+  finalized is unset). Until then each block reads about 1,000 of that chain's observations
+  above the watermark, rounded up to whole blocks, so a label can wait about (the observations
+  above the watermark / 1,000) blocks of this chain. A label only the rainbow-table import
+  spells keeps its placeholder in the stored name until a chain observes its preimage: the
+  stored spelling reads chain-observed preimages only, so deriving the row again or a rebuild
+  does not spell it (TYR-339 moves it to the imported form). Served names heal at read time.
+- Each chain keeps, per other chain, the highest block whose preimage observations its family step
+  has read (`project_child_preimage_watermark`), journalled with its block. The watermark never
+  passes the other chain's finalized block (its safe block when finalized is unset), so a reorg of
+  that chain is read again. At that block, each step reads the whole unfinalized tail above it.
+  After the other chain's finalized block moves, a step first catches up to it at about 1,000
+  observations a step, so a label in a tail denser than that can wait those steps. The row keeps
+  the other chain's Interpret revision it was read under, so an Interpret redo of that chain
+  alone, such as a manifest-authority redo, sends the reading back to block 0. It catches up at
+  about 1,000 observations per block of this chain, so a label only that redo revealed reaches
+  this chain's stored names after about (the other chain's `PreimageObserved` rows / 1,000) blocks
+  of this chain. For a large source chain this is thousands of blocks of this chain, hours rather
+  than minutes, so treat a revision change as a maintenance window. Labels already stored keep
+  their names, and served names heal at read meanwhile. The schema-migration creates the table
+  empty. The redo's composition pass starts each watermark at the other chain's highest
+  observation or its finalized block (safe when finalized is unset), whichever is lower, because
+  the pass composes every row from the preimages already stored. A chain with neither block, or
+  with its Interpret redo open, is not started and is read from block 0 at the first step.
+- Apply it before starting the release. The family writer inserts into the new tables, so without
+  them the first family block fails.
+- A block that moves a parent's own facts (its migration state, its ENSv2 subregistry pointer,
+  its surface, its spelling, or an address window of its subregistry) derives that parent's every
+  row in one statement and journals every changed row. Above 100,000 rows the runner logs a
+  `WARN` naming the chain, block, parent and row count, so a large undo journal can be traced to
+  its block.
+- The subnames page, the registry labels page and the child counts read the stored rows.
+  Without the listing and count tables, as without their grant, the API still starts and only
+  those routes fail (next item).
+- The readers need `SELECT` on the listing and count tables. Before restarting an existing API
+  role, apply the grant below on the primary and let it replay on any serving standby. Fresh role
+  setup above already includes it. An API role without it still starts, and logs one `WARN` at
+  startup naming the tables and the routes that read them: the subnames and registry labels
+  pages, and `include=counts` on the name, registry and address-name routes. Until the grant is
+  applied those requests answer `internal_error`, each with one `ERROR` line naming the tables,
+  and every other route serves. Each such read checks the grant in its own snapshot, so applying
+  it needs no restart.
+
+  ```sql
+  GRANT SELECT ON bigname_phase.project_child_listing, bigname_phase.project_child_listing_count
+      TO bigname_api;
+  ```
+- Wire changes:
+  - The `name` sort, and every tie, orders the stored name byte by byte (C collation), where
+    the database collation ordered it before. Names whose byte order differs from that
+    collation's, such as ones with hyphens or non-ASCII characters, can change places.
+  - `order=desc` is the exact reverse of `order=asc`. Children with equal timestamps used to
+    run by name ascending in a descending page, and children with equal names by child
+    identity ascending. Both now run descending.
+  - `q` matches the stored name. It differs from the served name for a label that the
+    rainbow-table import alone spells, until a chain observes its preimage (TYR-339), and
+    for one another chain observed while this chain's watermark for that chain lags behind
+    its finalized block (its safe block when finalized is unset), for about (the observations
+    above the watermark / 1,000) blocks of this chain. Such a child serves healed but sorts
+    and matches by its placeholder.
+  - A name longer than 2,000 bytes sorts by its first 500 characters, then child identity.
+  - A cursor issued before the change is still accepted. It resumes at its last row's position
+    in the new order, so rows the old order placed differently can be skipped or repeated, and
+    one whose last row was such a long name or an import-healed name resumes from a different
+    position. A client walking a list across the release restarts from the first page.
+- The children relation moves from the reader sources to the composition sources, and the
+  family step is in `crates/project/src`, so the build rotates the
+  [projection content hash](glossary.md#projection-content-hash) for every chain. The
+  [interpreter content hash](glossary.md#interpreter-content-hash) does not rotate. Every chain
+  needs one full-range Project redo and no Interpret redo, at a planned
+  [re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+  binaries. The change rides the next release that redoes Project and shares that release's
+  Project redo.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no
+Interpret or Ingest redo.
+
+## Stored event counts
+
+The build that stores event counts adds the event count family, `project_event_count`
+(see [event counts](projections.md#event-counts)). Project counts, per chain, anchor, namespace
+and event kind, the events an emitter's or a resolver's event read counts, at every
+publication, and journals the counts with the other families. The composition pass counts each
+catalogue window.
+
+- It needs `20261104130000_project_event_count.sql`. The schema-migration creates the empty
+  table. It resets nothing and builds no index on a populated table. Apply it before starting
+  the release: the family writer writes the table, so without it the first family block fails.
+- A family step that touches more than 10,000 count keys logs a `WARN` naming the chain, block
+  and key count.
+- The readers serve the stored counts once the family marker is live under this build's hash.
+  See [serving the stored event counts](#serving-the-stored-event-counts). Until then event
+  `total_count` and the registry overview's `counts.events` count at read, exact up to 10,000
+  and `null` above.
+- The count statement and its shared predicate are in `crates/project/src` and in
+  `crates/storage/src/history/count_contract.rs`, so the build rotates the
+  [projection content hash](glossary.md#projection-content-hash) for every chain. The
+  [interpreter content hash](glossary.md#interpreter-content-hash) does not rotate. Every chain
+  needs one full-range Project redo and no Interpret redo, at a planned
+  [re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+  binaries. The change rides the next release that redoes Project and shares that release's
+  Project redo.
+- A manifest file edited under the same version replaces that manifest's contract rows in
+  place. Such an edit leaves the stored counts stale until a full-range Project redo (see
+  [event counts](projections.md#event-counts)).
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no
+Interpret or Ingest redo.
+
+### Serving the stored event counts
+
+The API build that reads the stored event counts serves them as `include=total_count` on
+`/v1/events` reads that only an emitting contract anchors, and as the registry overview's
+`counts.events` on the current position (see [event counts](projections.md#event-counts)).
+
+- Clients see exact totals above 10,000 where they saw `null`. A read with `record_key`, a block
+  or timestamp window, or a `resolver` and a different `contract_address`, and the registry
+  overview at a historical `at`, still count rows: exact up to 10,000 and `null` above
+  ([history collection filters](api-v1-routes.md#history-collection-filters)).
+- The API role needs `SELECT` on `bigname_phase.project_event_count`. The provisioning grant
+  above lists it. For an existing role, the schema owner applies it on the primary:
+
+  ```sql
+  GRANT SELECT ON TABLE bigname_phase.project_event_count TO bigname_api;
+  ```
+
+  The grant turns the stored counts on, and no restart is needed after it. Without it the API
+  starts and serves as before: each read checks the privilege in its own transaction and counts
+  rows instead, and startup logs one `WARN` naming the table. A missing grant never fails a
+  request.
+- Each read also checks, in its own transaction, that every chain's family marker is servable
+  and stands at the block the read is bound to. During a Project redo, or after a publication
+  between a page's capture and its count, the read counts rows. A servable marker of this
+  build's projection content hash always stands over filled counts, so the reader needs no flag
+  and no ordering beyond the redo that fills the table.
+- The reader is in `crates/storage/src/history/` outside the hashed files and in `apps/api`, so
+  neither the [interpreter content hash](glossary.md#interpreter-content-hash) nor the
+  [projection content hash](glossary.md#projection-content-hash) rotates. It adds no
+  schema-migration.
+
+## The address listing family
+
+The build that stores each address's listed names (TYR-127, part 1) adds the address listing
+family, `project_address_listing` (see [owned key families](projections.md#owned-key-families)).
+Project derives, at every publication, one row per (address, name) that
+`GET /v1/addresses/{address}/names` lists for the token holder, effective controller or registry
+role holder relation, or as a former owner, from the same composition and relation fold the route
+composes with. Each row carries the relations as flags, the four sort keys, the filter columns and
+the registration lead of its (address, resource) group, and is journalled with the other
+families. The composition pass derives every row in the names stream.
+
+- It needs `20261104140000_project_address_listing.sql`. The schema-migration creates the table
+  and its indexes empty, after taking the family marker table in `EXCLUSIVE` mode. It resets
+  nothing and builds no index on a populated table. Apply it before starting the release: the
+  family writer writes the table, so without it the first family block fails.
+- The API role needs `SELECT` on the new table, which the address-names readers read. An API
+  on this build refuses to boot until its role has it: startup preflight
+  (`crates/storage/src/api_preflight.rs`) lists the table.
+- A block derives again the rows of every name its summary and lookup refreshes composed, the
+  surface-less ENSv1 registry children the child listing's work list names, and the registry
+  children of each parent that work list derives whole.
+- The stored name is the chain-data spelling, healed as the child listing's is: a preimage
+  observation derives again, by the `unhealed_labelhashes` GIN index, only the rows that still
+  spell one of its labels as `[labelhash]`, from this chain or, through the same watermark
+  (`project_child_preimage_watermark`), from another chain. An undo keeps a healed name, as a
+  rebuild at the restored block spells it. A label only the rainbow-table import spells keeps
+  its placeholder in the stored name until a chain observes its preimage, because the stored
+  spelling reads chain-observed preimages only (TYR-339).
+- The address-names route reads the stored listing for the ownership relations and
+  `relation=former_owner`, and the address events read takes its current anchors from it. A page
+  reads about as many names as it returns. The total counts stored rows, so a name a reorg has
+  taken off readable lineage, or one Interpret has shadowed, leaves the page at once and stays
+  counted until the next publication. Names with equal sort values list in name id order, and
+  `order=desc` is exactly the reverse of `order=asc`, which changes the descending order inside
+  tie groups. A descending cursor issued before this release is refused with 400. Restart the
+  walk. The `q`, `match` and `parent` filters and `sort=name` use the spelling bigname had from
+  chain data at the latest publication. A label or name the chain reveals later is shown at
+  once, and is matched and ordered from the next publication. A label known only from an
+  imported preimage is shown, and is not matched or ordered by. The reader files are outside
+  every content hash root and add no rotation.
+- The relation fold's storage files move from the reader sources to the composition sources, and
+  the family step is in `crates/project/src`, so the build rotates the
+  [projection content hash](glossary.md#projection-content-hash) for every chain. The
+  [interpreter content hash](glossary.md#interpreter-content-hash) does not rotate. Every chain
+  needs one full-range Project redo and no Interpret redo, at a planned
+  [re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+  binaries. The change rides the next release that redoes Project and shares that release's
+  Project redo.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no
+Interpret or Ingest redo.
+
+## A hydrated name or text value with a NUL byte is a failed read
+
+The build that treats a resolver's NUL-bearing answer as a failed read changes
+`crates/lookup/src/reverse_names.rs` and `crates/lookup/src/text_records.rs`, the decoders of
+Ethereum Mainnet's text and reverse-name [hydration](glossary.md#hydration) reads (see
+[follow-only hydration](projections.md#follow-only-hydration)).
+
+What changes for names and reverse records:
+
+- A name owner can set a text record, and an address owner its reverse name, to a string
+  containing a NUL byte
+  (upstream: .refs/ens_v1/contracts/resolvers/profiles/TextResolver.sol:L15-L22 @ ens_v1@91c966f)
+  (upstream: .refs/ens_v1/contracts/reverseRegistrar/ReverseRegistrar.sol:L105-L132 @ ens_v1@91c966f)
+  (upstream: .refs/ens_v1/contracts/resolvers/profiles/NameResolver.sol:L13-L19 @ ens_v1@91c966f).
+  PostgreSQL text and jsonb cannot store a NUL. Before, when the head
+  block's hydration read returned such a value, the block's write was refused and that chain's
+  Project stopped, once under the supervised runner and again after every restart.
+- Now that read is a failed read, the same outcome as a malformed return. No value is written,
+  the failure is counted in `hydration_failures` or `attempt_failures`, and the selector waits
+  out the 7,200-block failed-read retry delay. The block publishes.
+- The API serves the event-derived baseline for that record or reverse record, as for any
+  failed read. A value without a NUL byte, an empty answer and a malformed return are read as
+  before.
+- Verified lookups do not change. Their record decoder is not one of these two.
+
+Both files are inputs of the [projection content hash](glossary.md#projection-content-hash)
+only, so the build rotates it for every chain. The
+[interpreter content hash](glossary.md#interpreter-content-hash) does not rotate. An existing
+deployment needs one full-range Project redo and no Interpret redo, at a planned
+[re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+binaries. It finishes that Project redo before the matching API serves, as the
+[handoff](#phase-runner-configuration) describes.
+
+It adds no table, schema-migration, manifest or setting. The manifest-authority fingerprint and
+the compiled watch plan are unchanged, so stamp no Interpret or Ingest redo.
+
+## Names the ENSv2 Graveyard holds are released
+
+The build that serves a name the admitted ENSv2 Graveyard holds as an ended registration
+([Graveyard-held names](api-v1.md#graveyard-held-names)) changes the lifecycle composition
+(`crates/storage/src/families/control/lifecycle/`). It rotates the
+[projection content hash](glossary.md#projection-content-hash) for every chain. The
+[interpreter content hash](glossary.md#interpreter-content-hash) does not rotate.
+
+What changes for names:
+
+- A `.eth` second-level name the Graveyard claimed, and a subname it cleared, serve `status`
+  `released` with `expires_at: null` and `expires_at_reason: released`, no `grace_ends_at`, no
+  `ens_v1.expires_at`, no `owner` and no `manager`. Before, such a name served `active` with no
+  owner and no expiry, or `released` with its old lease expiry.
+- Its `lapsed_registration` names its holder before the claim, released at the claim's block, so
+  that holder lists it under `relation=former_owner`. Before, only a name with a retained
+  release of its lease carried the block.
+- It leaves the expiry listing of `GET /v1/names`. Its parent's subnames page left it out before
+  and still does.
+- A name on the `ens_v2` arm, including a label registered in ENSv2 after a claim, is unchanged.
+
+These rows arrive through re-derivation. Every chain needs one full-range Project redo and no
+Interpret redo, at a planned [re-derivation boundary](glossary.md#re-derivation-boundary)
+under matching runner and API binaries. The change rides the next release that redoes
+Project and shares that release's Project redo. Do not mark old rows ready under the new
+hash.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no
+Interpret or Ingest redo. No schema-migration is included.
+
+## The bound-name walk leaves the test build
+
+The build that deletes the walk the bound-name listing replaced
+(`crates/storage/src/families/name/bound_walk.rs`) changes no code that runs and no stored row.
+The walk was compiled only for tests. Its module line is in
+`crates/storage/src/families/name/mod.rs`, an input of the name summary composition. The build
+also edits a comment in `crates/storage/src/families/topology/shims.rs`, an input of the child
+listing composition.
+
+- The [projection content hash](glossary.md#projection-content-hash) rotates for every chain,
+  although no derived row changes. The
+  [interpreter content hash](glossary.md#interpreter-content-hash) does not rotate. Every chain
+  needs one full-range Project redo and no Interpret redo, at a planned
+  [re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+  binaries. The change rides the next release that redoes Project and shares that release's
+  Project redo.
+- It adds no schema-migration, table or setting.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no
+Interpret or Ingest redo.
+
+## Token lineage on a registered reservation
+
+The build that carries the [token lineage](glossary.md#token-lineage) in an ENSv2 registration
+that confirms an earlier reservation changes
+`crates/adapters/src/schema_v2/protocol/v2_registry.rs` and
+`crates/adapters/src/schema_v2/state_v2.rs`. It rotates the
+[interpreter content hash](glossary.md#interpreter-content-hash) for every chain, and the
+projection content hash follows through it.
+
+What changes:
+
+- A `RegistrationGranted` from `LabelRegistered` for a label the registry had reserved carries
+  the reservation's `token_lineage_id` in its `after_state`, beside the `upstream_resource` and
+  `resource_id` it already carried.
+- Interpret restores a token's lineage from that row. Before, the restore of such a row cleared
+  the lineage the reservation row had restored. The next transfer or token regeneration for
+  that token after a restore then named its resource with no lineage. The writer refused the
+  row as a data-integrity error and Interpret stopped on that chain. A
+  restore happens at every batch boundary under the
+  [lookahead loader](glossary.md#lookahead-loader), at a process start and at a redo's first
+  batch.
+- A restore no longer clears a reservation's lineage when an older registration row names the
+  same resource without the key, or with a null one. A row that names a different resource
+  still attaches it with no lineage.
+- A registry whose registration also emits `TokenResource`, as the deployed PermissionedRegistry
+  does, was not affected
+  (upstream: .refs/ens_v2/contracts/src/registry/PermissionedRegistry.sol:L466-L472 @ ens_v2@a971bd64).
+- `/v1/diagnostics/events` shows the new key in those events' `after_state`. What the API serves
+  for names and registrations is otherwise unchanged.
+
+Rows written by an older build lack the key. They are rewritten by re-derivation, not in place.
+An existing deployment finishes the full-range Interpret redo and then the stamped Project redo
+it installs before the matching API serves, as the [handoff](#phase-runner-configuration)
+describes, at a planned [re-derivation boundary](glossary.md#re-derivation-boundary) under
+matching runner and API binaries. The change rides the next re-derivation release and shares
+that release's one Interpret and Project redo pair with its other hash-rotating changes. Do not
+mark old rows ready under the new hash.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no Ingest
+redo. It adds no schema-migration, table or setting.
+
+## Names of more than 128 labels
+
+The build that hashes a name and its parents in one pass, and observes no dot-separated name of
+more than 128 labels ([architecture](architecture.md#normalization-and-preimage-observation),
+[storage semantics](storage.md#interpret-process-memory)), changes `crates/adapters/src`. It
+rotates the [interpreter content hash](glossary.md#interpreter-content-hash) for every chain.
+
+What changes for names:
+
+- A resolver `NameChanged`, a reverse registrar `NameForAddrChanged` or an ENSv2 resolver
+  `NameUpdated` whose name has more than 128 dot-separated labels yields no preimage
+  observation and no shadow name surface. Its `RecordChanged` row still carries the value.
+- An ENSv2 resolver's DNS-encoded name of more than 128 labels is still observed. Lookahead
+  dependency collection requests only that name's own node for it.
+- A name of at most 128 labels, which every DNS-encodable name is, is interpreted exactly as
+  before. So is every name a declared NameWrapper's `NameWrapped` carries.
+
+An existing deployment finishes the full-range Interpret redo and then the stamped Project redo
+it installs before the matching API serves, as the [handoff](#phase-runner-configuration)
+describes, at a planned [re-derivation boundary](glossary.md#re-derivation-boundary) under
+matching runner and API binaries. The change rides the next re-derivation release and shares
+that release's one Interpret and Project redo pair with its other hash-rotating changes. Do not
+mark old rows ready under the new hash.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no Ingest
+redo. It adds no schema-migration, table or setting.
+
+## Token lineage on ENSv2 registry role changes
+
+The build that carries the [token lineage](glossary.md#token-lineage) in ENSv2 registry role
+changes changes `crates/adapters/src/schema_v2/protocol/v2_registry/transfer.rs`. It rotates the
+[interpreter content hash](glossary.md#interpreter-content-hash) for every chain.
+
+What changes:
+
+- A registry `PermissionChanged` from `EACRolesChanged` now carries its resource's
+  `token_lineage_id` in its `after_state`. A `RootPermissionChanged` carries the key as null,
+  since the root resource has no token lineage.
+- Interpret learns which token lineages earlier batches wrote from that key when it restores its
+  state. A restore happens at every batch boundary under the
+  [lookahead loader](glossary.md#lookahead-loader), at a process start and at a redo's first
+  batch. Before, a role change on a resource no token was linked to wrote the lineage, and the
+  next role change or `TokenResource` for that resource after a restore wrote it again at a
+  later block. The writer refused the second row as a data-integrity error and Interpret stopped
+  on that chain.
+- `/v1/diagnostics/events` shows the new key in those events' `after_state`. What the API
+  serves for roles, names and registrations is otherwise unchanged.
+
+Rows written by an older build lack the key. They are rewritten by re-derivation, not in place.
+An existing deployment finishes the full-range Interpret redo, then the Project redo it installs,
+before the matching API serves, at a planned
+[re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+binaries. The change shares that release's one Interpret and Project redo pair with its other
+hash-rotating changes.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no Ingest
+redo. It adds no schema-migration, table or setting.
+
+## Resolver record keys longer than 2,400 bytes
+
+The build that skips a resolver record log whose stored record key would be longer than 2,400
+bytes ([architecture](architecture.md#record_inventory),
+[known divergence](upstream.md#record-key-length-limit)) changes `crates/adapters/src`. It
+rotates the [interpreter content hash](glossary.md#interpreter-content-hash) for every chain.
+The [projection content hash](glossary.md#projection-content-hash) includes it, so that
+rotates too.
+
+What changes for names:
+
+- A text, data or DNS record write whose stored key would be longer than 2,400 bytes yields no
+  `RecordChanged`. That covers `TextChanged`, `DataChanged`, `DNSRecordChanged` and
+  `DNSRecordDeleted` from an ENSv1 or Basenames resolver, `TextChanged` from a PublicResolverV2
+  or any other ENSv2 resolver, and an ENSv2 record-ID resolver's `TextUpdated` and
+  `DataUpdated`. Interpret logs one `WARN` naming the log, its emitter and the key's length, and
+  the batch continues.
+- Before this build, such a write with a key that does not compress stopped Project at its
+  block.
+- Every key of at most 2,400 bytes is interpreted exactly as before. The longest record key set
+  on mainnet is about 2.1 KB.
+
+An existing deployment finishes the full-range Interpret redo and then the stamped Project redo
+it installs before the matching API serves, as the [handoff](#phase-runner-configuration)
+describes, at a planned [re-derivation boundary](glossary.md#re-derivation-boundary) under
+matching runner and API binaries. The change rides the next re-derivation release and shares
+that release's one Interpret and Project redo pair with its other hash-rotating changes. Do not
+mark old rows ready under the new hash.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no Ingest
+redo. It adds no schema-migration, table or setting.
+
+## Token resource kept when a label follows its link
+
+The build that keeps an ENSv2 token's resource when its label is registered after
+`TokenResource` changes `crates/adapters/src/schema_v2/state_v2.rs` and
+`crates/adapters/src/schema_v2/protocol/v2_registry.rs`. It rotates the
+[interpreter content hash](glossary.md#interpreter-content-hash) for every chain, and the
+projection content hash follows through it.
+
+What changes:
+
+- A registry with its own bytecode can link a token to its resource with `TokenResource` before
+  it registers the token's label. The registration now keeps that resource and its
+  [token lineage](glossary.md#token-lineage), as a restore of the same rows already did. Before,
+  a transfer in the same batch named no resource, while the same transfer after a restore named
+  it. A token registered under a label other than the one it holds still drops the resource.
+- The token's registration state is now the `RegistrationGranted` row the label event stored,
+  which a restore installs. A `TokenResource` in a later batch therefore emits the same linked
+  `RegistrationGranted` whether or not a restore came between.
+- On a registration over a live reservation, the linked RegistrationGranted after_state now
+  carries resource_id, matching what a restore installs.
+- The deployed PermissionedRegistry emits `TokenResource` after `LabelRegistered`, in the same
+  call, so a registration with no reservation emits the same rows as before
+  (upstream: .refs/ens_v2/contracts/src/registry/PermissionedRegistry.sol:L464-L479 @ ens_v2@a971bd64).
+- `/v1/diagnostics/events` shows the changed `after_state`. What the API serves for names and
+  registrations is otherwise unchanged.
+
+Rows written by an older build keep their old shape. They are rewritten by re-derivation, not in
+place, under the same Interpret and Project redo pair as the section above, at a planned
+[re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+binaries. Do not mark old rows ready under the new hash.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no Ingest
+redo. It adds no schema-migration, table or setting.
+
+## A repeated TokenResource for a bound name
+
+The build that stops an ENSv2 registry's repeated `TokenResource` from binding a name again
+changes `crates/adapters/src/schema_v2/protocol/v2_registry/transfer.rs`. It rotates the
+[interpreter content hash](glossary.md#interpreter-content-hash) for every chain, and the
+projection content hash follows through it.
+
+What changes:
+
+- A registry with its own bytecode on a named path can emit `TokenResource` for a token, and the
+  resource the token is already linked to, a second time. The adapter emitted the name's surface
+  binding again with the later block's start. The writer refused it as a binding with different
+  identity data, and Interpret stopped on that chain, in one batch or across batches.
+- A repeat now emits `TokenResourceLinked`, the resource and the name as before, but no surface
+  binding, no `SurfaceBound` and no linked `RegistrationGranted`, `AuthorityTransferred` or
+  `ExpiryChanged`. The name keeps the binding the first link opened.
+- The token's registration state is now the linked `RegistrationGranted` row a link emits, which a
+  restore installs. That row's `resource_pending: false` is what marks a later link as a repeat.
+- The first link after a registration binds as before, also when the registration kept a
+  reservation's resource or the token was linked before its label.
+- The deployed PermissionedRegistry emits `TokenResource` once per token, in `register`, so it
+  emits the same rows as before
+  (upstream: .refs/ens_v2/contracts/src/registry/PermissionedRegistry.sol:L464-L472 @ ens_v2@a971bd64).
+- A registry that releases a token and registers the same token id again still stops Interpret.
+  That order is not changed here.
+
+Rows written by an older build are rewritten by re-derivation, not in place, under the same
+Interpret and Project redo pair as the sections above, at a planned
+[re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+binaries. Do not mark old rows ready under the new hash.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no Ingest
+redo. It adds no schema-migration, table or setting.
+
+## The API refuses to start without the indexes drop.sql drops
+
+The build that has the API check the `normalized_events` indexes
+[`ops/walk-index-set/drop.sql`](../ops/walk-index-set/README.md) drops at startup (TYR-457,
+see [walk index set](storage.md#walk-index-set)) changes the API only.
+
+- Before, an API started while one of those indexes was missing or invalid served without
+  it. On a large database a read that needs it could exceed
+  `BIGNAME_API_DB_STATEMENT_TIMEOUT_MS`, and nothing at startup said why.
+- Now, after its schema check, the API reads the catalog of the database it connects to. When
+  every index on the list is a valid, ready index on `normalized_events` it logs
+  `every normalized_events index the walk index set scripts drop is in place` and starts.
+  Otherwise it logs `API walk index set check refused to start` at ERROR and exits non-zero.
+  The error names each index with `missing`, `not valid and ready`, or the relation that
+  holds its name.
+- It reads `pg_class` and `pg_index` only, so the API's login needs no grant beyond the
+  schema `USAGE` in [Surviving services](#surviving-services). On a physical standby it
+  checks the primary's catalog as replayed there. A build still running on the primary shows
+  as `not valid and ready` until the build finishes there.
+- A valid index whose definition differs from `install.sql`'s counts as in place. The API logs
+  a warning with both definitions, as the phase runner does.
+- Without the phase schema there is nothing to check, and the API starts as before.
+- The gauge `walk_index_set_unusable` on the API's metrics listener is the number of indexes
+  the check found not in place, and the `API booted` line carries `walk_index_set_check` and
+  `walk_index_set_unusable`.
+- Neither content hash rotates: no hashed file changes. It adds no schema-migration, no
+  manifest change and no redo. It ships as an image swap.
+
+`BIGNAME_API_WALK_INDEX_SET_CHECK` is `refuse` by default. Set to `warn`, the API starts
+without the missing indexes and logs
+`the API serves without normalized_events indexes the walk index set scripts drop (BIGNAME_API_WALK_INDEX_SET_CHECK=warn)`
+at WARN, with the list in `unusable`, and the gauge reads their number. Reads that need them
+may then exceed the statement timeout. With every index in place, `warn` still logs a warning
+that it is set. Any other value refuses to parse.
+
+The check runs only at startup, so an API already serving keeps serving when an index is
+dropped. While the indexes are dropped for a from-zero walk or a full-history Interpret redo,
+or while the phase runner rebuilds them, an API that starts refuses. That includes a restart
+under the container's restart policy, which then shows as a restart loop with the same error.
+To start one in that window on purpose, set `BIGNAME_API_WALK_INDEX_SET_CHECK=warn` for that
+start and unset it once the runner logs that every index is in place.
+
+A swap onto a database without one of them leaves no API serving: the old container has
+stopped and the new one refuses. Before the swap, confirm on the database the API reads that
+every index is in place. The phase runner logs
+`every normalized_events index the walk index set scripts drop is in place` after a build,
+and `install.sql` builds only what is missing and fails unless every index is valid, ready
+and of the reviewed definition. When one is missing, let the phase runner build it or run
+`install.sql` first.
+
+## A parent key index for the names listing
+
+The build that adds `name_surfaces_project_parent_key_idx` changes how `GET /v1/names` with
+`parent` selects the names one label below the parent
+([table ownership](storage.md#table-ownership)).
+
+- Before, the statement in `crates/storage/src/families/name/list/expiring.rs` tested every
+  name of the expiry window against the parent's text with `LIKE`. A parent with few names
+  below it read the whole window before it could answer, and a wide window ran into the API's
+  statement timeout.
+- The statement now matches the parent by labelhash path, and the new index keys each surface
+  by its parent's path. A parent with few names below it is read from the index. A parent
+  above most names, such as `eth`, is still read in expiry order. A selection with a parent
+  is planned for its own values, so the planner chooses by the parent's statistics.
+- A name is now listed by its place in the tree, not by the text it is served under. A parent
+  label spelled as its labelhash lists the names below that node, and a name whose middle
+  label has no known text is listed under the parent spelled in text.
+- Neither content hash rotates. The baseline and the schema-migration are inputs of neither,
+  and the changed statements are in serving readers, not hashed files. No redo is needed. The
+  change ships as an image swap plus the schema-migration.
+- It adds no table, manifest or setting. The manifest-authority fingerprint and the compiled
+  watch plan are unchanged, so stamp no Ingest redo.
+
+Roll it out in this order:
+
+1. Prebuild the index with the statements below.
+2. Apply schema-migration `20261104120000_name_surfaces_project_parent_key_index.sql`.
+3. Swap the image.
+
+The schema-migration installs the index. Where an index of that name already exists, valid and
+ready, with the reviewed definition, it adopts it without a build and without a lock, so it is
+a no-op on a database where the index was already built by hand with the statement below. An
+empty `name_surfaces` builds it directly. A populated table without it is refused, so on an
+initialized database prebuild it concurrently first, outside a transaction. The phase runner
+and API can keep running while it builds. The previous image does not read the index, and
+Interpret keeps it current like the table's other indexes. It holds one hash and the namespace
+for each surface, about the size of `name_surfaces_project_path_hash_idx`. It is not partial:
+PostgreSQL estimates an expression from an index's statistics only when the index has no
+predicate, and the planner needs those statistics to tell a parent with few names below it
+from `eth`. The statement keeps its visibility and root-name terms as filters.
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS name_surfaces_project_parent_key_idx
+    ON bigname_phase.name_surfaces
+        (namespace, hash_array_extended(bigname_phase.entry_key_hashes(labelhashes[2:]), 0));
+ANALYZE bigname_phase.name_surfaces;
+```
+
+The `ANALYZE` is part of the step. Until it runs, the planner has no statistics for the indexed
+expression and cannot tell a parent with few names below it from `eth`.
+
+`IF NOT EXISTS` matches the index name only, and an interrupted concurrent build leaves an
+invalid index. Check the index after the build:
+
+```sql
+SET search_path = pg_catalog;
+SELECT c.relkind, i.indrelid::regclass, i.indisvalid, i.indisready,
+       pg_get_indexdef(i.indexrelid)
+FROM pg_class AS c
+LEFT JOIN pg_index AS i ON i.indexrelid = c.oid
+WHERE c.relnamespace = 'bigname_phase'::regnamespace
+  AND c.relname = 'name_surfaces_project_parent_key_idx';
+RESET search_path;
+```
+
+It must return one row with `relkind` `i`, `indrelid` `bigname_phase.name_surfaces`, and
+`indisvalid` and `indisready` true. The definition must be exactly this line, which is the text
+the schema-migration compares:
+
+```text
+CREATE INDEX name_surfaces_project_parent_key_idx ON bigname_phase.name_surfaces USING btree (namespace, hash_array_extended(bigname_phase.entry_key_hashes(labelhashes[2:]), (0)::bigint))
+```
+
+The schema-migration refuses a name that is not an index, an index on another table or one
+that is not valid and ready, and another definition. Its error names the index and, for
+another definition, prints the definition it found and the one it expects. The recovery
+steps:
+
+- A name that is not an index: remove or rename that relation, then build the index with the
+  statements above.
+- Any other refusal: confirm in `pg_stat_progress_create_index` that no build of the index is
+  still running, drop it with
+  `DROP INDEX CONCURRENTLY bigname_phase.name_surfaces_project_parent_key_idx`, then build it
+  again with the statements above.
+
+Then run the schema-migrations again. The new image without the index gives the same
+answers, but a `parent` request reads every name of its expiry window.
+
+The index reads `bigname_phase.entry_key_hashes`, so that function can no longer be dropped
+while the index exists. Where the recovery of
+`20261012120000_name_surfaces_project_path_indexes.sql` drops the function, drop this index
+first and build it again afterwards with the statements above.
+
+## The narrowed children read looks each child's surface up by its id
+
+The statement Project's family step runs for a block's touched children now reads each wanted
+child's surface by its id (`name_surfaces_pkey`) instead of by namespace and node. A surface's id
+is its namespace and its lowercase namehash, so the rows are the same. The lookup no longer
+depends on planner statistics, which a redo's freshly rebuilt tables may not have yet.
+
+- It rotates the projection content hash, because the statement is in a hashed composition file
+  (`crates/storage/src/families/topology/children/wanted.rs`). The interpreter content hash does
+  not move.
+- It needs no schema-migration and no new index. `name_surfaces_project_parent_key_idx` stays as
+  it is.
+- The release that carries it redoes Project anyway, so it adds no redo of its own.
+
+## Partial indexes for history pages filtered by a record key
+
+The build that adds `normalized_events_record_key_history_idx` and
+`normalized_events_record_emitter_key_history_idx` changes how `/v1/events`, name history and
+address history read a page with `record_key`
+([table ownership](storage.md#table-ownership)).
+
+- Before, a page with `record_key` that no name, registration or address anchored walked the
+  chain's events in page order and tested the key on every row. A rare key, an unknown key, or
+  a text key sent without its `text:` prefix read the chain's whole history, and the request
+  could answer `500` at the API's statement timeout.
+- Such a page now reads one arm for the key's writes and one for the record-version resets per
+  chain. The write arm reads one of the new partial indexes and stops after one page. The
+  reset arm reads at most the chain's resets. A `resolver` or `contract_address` scope is the
+  emitter equality inside both arms. The rows, their order and the cursors do not change for a
+  key sent as stored.
+- `include=total_count` on such a read scoped by an emitter counts through the same arms. Each
+  arm returns at most the count's cap plus one row. Its scan also reads the rows the arm's own
+  namespace, lineage and duplicate conditions drop, so rows read per arm are bounded by the cap
+  plus one plus those, for any key. The count does not change.
+- A `record_key` with no colon is now read as the text record `text:<key>`, so
+  `record_key=avatar` returns the `text:avatar` writes. The keys producers store without a
+  prefix, `content`, `contenthash` and `name`, stay exact. A history cursor issued before this
+  release under a bare text key is refused with 400. Restart the walk.
+- Neither content hash rotates. The baseline and the schema-migration are inputs of neither,
+  and the changed statements are in serving readers, not hashed files. No redo is needed. The
+  change ships as an image swap plus the schema-migration.
+- It adds no table, manifest or setting. The manifest-authority fingerprint and the compiled
+  watch plan are unchanged, so stamp no Ingest redo.
+
+Roll it out in this order on every database the build is deployed to:
+
+1. Build the two indexes with
+   [`ops/record-history-indexes/install.sql`](../ops/record-history-indexes/README.md),
+   concurrently and outside a transaction.
+2. Check them with the query in that README: two valid and ready indexes with the reviewed
+   definitions.
+3. List the stored record keys without a colon with the query in that README. It must return
+   only `content`, `contenthash` and `name`.
+4. Apply schema-migration `20261111120000_normalized_events_record_history_indexes.sql`.
+5. Swap the image.
+
+The schema-migration adopts an index of the reviewed name that is valid and ready with the
+reviewed definition, without a build and without a lock, so it is a no-op on a database where
+the script already built both. An empty `normalized_events` builds them directly. A populated
+table without either one is refused, because an ordinary build would block writes to
+`normalized_events` for the whole build. The schema-migration refuses a name that is not an
+index, an index on another table or one that is not valid and ready, and another definition.
+Its error names the index and, for another definition, prints the definition it found and the
+one it expects. The README gives the recovery steps. Then run the schema-migrations again.
+
+The two indexes are advisory ([walk index set](storage.md#walk-index-set)). The phase runner
+never builds them, and `ops/walk-index-set/drop.sql` leaves them in place. The API starts and
+serves without them, with a WARN at startup naming each one that is not in place, and a page
+with `record_key` then walks the chain's events as before.
+
+## Address membership probes keyed inside a planning fence
+
+`GET /v1/events?address=…`, `GET /v1/diagnostics/events?address=…` and the address history walker
+first list the names and resources an address held in the past
+([table ownership](storage.md#table-ownership)). Before this build that statement estimated every
+address at PostgreSQL's default selectivity, because the planner keeps no statistics on a partial
+index's expression. Against that estimate it combined the address probes with
+`normalized_events_projection_idx` over every grant and transfer of the chain on each call. The
+statement now reads each address key, `registrant`, `to` and `owner`, through its own subquery that
+holds only the key's match and the address length of its value, and applies every other filter
+afterwards. Three new
+partial indexes, one per key, serve those subqueries.
+
+- The rows are the same for every route and flag combination. No response changes.
+- It rotates the [projection content hash](glossary.md#projection-content-hash), because the
+  statement is built in a hashed composition file
+  (`crates/storage/src/history/address_evidence.rs`). The
+  [interpreter content hash](glossary.md#interpreter-content-hash) does not move.
+- The rotation is formal. Project's publication statement in the same file is unchanged, so the
+  full-range Project redo rewrites `project_address_history_anchor` and every other projected row
+  to the same values. The release that carries the change redoes Project anyway, so it adds no
+  redo of its own.
+- It adds schema-migration `20261112150000_normalized_events_address_key_indexes.sql` and no
+  table, manifest or setting. The manifest-authority fingerprint and the compiled watch plan are
+  unchanged, so stamp no Ingest redo.
+
+The indexes join the drop list of the [walk index set](storage.md#walk-index-set), so a redo
+that drops the set builds them in its finish step, three more builds than before, and a database
+promoted from that redo's seed needs no hand build. The API refuses to start without them unless
+`BIGNAME_API_WALK_INDEX_SET_CHECK=warn`, because without them each probe reads
+`normalized_events` sequentially, so all three must be valid on every database an API reads
+before that API takes the build.
+
+On a database that takes the build without such a redo:
+
+1. Build the three indexes with `ops/address-key-indexes/install.sql`, as its
+   [README](../ops/address-key-indexes/README.md) describes. The runner and the API keep running
+   while it builds, and the previous image does not read them.
+2. Apply the schema-migrations. The schema-migration adopts the prebuilt indexes by name and
+   reviewed definition, and refuses a populated table without them.
+3. Swap the image under the release's re-derivation boundary.
+
+The earlier kind-partial `normalized_events_address_*_match_idx` indexes stay installed until a
+later build drops them.
+
+## Partial index for the resolvers of a role holder
+
+The build that adds `project_grant_resolver_role_holder_idx` serves
+`GET /v1/resolvers?role_holder=` ([table ownership](storage.md#table-ownership)).
+
+- The page reads the holder's live ENSv2 EAC resolver grants through the new partial index, in
+  resolver order from the cursor. It reads no derived ENSv1 or Basenames resolver authority row.
+- Neither content hash rotates. The baseline and the schema-migration are inputs of neither,
+  and the reader is a serving file, not a hashed one. No redo is needed. The change ships as an
+  image swap plus the schema-migration.
+- It adds no table, manifest or setting. The manifest-authority fingerprint and the compiled
+  watch plan are unchanged, so stamp no Ingest redo.
+
+Roll it out in this order on every database the build is deployed to:
+
+1. Build the index with
+   [`ops/resolver-role-holder-index/install.sql`](../ops/resolver-role-holder-index/README.md),
+   concurrently and outside a transaction.
+2. Check it with the query in that README: one valid and ready index with the reviewed
+   definition.
+3. Apply schema-migration `20261112140000_project_grant_resolver_role_holder_index.sql`.
+4. Swap the image.
+
+The schema-migration adopts an index of the reviewed name that is valid and ready with the
+reviewed definition, without a build and without a lock, so it is a no-op on a database where
+the script already built it. An empty `project_grant` builds it directly. A populated table
+without it is refused, because an ordinary build would block writes to `project_grant` for the
+whole build. The schema-migration refuses a name that is not an index, an index on another
+table or one that is not valid and ready, and another definition. Its error names the index
+and, for another definition, prints the definition it found and the one it expects. The README
+gives the recovery steps. Then run the schema-migrations again.
+
+The index is advisory. The phase runner never builds it, and no walk drops it. The API starts
+and serves without it, with a WARN at startup when it is not in place, and the page then reads
+every grant of the holder.
+
+## The raw-name prefix index is dropped
+
+`name_surfaces_name_prefix_idx` is a `text_pattern_ops` index on `name_surfaces` that an
+operator may have built by hand to give a raw-name `LIKE` prefix a range. A prefix search now
+reads search documents, through the [prefix bucket indexes](#prefix-bucket-indexes-for-search)
+for a dense class and by id for any other. No statement reads this index, and every write to
+`name_surfaces` still maintains it.
+
+- Responses, their order and their cursors do not change.
+- Neither content hash rotates. The baselines and schema-migrations are inputs of neither. No
+  redo is needed.
+- It adds no table, manifest or setting. The manifest-authority fingerprint and the compiled
+  watch plan are unchanged, so stamp no Ingest redo.
+
+Schema-migration `20261112160000_name_surfaces_drop_raw_prefix_index.sql` drops the index
+when it has the definition below, valid or not. A database without the name passes unchanged.
+The baseline does not define the index, and `20261028120000_serving_read_indexes.sql` no
+longer builds it.
+
+`DROP INDEX` takes an ACCESS EXCLUSIVE lock on `name_surfaces`. The drop only removes the
+index's catalog entry and its file, so the index's size does not matter, and the lock is held
+only until the schema-migration commits a moment later. To get the lock it first waits for
+every transaction that holds the table, and statements on the table queue behind it while it
+waits. Its own five-second `lock_timeout` bounds that wait. On a timeout it fails unrecorded,
+and a rerun is safe.
+
+Apply it with the release's other schema-migrations. With the phase runner, redo processes and
+API stopped, nothing holds the table and the drop does not wait. A database promoted from a
+redo's seed that already ran the schema-migration has no index left to drop. On a database that
+keeps serving while the schema-migrations run, drop the index concurrently first, as below.
+
+To drop it without that lock, read the index first, outside a transaction:
+
+```sql
+SET search_path = pg_catalog;
+SELECT c.relkind, i.indrelid::regclass, pg_get_indexdef(i.indexrelid)
+FROM pg_class AS c
+LEFT JOIN pg_index AS i ON i.indexrelid = c.oid
+WHERE c.relnamespace = 'bigname_phase'::regnamespace
+  AND c.relname = 'name_surfaces_name_prefix_idx';
+RESET search_path;
+```
+
+No row means there is nothing to drop. Otherwise the definition must be exactly this line, which
+is the text the schema-migration compares:
+
+```text
+CREATE INDEX name_surfaces_name_prefix_idx ON bigname_phase.name_surfaces USING btree (raw_name text_pattern_ops, namespace, namehash, logical_name_id) WHERE ((visibility_state = 'active'::text) AND (canonicality_state = ANY (ARRAY['canonical'::bigname_phase.canonicality_state, 'safe'::bigname_phase.canonicality_state, 'finalized'::bigname_phase.canonicality_state])) AND (octet_length(raw_name) <= 2000))
+```
+
+Then confirm the three prefix bucket indexes are valid, and drop it. The schema-migration then
+finds no name and passes:
+
+```sql
+DROP INDEX CONCURRENTLY bigname_phase.name_surfaces_name_prefix_idx;
+```
+
+The schema-migration refuses anything else under the name, and drops nothing:
+
+- A relation that is not an index: find out what it is for, then remove or rename it.
+- An index with another definition: the error prints the definition it found and the one it
+  expects. Find out what the index serves, then rename it or drop it with
+  `DROP INDEX CONCURRENTLY`.
+
+Then run the schema-migrations again.
 
 ## Resolver boundary walks in the rebuild work list
 
@@ -5138,3 +7368,423 @@ WHERE canonicality_state NOT IN ('canonical', 'safe', 'finalized');
   which this release does not ship.
 - It adds no table, manifest or setting. The manifest-authority fingerprint and the compiled
   watch plan are unchanged, so stamp no Ingest redo.
+
+## Main merged into the integration branch: event counts and registration leads in their own pass streams
+
+The build that merges main into the integration branch brings main's composition pass (the
+catalogue built once at the pass block, the names stream on parallel workers and the lookup
+inventories stream) together with this branch's child listing, stored event counts and
+address listing. Two of this branch's families wrote inside a loop main removed, so each now
+has a [composition pass](glossary.md#composition-pass) stream of its own, and the pass runs
+eight streams. The change adds two schema-migrations. The served rows are the same, row for
+row, as block-by-block publication gives them.
+
+- Both content hashes rotate for every chain: the
+  [interpreter content hash](glossary.md#interpreter-content-hash) through main's lost-witness
+  change and the [projection content hash](glossary.md#projection-content-hash) through the
+  pass. Every chain needs one full re-derivation, an Interpret redo and then a full-range
+  Project redo, under matching runner and API binaries.
+- The event count stream (`compose_stream` 6) builds `project_event_count` once at the pass
+  block. It reads the events once, one block span a transaction, into the work table
+  `project_compose_event_count_work`, then sums them per key partition. It splits as the
+  catalogue build does (`BIGNAME_PHASE_RUNNER_PROJECT_FAMILIES_COMPOSE_BLOCK_SPANS` and
+  `BIGNAME_PHASE_RUNNER_PROJECT_FAMILIES_COMPOSE_KEY_PARTITIONS`) and runs under its `work_mem`
+  (`BIGNAME_PHASE_RUNNER_PROJECT_FAMILIES_COMPOSE_WORK_MEM`). Its span statement sorts each
+  span's keys, so on a dense chain set the `work_mem` option as for the catalogue build. The
+  runner logs each partition with its rows and time.
+- The leads stream (`compose_stream` 7) runs right after the names stream and decides the
+  address listing's `registration_lead` per key partition of the addresses. The names
+  stream's workers write the listing rows and decide no lead, since one group's rows can lie
+  in several workers' chunks.
+- A pass stopped inside the event count or leads stream refuses to continue if
+  `BIGNAME_PHASE_RUNNER_PROJECT_FAMILIES_COMPOSE_BLOCK_SPANS`,
+  `BIGNAME_PHASE_RUNNER_PROJECT_FAMILIES_COMPOSE_KEY_PARTITIONS` or the PostgreSQL server
+  version changed since, as the catalogue build does. Put the old values back.
+- The child listing parents stream is `compose_stream` 5. The values 3 and 4 keep their
+  meaning. The pass runs 0, 7, 5, 1, 2, 4, 6, then 3.
+- The schema-migration `20261112120000_project_compose_stream_order_comments.sql` changes the
+  repair record's `compose_stream` and `compose_cursor` comments only. The schema-migration
+  `20261112130000_project_compose_event_count_work.sql` adds the event count stream's work
+  table, empty. A family reset and every composition pass of this build write it, so run it
+  first. The API reads neither and needs no grant.
+- Before a database takes this build, `project_repair_record` must show no row in state
+  `composing`. A pass an older build left is reset, never resumed, but the check keeps an
+  interrupted pass from going unnoticed.
+- The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no
+  Ingest redo.
+
+## The lookahead loader restores prior events in chunks
+
+The build that changes the [lookahead loader](glossary.md#lookahead-loader) no longer keeps
+every prior event it reads for a batch, nor a copy of them. Its rounds read events only to
+follow their references. Its restore reads the final set's events again in one query and
+applies them in chunks of 1,024 events, in restore order. Every batch stores the same
+normalized events as before, row for row.
+
+- The [interpreter content hash](glossary.md#interpreter-content-hash) rotates, and the
+  [projection content hash](glossary.md#projection-content-hash) with it: the adapter gains an
+  entry point that applies one restore over several calls. The integration branch already
+  rotates both, so this change adds no redo beyond the full re-derivation that branch needs.
+- The adapter state for every loaded name is still held until the batch ends. A batch whose
+  time span makes many registrations fall due still needs memory in proportion to them.
+- Each lookahead batch reads its prior events twice: once to follow references, once to
+  restore them.
+- No schema-migration and no new setting.
+- The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no
+  Ingest redo.
+
+## Project binds a block's journal and rows in pieces
+
+The build that binds Project's journal, row keys and rows in pieces runs each such statement
+once per 16 MiB of JSON text, instead of once per block
+([publication and resumption](projections.md#publication-and-resumption)). A block with a very
+wide expiry window no longer fails on PostgreSQL's limit on one jsonb array. Every block stores
+the same family rows and journal as before, row for row.
+
+- The [projection content hash](glossary.md#projection-content-hash) rotates: the change is in
+  `crates/project/src`. The [interpreter content hash](glossary.md#interpreter-content-hash)
+  does not. The integration branch already rotates the projection hash, so this change adds no
+  redo beyond the full re-derivation that branch needs.
+- A journal call that names one family key twice now fails before any statement, as a
+  data-integrity error. No caller builds such a journal.
+- No schema-migration and no new setting.
+- The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no
+  Ingest redo.
+
+## Resolver record keys measured as JSON text
+
+The build that measures the resolver record key bound on the key's JSON text changes
+`crates/adapters/src/schema_v2/common.rs` ([architecture](architecture.md#record_inventory),
+[known divergence](upstream.md#record-key-length-limit)). It rotates the
+[interpreter content hash](glossary.md#interpreter-content-hash) for every chain. The
+[projection content hash](glossary.md#projection-content-hash) includes it, so that rotates too.
+The integration branch already rotates both, so this change adds no redo beyond the full
+re-derivation that branch needs.
+
+What changes for names:
+
+- Project's [undo journal](glossary.md#family-undo-journal) keys each changed record row by the
+  row's primary key as JSON text. There `"`, `\` and the control characters with a short escape
+  take two bytes, and every other control character takes six. A key within 2,400 bytes as UTF-8
+  could still be longer than one btree index row of the journal holds.
+- A text or data record write whose stored key is longer than 2,400 bytes as JSON text now yields
+  no `RecordChanged`. That covers `TextChanged` and `DataChanged` from an ENSv1 or Basenames
+  resolver, `TextChanged` from a PublicResolverV2 or any other ENSv2 resolver, and an ENSv2
+  record-ID resolver's `TextUpdated` and `DataUpdated`. Interpret logs one `WARN` naming the log,
+  its emitter, the key's length and its length as JSON text, and the batch continues.
+- Before this build, such a write with a key that does not compress stopped Project at its block.
+- A key without those characters is judged exactly as before. So are opaque and DNS record keys,
+  which are stored in hex. The longest record key stored on mainnet is 2,126 bytes, and 2,126
+  bytes as JSON text, so every stored key keeps updating under its own key.
+
+An existing deployment finishes the full-range Interpret redo and then the stamped Project redo
+it installs before the matching API serves, at a planned
+[re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+binaries. Do not mark old rows ready under the new hash.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no Ingest
+redo. It adds no schema-migration, table or setting.
+
+## Wrapped names with an empty label
+
+The build that reads NameWrapper names as the NameWrapper reads them changes
+`crates/adapters/src/schema_v2/common.rs`, `lookahead_decode.rs`, `session_wrapper.rs`,
+`protocol/v1/wrapper.rs` and the new `protocol/v1/wrapper/path_identity.rs`. It rotates the
+[interpreter content hash](glossary.md#interpreter-content-hash) for every chain. The
+[projection content hash](glossary.md#projection-content-hash) includes it, so that rotates too.
+The integration branch already rotates both, so this change adds no redo beyond the full
+re-derivation that branch needs.
+
+What changes for names:
+
+- The NameWrapper's `wrap()` accepts a name whose first label has length zero, and hashes that
+  label as `bytes32(0)`
+  (upstream: .refs/ens_v1/contracts/utils/BytesUtils_LEGACY.sol:L35-L47 @ ens_v1@91c966f)
+  (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L347-L377 @ ens_v1@91c966f).
+  A subname created under such a name carries the zero-length label in the middle of its
+  DNS-encoded name, because `setSubnodeOwner` prepends each new label to the stored name
+  (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L865-L876 @ ens_v1@91c966f).
+- Bigname read any zero length byte as the end of a DNS-encoded name and treated the rest of a
+  `NameWrapped` name as an error. `NameWrapped` names are now read by the NameWrapper's rule:
+  only the last byte ends the name, and a zero length byte before it is an empty label hashed as
+  `bytes32(0)`. The lookahead collection, live interpretation and the mint pairing all use it.
+- No label text hashes to `bytes32(0)`, so such a node has no text name. It gets a
+  [name surface](glossary.md#surface-name-surface) by its label-hash path and no raw name, as a
+  registry `NewOwner` with a zero label already gives one, and it is served under its
+  [rendered name](glossary.md#rendered-name). The empty label gets no
+  [label preimage](glossary.md#preimage-observation--label-preimage). The name's other labels do,
+  including labels that are not valid text.
+- The wrap binds such a node to the wrap's resource, as a wrap binds any named node. Where the
+  registry named the node first, the wrap closes the registry binding and opens its own, with
+  `SurfaceUnbound` and `SurfaceBound`. Project serves the name from the wrap's resource and
+  token. An unwrap returns the name to the registry, and a later wrap binds it again.
+- The wrap's `TokenControlTransferred` carries the label-hash path under
+  `name_identity_observed`, as the registry's `SubregistryChanged` does for its zero-label
+  nodes. That carries the node's path past the wrap's own batch, so a later registry write
+  under the node names its child by path.
+- Every other DNS-encoded name is read exactly as before: ENSv2 resolver names, DNS record names
+  and every `NameWrapped` name without a zero length byte before its last byte. Names that the
+  NameWrapper cannot emit, such as empty bytes, a lone root byte, a truncated label or a missing
+  terminator, are refused as before.
+
+An existing deployment finishes the full-range Interpret redo and then the stamped Project redo
+it installs before the matching API serves, at a planned
+[re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+binaries. Do not mark old rows ready under the new hash.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no Ingest
+redo. It adds no schema-migration, table or setting.
+
+## The current-name lookup by resource is keyed by chain
+
+`GET /v1/permissions?address=…` and a resolver's `/roles` list name each row's resource
+through one lookup: the names bound to the page's resources in `project_binding_candidate`.
+Before this build it filtered on the resource id alone. Every index of that table leads with
+the chain, so the lookup walked the whole of `project_binding_candidate_resource_idx` on every
+request, and a page of five rows took seconds. The lookup now takes the chains of the
+request's publication as the leading key, so it seeks that index.
+
+- The rows are the same. A binding candidate is on its resource's chain, and both routes
+  pass every chain of their publication. No response changes.
+- It rotates the [projection content hash](glossary.md#projection-content-hash) from
+  `90642c42` to `01bbd68f`. Three of its inputs change: the lookup in
+  `crates/storage/src/families/name/batch.rs`, and comment-only edits in
+  `crates/project/src/families/mod.rs` and `crates/project/src/families/event_counts.rs`. The
+  [interpreter content hash](glossary.md#interpreter-content-hash) stays `4056df69`.
+- The rotation is formal. Project never sends the lookup, and the other two edits change
+  comments only, so the full-range Project redo rewrites every projected row to the same
+  values. The release that carries the change redoes Project anyway, so it adds no redo of
+  its own.
+- It adds no schema-migration, index, table, manifest or setting. The manifest-authority
+  fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
+
+## `.eth` names with no registration
+
+A `.eth` second-level name only the 2017 registry recorded, of which bigname holds no
+BaseRegistrar row and no live ENSv2 entry, is served `unregistered` with no `owner`, `manager` or
+`authority`. It leaves the address names of the 2017 record's owner as an owner or manager. While
+the 2017 record names a resolver, the name still resolves through it, so it can stay under
+`resolves_to` for the address it resolves to (see `status` and `authority` in the
+[naming dictionary](api-v1.md#naming-dictionary)).
+
+- The composition change is in `crates/storage/src/families`, so the build rotates the
+  [projection content hash](glossary.md#projection-content-hash) for every chain. The
+  [interpreter content hash](glossary.md#interpreter-content-hash) does not rotate. Every chain
+  needs one full-range Project redo and no Interpret redo, at a planned
+  [re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+  binaries. The change rides the next release that redoes Project and shares that release's
+  Project redo.
+- It needs no schema-migration. The stored summaries and address rows re-derive in the redo.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no
+Interpret or Ingest redo.
+
+## The family marker reads move out of the name batch loader
+
+The reads that decide whether a chain's family marker can be served move from the name batch
+loader, `crates/storage/src/families/name/batch.rs`, into their own file,
+`crates/storage/src/families/name/publication.rs`. The code moves unchanged.
+
+- No response, stored row or schema changes.
+- It rotates the [projection content hash](glossary.md#projection-content-hash) from
+  `4cbdf8a5` to `a64ab28a`. Both files are hashed inputs, and the move changes their text. The
+  [interpreter content hash](glossary.md#interpreter-content-hash) stays `7e3261ba`.
+- Every chain needs one full-range Project redo and no Interpret redo, at a planned
+  [re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+  binaries. The redo rewrites every projected row to the same values.
+- It adds no schema-migration, index, table, manifest or setting. The manifest-authority
+  fingerprint and the compiled watch plan are unchanged, so stamp no Interpret or Ingest redo.
+
+## A handler panic answers 500, and a request timeout logs a WARN
+
+The build that adds a catch-panic layer to the API changes what a client and an operator see
+when a request fails inside the API.
+
+- A panic in a request handler answers `500 internal_error` with `details.request_id`, and
+  logs one ERROR line with the same id and the panic text. Before this build the connection
+  dropped with no response and no log line, so the proxy in front answered its own `502`.
+- A request that reaches `BIGNAME_API_REQUEST_TIMEOUT_MS` still answers `408 request_timeout`.
+  It now also logs one WARN line with the matched route template, or `unmatched`, and the
+  configured deadline as `timeout_ms`.
+- Neither content hash rotates. `apps/api` is an input of neither. No redo is needed.
+- It adds no schema-migration, table, manifest or setting. The manifest-authority fingerprint
+  and the compiled watch plan are unchanged, so stamp no Ingest redo.
+- The change ships as an image swap.
+
+## Sepolia ENSv2 redeploy of 2026-12-07
+
+The build that admits the 2026-12-07 Sepolia ENSv2 redeploy (TYR-560, see the
+[deployment inventory](sepolia-deployment.md)) moves Sepolia's ENSv2 names to the new contracts.
+What an API user sees once the redo below has run:
+
+- `.eth` names come from the new ETHRegistry `0x8883ad83…`. A name only the 2026-10-01
+  registries held serves like a name never seen, on detail, listing, search, address names and
+  lookup.
+- `nick.eth` serves from the redeploy's premigration reservation at block `12287373`, with
+  expiry `1804458182`.
+- `GET /v1/namespaces/ens` reports `resolution` `ens_v2` with `since_block` `12287094`, the new
+  RootRegistry's receipt block. Before this build it served `11820291`.
+- Effective powers can name `can_transfer`, the registry role at bit 28 that only the new
+  registries define ([permission powers vocabulary](api-v1.md#permission-powers-vocabulary)).
+
+What the build changes:
+
+- The six Sepolia ENSv2 families (root, registry, registrar, resolver, migration and
+  `ens_execution`) move to version 3 under `deployment_epoch = "ens_v2_sepolia_20261207"`, and
+  the version 2 files are deleted. The 2026-10-01 contracts are dropped, not kept as retired
+  history. A new version file is needed for the reason the
+  [2026-10-01 entry](#sepolia-ensv2-redeploy-of-2026-10-01) gives.
+- The locked migration controller is an EIP173 proxy. It is declared at the proxy address
+  `0x9d922711…` from the proxy's receipt block `12287230`, as on mainnet
+  ([controller upgrades](mainnet-deployment.md#controller-upgrades)).
+- The `PermissionedResolverImpl` implementation entry moves to `0x2d686e0a…` from its creation
+  block `12287168`.
+- `ens_execution` lists only the redeploy's UniversalResolverV2 `0x9dbc4332…`. The managed proxy
+  moved to it at block `12287625`. As before, that upgrade is monitoring only and is not the
+  [Universal Resolver cutover](glossary.md#universal-resolver-cutover).
+- The redeploy's `TemporaryDNSRegistrar` and `UniversalResolverV1` are not admitted. The
+  inventory gives the reason for each.
+- The reviewed-deployment tables in Storage gain a row for the new epoch: the ETHRegistry with
+  28-day registrar grace, the epoch whose registry and implementation declarations prove code,
+  the token ID rule, and the PublicResolverV2 address pair rule. The 2026-10-01 rows stay. They
+  match only that deployment's deprecated manifests, which nothing admitted reaches.
+- After `LabelRegistered`, the new registry emits a registration's `SubregistryUpdated` and
+  `ResolverUpdated` before its `TokenResource`, role grant and mint. The 2026-10-01 registry
+  emitted the mint, `TokenResource` and the role grant first, and the pointers last. Those
+  pointer logs therefore come before the token has a resource, and their rows carry the name,
+  shadow name or no name, but no resource. Interpret now restates each pointer the token holds,
+  with the resource and that same name, at the `TokenResource` log that links the
+  registration. A token with a shadow name, or with no name in a registry nothing mounts yet,
+  is restated too, as the mint-first order gave its pointer rows the resource. Project serves the name's resolver from
+  the restated row. The subregistry, which Project keys by name, is already written by the early
+  row, and the restated row writes the same value. Contract, resolver and a name's `scope=name`
+  history and the stored event counts leave the restated rows out, so each lists a change once,
+  at its own log. Registration-keyed history (`registration_id`, and a name's or an address's
+  `scope=registration`) cannot admit the pointer log's row, which has no resource, and lists the restated row
+  instead, once, at the `TokenResource` log. History of a name or its resources (`scope=both`,
+  `/v1/events?name=` and `?address=`) lists the pointer log's row only by its name, so it lists
+  the restated row when it does not read that name: a token with no name, or a registration read
+  under a later name after its registry is mounted somewhere else. A registry that mints
+  first, as every mainnet registry does, gets no restated row, and its rows are unchanged.
+- It rotates the [interpreter content hash](glossary.md#interpreter-content-hash) and the
+  [projection content hash](glossary.md#projection-content-hash) for every chain. The manifest
+  event blocks are hashed by path, and the registry role table, the pointer restatement, the
+  grace rows, the pair rows and the history duplicate filter are hashed inputs. The new pair is the one the build's CI prints. It adds no
+  schema-migration, index, table or setting.
+
+Rollout. The release that carries this build re-derives every chain, and the Sepolia redo
+joins that re-derivation:
+
+1. On the tagged image's first start, manifest synchronization deprecates the six version-2
+   rows, retires the 2026-10-01 addresses at the published head, records a
+   [manifest-authority marker](glossary.md#manifest-authority-marker) on Sepolia's Interpret and
+   Project rows, and stamps a required Ingest redo. The new ETHRegistry's announcement rule is a
+   new watch key, so the redo starts at the earliest retained `RegistryCreated` log (block
+   `10893181` on Sepolia), clamped to the chain's first ingest cursor, and runs to the
+   published head. That is about 1.4 million blocks at the 2026-12-07 head, not only the
+   redeploy's blocks from `12287092`. Size the refetch from the stamped range before the
+   release.
+2. Synchronization refuses to retire an address before its start, so start the build only once
+   the recorded Sepolia head is at or past `11820455`, the latest start among the dropped
+   declarations (the 2026-10-01 `MigrationHelper`,
+   (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/MigrationHelper.json:L558 @ ens_v2_sepolia_20261001@07e55a05)).
+3. Complete that Ingest redo, then the full-history Interpret redo with
+   `--attest-watch-set-coverage`, then the Project redo it installs, before the matching API
+   serves.
+
+Checks after the redo:
+
+- `GET /v1/namespaces/ens` reports `since_block` `12287094` for chain `11155111`.
+- `GET /v1/registries/11155111/0x8883ad83d864b980e4e59616064435a3e4e13da0` names `eth` under the
+  new root, with `counts.labels` above zero.
+- `nick.eth` serves `expires_at` `1804458182`.
+- No normalized event from the dropped ETHRegistry `0xd4ebcbbd…` carries a logical name.
+- A `.eth` name registered through the new ETHRegistrar serves its owner, its resolver and its
+  subregistry from the restated pointer rows. Its name history lists each pointer change once,
+  at the pointer log, and its registration history once, at the `TokenResource` log.
+- An `eth_call` of `ROOT_REGISTRY()` on the entrypoint proxy
+  `0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe` returns `0x256e2630…`.
+
+A served-data comparison against a deployment that still serves the 2026-10-01 set differs on
+Sepolia `.eth` names by design.
+
+## Checked activation of unwrapped and unlocked wrapped ENSv1→ENSv2 migrations
+
+The build that checks an ENSv1→ENSv2 migration boundary before activating it
+([storage](storage.md#ensv1ensv2-correlation-visibility),
+[architecture](architecture.md)) changes the migration correlation and activation in
+`crates/adapters/src`. It rotates the
+[interpreter content hash](glossary.md#interpreter-content-hash) for every chain. The
+[projection content hash](glossary.md#projection-content-hash) includes it, so that rotates too.
+The integration branch already rotates both, so this change adds no redo beyond the full
+re-derivation that branch needs.
+
+What changes for names:
+
+- A `.eth` second-level ENSv1→ENSv2 migration boundary starts only from a registration the
+  manifest-declared ENSv2 `.eth` registry emitted, declared at the registration's block. A
+  `.eth` second-level registration from any other registry is ordinary ENSv2 state under that
+  registry's own name and starts no boundary. A `locked_child` or `emancipated_child` boundary
+  starts only from a registry an ENSv1→ENSv2 migration created.
+- A redeploy of the ENSv2 `.eth` registry must keep the old address declared as a closed range
+  in the manifest. A full redo checks each registration against the declarations at its own
+  block. An address no longer declared would start no boundary for any earlier ENSv1→ENSv2
+  migration.
+- An unwrapped or unlocked wrapped ENSv1→ENSv2 migration boundary activates only when it names
+  the `.eth` name of its BaseRegistrar token's label and records its cleanup transfer, and, for
+  the unwrapped path, only when the adapters prove the transaction's cleanup in the same pass.
+- A boundary a check refuses stays a candidate, and Interpret stores one
+  [activation refusal](glossary.md#activation-refusal) naming the refusing clause. The batch
+  commits.
+- Such a name serves its ENSv2 registration with no `migrated_at`, is not `is_migrated`, has no
+  `migration` history row, keeps its ENSv1 subnames listed, and serves the ENSv2 registration's
+  time as `registered_at` ([refused ENSv1→ENSv2 migrations](api-v1.md#refused-ensv1ensv2-migrations)).
+- The proof also requires both registrar transfer rows of the ENSv1→ENSv2 migration to carry the
+  name and the token id the boundary records.
+- `phase_runner_interpret_migration_activation_refusals_total{chain,clause}` counts the refusals,
+  and the warning
+  `unwrapped ENSv1→ENSv2 migration boundary stays a candidate without its cleanup proof` names a
+  refusing proof clause. The
+  [pipeline monitoring runbook](runbooks/pipeline-monitoring.md#unproven-ensv1ensv2-migrations)
+  lists the stored refusals by clause.
+- A proven unwrapped ENSv1→ENSv2 migration, an unlocked wrapped one that names its label's `.eth`
+  name with its cleanup, and every locked wrapped or child ENSv1→ENSv2 migration activate as
+  before.
+- Locked wrapped and child boundaries are not checked before activation.
+
+An existing deployment finishes the full-range Interpret redo and then the stamped Project redo
+it installs before the matching API serves, at a planned
+[re-derivation boundary](glossary.md#re-derivation-boundary) under matching runner and API
+binaries. Do not mark old rows ready under the new hash.
+
+The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no Ingest
+redo. It adds no schema-migration, table or setting. It adds one phase-runner metric.
+
+## An address's history lists a registration's first pointer change after its registry moves
+
+An ENSv2 registration whose pointer logs come before its `TokenResource` keeps each pointer change
+twice: the pointer log's row, with the name the token had then, and its restatement at
+`TokenResource`, with that name and the resource. When the registry is later mounted somewhere
+else, the token takes a new name, and the stored rows keep the old one.
+
+- Before this build, `GET /v1/addresses/{address}/history?scope=both` and
+  `GET /v1/events?address=` left the restatement out whenever it had a name. An address that took
+  the token, or a role on it, after the move holds only the new name, so it reached the change only
+  through the restatement and listed no copy of it. `scope=registration` listed it.
+- The walk now keeps the restatement when its name is not one it reads the address's history by:
+  the names the address held, and its current names whose binding is open at the served
+  publication, under the request's relations. A binding Interpret has closed after that
+  publication still counts as open, as it does for the served names. Such an address lists the
+  change once, at the `TokenResource` log. An address that held the old name still lists the
+  pointer log's row, once. History served from the catalogue lists the change once and counts
+  it once, as the exact recount reads the page's own names. On the fallback walk, served only
+  when the publication capture is inconsistent or the publication advanced during the read, the
+  change can be missing from both the page and the count (TYR-570).
+- Names are matched without their chain, as the walk's name reads already are. A name with
+  events on two chains can be listed and counted differently on the other chain. No deployment
+  has such a name (TYR-576).
+- Neither content hash rotates. The change is in the address walk's reader, which is an input of
+  neither. No redo is needed.
+- It adds no schema-migration, index, table, manifest or setting. The manifest-authority
+  fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
+- The change ships as an image swap.

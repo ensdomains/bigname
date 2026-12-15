@@ -5,10 +5,7 @@ use std::{str::FromStr, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use clap::Args;
-use sqlx::{
-    PgPool,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
+use sqlx::{PgPool, postgres::PgConnectOptions};
 
 mod address_names;
 mod api_preflight;
@@ -18,6 +15,7 @@ mod expiry;
 pub mod families;
 mod history;
 pub use history::catalogue_contract as history_catalogue_contract;
+pub use history::count_contract as history_count_contract;
 pub use history::{
     HistoricalHistoryRelation, HistoryWanted, historical_history_relations,
     push_historical_history_relations,
@@ -41,10 +39,12 @@ mod registry_token_ids;
 mod resolution_state;
 mod resolution_support;
 mod resolver;
+mod serving_pool;
 mod snapshot_selection;
 pub mod sql_row;
 mod time;
 mod unix_seconds;
+pub mod walk_index_set;
 pub use expiry::contract_expiry_reason;
 /// How a name surface that stores no raw bytes is named when it is read.
 pub use families::name::rendered as rendered_name;
@@ -60,22 +60,26 @@ pub use address_names::{
     AddressRecordsCurrentEvmPage, AddressRecordsCurrentPage,
     DEFAULT_ADDRESS_NAMES_CURRENT_IDENTITY_JOINS, DEFAULT_ADDRESS_NAMES_CURRENT_READ_FILTER,
     ENSIP19_DEFAULT_ADDRESS_RECORD_KEY, EVM_MATCHED_COIN_TYPES_PER_ROW_LIMIT, NameQuery,
-    NameQueryMatch, load_address_names_current, load_address_names_current_for_relations,
-    load_address_names_current_including_noncanonical,
+    NameQueryMatch, load_address_former_owner_page, load_address_names_current,
+    load_address_names_current_for_relations, load_address_names_current_including_noncanonical,
     load_address_names_current_including_noncanonical_for_relations,
     load_address_names_current_page, load_address_names_current_page_filtered,
-    load_address_names_current_page_sorted_for_relations, load_address_records_current_evm_page,
-    load_address_records_current_page, load_family_address_names_capped_page,
+    load_address_names_current_page_sorted_for_relations, load_address_names_listing_page,
+    load_address_records_current_evm_page, load_address_records_current_page,
+    load_family_address_names_capped_page,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use address_names::{load_composed_address_anchors, load_stored_address_anchors};
 pub use api_preflight::{
     ApiLookupDdlKind, ApiLookupDdlObject, load_missing_api_lookup_ddl, phase_schema_exists,
 };
 pub use children::{
-    ChildrenCurrentKeysetCursor, ChildrenCurrentOrder, ChildrenCurrentPage,
-    ChildrenCurrentPageFilter, ChildrenCurrentRow, ChildrenCurrentSort, ChildrenCurrentSortValue,
-    ChildrenCurrentSummary, RegistryChildrenPage, RegistryLabelOwnerFilter,
-    count_registry_labels_current, load_children_current_page, load_children_current_page_filtered,
-    load_children_current_summaries, load_registry_children_current_page,
+    CHILD_LISTING_TABLES, ChildListingUnreadable, ChildrenCurrentKeysetCursor,
+    ChildrenCurrentOrder, ChildrenCurrentPage, ChildrenCurrentPageFilter, ChildrenCurrentRow,
+    ChildrenCurrentSort, ChildrenCurrentSortValue, ChildrenCurrentSummary, RegistryChildrenPage,
+    RegistryLabelOwnerFilter, count_registry_labels_current, load_children_current_page,
+    load_children_current_page_filtered, load_children_current_summaries,
+    load_registry_children_current_page, unreadable_child_listing_tables,
 };
 pub use evm_primitives::{
     ens_namehash_label_bytes, logical_name_id_for_name, normalize_evm_address, normalize_evm_b256,
@@ -90,26 +94,27 @@ pub use history::{
     HistoryChainPositionSample, HistoryCursor, HistoryEvent, HistoryOrder, HistoryPage,
     HistoryPageOptions, HistoryScope, HistorySubject, HistorySummary, HistorySummaryMode,
     InterpretRedoFence, InterpretRedoInProgress, InvalidHistoryCursor, NameHistoryPage,
-    NameHistoryRow, capture_interpret_redo_fence, count_contract_events, load_address_history,
-    load_address_history_for_relations, load_address_history_page,
-    load_address_history_page_for_relations, load_address_history_page_for_relations_on,
-    load_bounded_record_attribution, load_bounded_registration_resource_ids,
-    load_candidate_logical_name_ids_for_registration_id, load_event_history,
-    load_event_history_page, load_event_history_page_with_redo_policy, load_history_events_by_ids,
-    load_history_payment_values, load_history_token_ids, load_name_history, load_name_history_head,
-    load_name_history_page, load_name_history_page_with_child_registrations,
-    load_recorded_primary_names, load_registrar_grant_resource_ids_by_logical_name_id,
-    load_resource_history, load_resource_history_page,
-    load_wrapped_registrar_resource_ids_by_logical_name_id, resolve_chain_block_ranges,
-    revalidate_interpret_redo_fence,
+    NameHistoryRow, capture_interpret_redo_fence, count_contract_events,
+    count_contract_events_at_publication, load_address_history, load_address_history_for_relations,
+    load_address_history_page, load_address_history_page_for_relations,
+    load_address_history_page_for_relations_on, load_bounded_record_attribution,
+    load_bounded_registration_resource_ids, load_candidate_logical_name_ids_for_registration_id,
+    load_event_history, load_event_history_page, load_event_history_page_with_redo_policy,
+    load_history_events_by_ids, load_history_payment_values, load_history_token_ids,
+    load_name_history, load_name_history_head, load_name_history_page,
+    load_name_history_page_with_child_registrations, load_recorded_primary_names,
+    load_registrar_grant_resource_ids_by_logical_name_id, load_resource_history,
+    load_resource_history_page, load_wrapped_registrar_resource_ids_by_logical_name_id,
+    resolve_chain_block_ranges, revalidate_interpret_redo_fence, stored_event_counts_readable,
 };
 pub use history::{HistoryPosition, load_history_anchor_position, load_history_transaction_index};
 pub use history::{HistoryRegistryHandoff, load_history_registry_handoffs};
 pub use history::{SelectedInterpretRedoState, load_selected_interpret_redo_state};
 #[cfg(any(test, feature = "test-support"))]
 pub use history::{
+    explain_contract_event_count_for_test, explain_event_history_count_for_test,
     explain_name_history_page_with_child_registrations_for_test,
-    explain_registration_history_filter_for_test,
+    explain_registration_history_filter_for_test, explain_stored_event_count_for_test,
 };
 pub use identity::{
     ENS_V2_ROOT_UPSTREAM_RESOURCE, NameSurface, Resource, SurfaceBinding, SurfaceBindingKind,
@@ -169,7 +174,7 @@ pub use primary_name::{
     load_primary_name_current, load_primary_name_current_snapshot,
     load_primary_name_current_snapshots, normalized_claim_name,
 };
-pub use read_db::{ReadDb, begin_read_snapshot};
+pub use read_db::{ReadDb, ReadSnapshot, begin_read_snapshot};
 #[cfg(any(test, feature = "test-support"))]
 pub use record_inventory::explain_record_inventory_abi_evidence_for_test;
 pub use record_inventory::{
@@ -201,6 +206,9 @@ pub use resolution_support::{
     supports_resolution_verified_lookup_record, try_classify_supported_resolution_topology,
 };
 pub use resolver::ResolverCurrentRow;
+pub use serving_pool::{
+    IDLE_IN_TRANSACTION_MARGIN_MS, MAX_REQUEST_DEADLINE_MS, cancel_reads_on_drop,
+};
 pub use snapshot_selection::{
     ChainPosition, ChainPositions, PROJECT_PUBLICATION_LAG_TOLERANCE_BLOCKS, SelectedSnapshot,
     SnapshotAt, SnapshotConsistency, SnapshotPositionRequirement, SnapshotProjectionRead,
@@ -239,48 +247,58 @@ pub const fn default_database_url() -> &'static str {
     "postgres://bigname:bigname@127.0.0.1:5432/bigname"
 }
 
+/// The API's request pool. `request_deadline` bounds how long a session may sit idle inside a
+/// transaction (`serving_pool::idle_in_transaction_setting`). A read snapshot dropped before it
+/// ends cancels its statement through one more connection, `<application_name>-cancel`
+/// ([`cancel_reads_on_drop`]).
 pub async fn connect_phase_with_application_name_and_statement_timeout(
     config: &DatabaseConfig,
     application_name: &str,
     statement_timeout: Duration,
+    request_deadline: Duration,
 ) -> Result<PgPool> {
     ensure!(
         !statement_timeout.is_zero(),
         "PostgreSQL statement timeout must be greater than zero"
     );
-    connect_phase_inner(
+    let pool = connect_phase_inner(
         config,
         application_name,
         statement_timeout,
+        request_deadline,
         config.max_connections,
     )
-    .await
+    .await?;
+    cancel_reads_on_drop(&pool, &format!("{application_name}-cancel"));
+    Ok(pool)
 }
 
 pub async fn connect_phase_reserved_readiness_pool(
     config: &DatabaseConfig,
     application_name: &str,
     check_timeout: Duration,
+    request_deadline: Duration,
 ) -> Result<PgPool> {
     ensure!(
         !check_timeout.is_zero(),
         "PostgreSQL readiness check timeout must be greater than zero"
     );
-    connect_phase_inner(config, application_name, check_timeout, 1).await
+    connect_phase_inner(config, application_name, check_timeout, request_deadline, 1).await
 }
 
 async fn connect_phase_inner(
     config: &DatabaseConfig,
     application_name: &str,
     statement_timeout: Duration,
+    request_deadline: Duration,
     max_connections: u32,
 ) -> Result<PgPool> {
-    PgPoolOptions::new()
-        .max_connections(max_connections)
+    serving_pool::serving_pool_options(max_connections)
         .connect_with(connect_options(
             config,
             application_name,
             statement_timeout,
+            request_deadline,
         )?)
         .await
         .context("failed to connect to the phase PostgreSQL schema")
@@ -290,6 +308,7 @@ fn connect_options(
     config: &DatabaseConfig,
     application_name: &str,
     statement_timeout: Duration,
+    request_deadline: Duration,
 ) -> Result<PgConnectOptions> {
     let database_url = config
         .database_url
@@ -306,5 +325,6 @@ fn connect_options(
                 "statement_timeout",
                 format!("{}ms", statement_timeout.as_millis()),
             ),
+            serving_pool::idle_in_transaction_setting(request_deadline),
         ]))
 }

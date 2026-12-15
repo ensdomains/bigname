@@ -476,6 +476,14 @@ async fn rebuild_fixture_families(
     block: i64,
     hash: &str,
 ) -> Result<()> {
+    // A template-copied database has no statistics on these tables, and the rebuild's history
+    // edge discovery plans a nested full index scan without them.
+    sqlx::query(
+        "ANALYZE bigname_phase.normalized_events, bigname_phase.name_surfaces, \
+         bigname_phase.chain_lineage",
+    )
+    .execute(pool)
+    .await?;
     let token = bigname_project::families::input_token(pool, chain).await?;
     let outcome = bigname_project::families::apply(
         pool,
@@ -486,9 +494,11 @@ async fn rebuild_fixture_families(
         },
         bigname_project::families::FamilyMode::Rebuild,
         &token,
+        // One run, whatever the composition pass's partition count.
         &bigname_project::families::FamilyOptions::new(
             bigname_content_hash::PROJECTION_CONTENT_HASH,
-        ),
+        )
+        .with_max_blocks_per_run(u64::MAX),
     )
     .await?;
     anyhow::ensure!(
@@ -2884,6 +2894,30 @@ async fn append_name_resolver_input(
     rebuild_fixture_families(&database.pool, chain, block, &hash).await
 }
 
+/// Drops every ENSv1 registry `ResolverChanged` of the ENS name `name` and rebuilds the families,
+/// so its row serves no resolver and records no pointer write. A pointer written to zero would
+/// make the row a registry clear, which an auto read answers from the index.
+async fn drop_name_resolver_inputs(database: &TestDatabase, name: &str) -> Result<()> {
+    let logical = bigname_storage::logical_name_id_for_name("ens", name);
+    let (block, hash): (i64, String) = sqlx::query_as(
+        "SELECT latest_block_number, latest_block_hash FROM chain_heads WHERE chain_id = $1",
+    )
+    .bind("ethereum-mainnet")
+    .fetch_one(&database.pool)
+    .await?;
+    let dropped = sqlx::query(
+        "DELETE FROM bigname_phase.normalized_events
+         WHERE logical_name_id = $1 AND event_kind = 'ResolverChanged'
+           AND source_family = 'ens_v1_registry_l1'",
+    )
+    .bind(&logical)
+    .execute(&database.pool)
+    .await?
+    .rows_affected();
+    anyhow::ensure!(dropped > 0, "{name} has no ENSv1 registry ResolverChanged");
+    rebuild_fixture_families(&database.pool, "ethereum-mainnet", block, &hash).await
+}
+
 /// Add observations to the direct ENS resolver used by seed_schema_v2_ens_record_lookup.
 async fn insert_record_lookup_fixture_writes(
     database: &TestDatabase,
@@ -3991,7 +4025,9 @@ async fn publish_test_families_on(pool: &PgPool, chain: &str, target: i64) -> Re
     let outcome = bigname_project::families::apply(
         pool, chain, &bigname_project::Marker { number: target, hash },
         bigname_project::families::FamilyMode::Normal, &token,
-        &bigname_project::families::FamilyOptions::new(bigname_content_hash::PROJECTION_CONTENT_HASH),
+        // One run, whatever the composition pass's partition count.
+        &bigname_project::families::FamilyOptions::new(bigname_content_hash::PROJECTION_CONTENT_HASH)
+            .with_max_blocks_per_run(u64::MAX),
     ).await?;
     anyhow::ensure!(outcome.marker.as_ref().map(|marker| marker.number) == Some(target),
         "the families published {chain} at {target}: {outcome:?}");

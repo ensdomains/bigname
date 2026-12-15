@@ -81,6 +81,7 @@ async fn direct_accounts_have_exact_scope_relation_and_catalogue_count_parity() 
                         canonical_only: true,
                         published: Some(&bounds),
                         catalogue: false,
+                        catalogue_names: false,
                     };
                     let catalogue = AddressRead {
                         catalogue: true,
@@ -147,6 +148,7 @@ async fn direct_accounts_have_exact_scope_relation_and_catalogue_count_parity() 
             canonical_only: true,
             published: Some(&bounds),
             catalogue: true,
+            catalogue_names: false,
         };
         let mut query = QueryBuilder::<Postgres>::new("");
         catalogue_source::push_seek_query(&mut query, &read, &filter, None);
@@ -212,7 +214,7 @@ async fn direct_account_dense_address_reader_and_bucket_plans_are_participant_ke
             SELECT 'approval-noise-'||n,'ens','AccountPermissionChanged','ens_v1_registry_l1',1,'ethereum-mainnet','block-1',1,'account-noise',n,0,'ens_v1_unwrapped_authority','canonical',jsonb_build_object('subject','0x'||lpad(to_hex(n+100000),40,'0'),'relation_kind','operator','scope',jsonb_build_object('kind','account','owner',CASE WHEN n<=128 THEN '{OWNER}' ELSE '0x'||lpad(to_hex(n+1000000),40,'0') END)) FROM generate_series(1,12000) n; ANALYZE normalized_events; SET jit=off;"))
             .execute(&mut *conn).await?;
         let bounds=BTreeMap::from([("ethereum-mainnet".to_owned(),353)]);
-        let read=AddressRead {address:OWNER,namespace:Some("ens"),relations:None,scope:HistoryScope::Both,canonical_only:true,published:Some(&bounds),catalogue:false};
+        let read=AddressRead {address:OWNER,namespace:Some("ens"),relations:None,scope:HistoryScope::Both,canonical_only:true,published:Some(&bounds),catalogue: false, catalogue_names: false};
         let filter=EventHistoryReadFilter {event_kinds:vec!["AccountPermissionChanged".into(),"ReverseChanged".into()],..Default::default()};
         assert_eq!(candidates(&mut conn,&read,&filter).await?.len(),132);
         sqlx::raw_sql("BEGIN READ ONLY").execute(&mut *conn).await?;
@@ -220,13 +222,15 @@ async fn direct_account_dense_address_reader_and_bucket_plans_are_participant_ke
         walk::collect(&mut conn,&read,&filter,None,None,&mut Membership::new(),&mut exact).await?;
         assert_eq!(exact.count,132);assert_eq!(exact.ids.len(),2);
         sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await?;
+        // The catalogue statements run under a catalogue read, as the walk runs them.
+        let catalogue=AddressRead {catalogue:true,..read};
         for label in ["bounded-and-count","catalogue-page","catalogue-first-bucket","catalogue-next-bucket"] {
             let mut query=QueryBuilder::<Postgres>::new("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) ");
             match label {
                 "bounded-and-count"=>source::push_candidate_query(&mut query,&read,&filter,None),
-                "catalogue-page"=>catalogue_source::push_candidate_query(&mut query,&read,&filter,None,0,None,2),
-                "catalogue-first-bucket"=>catalogue_source::push_seek_query(&mut query,&read,&filter,None),
-                _=>catalogue_source::push_seek_query(&mut query,&read,&filter,Some(0)),
+                "catalogue-page"=>catalogue_source::push_candidate_query(&mut query,&catalogue,&filter,None,0,None,2),
+                "catalogue-first-bucket"=>catalogue_source::push_seek_query(&mut query,&catalogue,&filter,None),
+                _=>catalogue_source::push_seek_query(&mut query,&catalogue,&filter,Some(0)),
             }
             let sql=query.sql().to_owned();
             let custom:Value=query.build_query_scalar().persistent(false).fetch_one(&mut *conn).await?;

@@ -17,9 +17,10 @@ use alloy_sol_types::{SolEvent, sol};
 use anyhow::{Context, Result};
 use bigname_adapters::schema_v2::{
     AddressAdmissionInput, BatchInput, BatchOutput, DiscoveryRuleInput, ManifestInput,
-    RawBlockInput, RawLogInput, StateCacheCapacity, prepare_schema_v2_batch_incremental,
+    RawBlockInput, RawLogInput, StateCacheCapacity,
 };
 use bigname_project::families::{self, FamilyMode};
+use bigname_test_support::fixture_logs::prepare_checked;
 use serde_json::{Value, json};
 use sqlx::types::Uuid;
 use support::{CHAIN, Event, Fixture, hash};
@@ -39,8 +40,8 @@ sol! {
     event ApprovalForAll(address indexed account, address indexed operator, bool approved);
 }
 
-const ETH_REGISTRY: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
-const ROOT_REGISTRY: &str = "0xb458d6a3a77919449d03e7a6903c26827c1ec43f";
+const ETH_REGISTRY: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
+const ROOT_REGISTRY: &str = "0x256e2630f8d137066320be9c5cd8fa9766e428f0";
 /// A registry no manifest declares, admitted by its own RegistryCreated announcement.
 const USER_REGISTRY: &str = "0x00000000000000000000000000000000000000e7";
 const ALICE: &str = "0x00000000000000000000000000000000000000aa";
@@ -282,7 +283,7 @@ fn timestamp(block: i64) -> OffsetDateTime {
 }
 
 fn interpret(logs: &Logs, blocks: i64) -> Result<BatchOutput> {
-    let (output, _) = prepare_schema_v2_batch_incremental(
+    let (output, _) = prepare_checked(
         BatchInput {
             chain_id: CHAIN.to_owned(),
             manifests: manifests()?,
@@ -558,6 +559,11 @@ async fn a_registry_entry_follows_its_token_through_the_registry_logs() -> Resul
 /// under the registry manifest has none.
 #[tokio::test]
 async fn every_admitted_registry_keeps_its_own_approvals_and_entries() -> Result<()> {
+    let _resolver = bigname_test_support::fixture_logs::allow_unmatched(&[(
+        RESOLVER,
+        "a registry's resolver pointer admits nothing, so the resolver's ApprovalForAll stays \
+         unread, and the test proves it is not a registry approval",
+    )]);
     let mut logs = Logs::default();
     logs.register(1, ETH_REGISTRY, "alice", (0, 0), ALICE)
         .register(1, ROOT_REGISTRY, "eth", (0, 0), BOB)

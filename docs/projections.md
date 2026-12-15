@@ -114,7 +114,7 @@ selector ends in exactly one of four outcomes:
 | Outcome | When | What is written |
 | --- | --- | --- |
 | Observed | The endpoint answered the aggregate and the selector's call returned a value or an empty answer. | The value, or the empty answer, with the block it was observed at. A successful empty answer replaces an earlier value. |
-| Failed call | The endpoint answered the aggregate and this selector's own call failed inside it, or returned data that cannot be decoded. | The overlay is cleared and the attempt recorded, so the reader serves the event-derived baseline. This is a fail-closed policy; it is not evidence that the value was cleared on chain. |
+| Failed call | The endpoint answered the aggregate and this selector's own call failed inside it, returned data that cannot be decoded, or returned a name or text value containing a NUL byte, which PostgreSQL cannot store. | The overlay is cleared and the attempt recorded, so the reader serves the event-derived baseline. This is a fail-closed policy; it is not evidence that the value was cleared on chain. |
 | Deferred | The selector's aggregate failed as a whole while the endpoint answered other calls at the same block, and the block had no call or time left to split it further. | No value is observed. The selector moves behind the rest of its queue and records the largest aggregate it may next be sent in; a reverse tuple keeps its name and the block it was observed at (see [Primary names](#primary-names)). |
 | Not observed | The endpoint did not serve the block, the block's reads ran out of time, or the block had no call left for the selector's first aggregate. | Nothing. The row, its value and the block the value was observed at are left exactly as they were, and the selector keeps its place. |
 
@@ -390,10 +390,29 @@ A produced fixture where the registration's provisional owner writes the
 record and later hands the token and the record on shows transient removal
 dropping the earlier write's `AuthorityTransferred` while the later write's
 stays.
-`ownerless_registry` is `true` exactly when the row is the supported,
-unregistered ownerless registry profile; the selected arm is kept, but the API
-serves no `authority` for such a row and no public `authority` filter matches
-it.
+`ownerless_registry` is `true` exactly when the row is the supported ownerless
+registry profile. The selected arm is kept. Such a row is unregistered, serves
+no `authority` and matches no public `authority` filter, unless the name is a
+`.eth` second-level name with an [implied lease](glossary.md#implied-lease).
+Then `lease_without_registry_owner` is `true` as well, and the row serves its
+arm's `authority` (`ens_v1`, or `ens_v0` while only the 2017 registry records the
+node). A cleared ENSv1 registry record does
+not end that BaseRegistrar lease: until its expiry plus grace nobody else can
+register the name, and its token holder can `reclaim` the record
+(upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L100-L104 @ ens_v1@91c966f)
+(upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L171-L175 @ ens_v1@91c966f).
+The row then serves the lease's registration as the implied lease paragraph
+below states, `active`, `expired` or `released` by the ENSv1 schedule. Its
+registrant and its `control.owner` are the token holder the lease's registrar
+rows record, the latest token transfer from the first current-registry record
+on included, and null when they record none. Its authority kind, registry owner
+and `manager` stay absent: the zero registry owner names nobody. Its control status
+is the lease's lifecycle status, `active`, `expired` or `released`. Without a lease the
+profile stays `unregistered`. The token holder
+is its only address relation, `owner`. With no selected binding, that relation's
+row stands on the lease's resource and carries no surface binding. On a read
+at a published block, address history anchors on that row only where the name
+has a binding on the lease's resource at or below that block.
 
 After the [Universal Resolver cutover](glossary.md#universal-resolver-cutover),
 ENSv1-selected descendants below `.eth` share one publication-scoped ENSv2 path
@@ -610,6 +629,68 @@ binding that carried that handoff over, including one opened later in the grant'
 which Project builds before it reaches the block's grants.
 (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L60-L69 @ ens_v1@91c966f)
 (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L171-L175 @ ens_v1@91c966f)
+
+A name the January 2020 registrar migration moved has its lease from the migration's own
+transaction. The migration emitted the BaseRegistrar's numeric `NameRegistered` in the
+transaction that wrote the name's first current-registry record, and no controller event, so
+the registrar adapter interprets it as the lease's grant, named by the name's namehash whether
+or not its label is known ([storage semantics](storage.md)). A name selected through a
+registry-only binding that stands for no lease, or through no binding once its registry owner
+is zero (the ownerless-registry profile above), still reads a lease. When a renewal is a lease's
+first row, the adapter mints the lease's resource there and derives a `RegistrationGranted`
+beside the renewal. The lease is the
+name's [implied lease](glossary.md#implied-lease): the resource of the name's latest own
+`RegistrationGranted`, `RegistrationRenewed`, `RegistrationReleased` or `ExpiryChanged` row of
+the `ens_v1_registrar_l1` family with registrar authority kind, at or after the name's first
+current-registry record. Those four kinds on that resource reach the registration. Its token
+transfers from the first current-registry record on reach the registrant, under any later
+registry-only binding or none. A `reclaim` after a cleared record opens such a binding but moves
+no token. The registration then serves the lease's `resource_id` and identity, its expiry and
+`ens_v1.expires_at`, and `active`, `expired` or `released` by the ENSv1 schedule. A released
+lease is `released` even when its release carries no expiry. `registered_at` is the time of
+the first current-registry record's block, the migration's own registration block, or of the
+lease's first row when the node has none. A grant a controller registration or the
+BaseRegistrar's own `NameRegistered` wrote dates the lease itself. The derived grant does not,
+and its zero-address registrant names no holder. A lease whose only grant is the derived one
+dates from the first current-registry record under a NameWrapper binding or a registry-only
+binding that records the lease too, and every ENSv1→ENSv2 migration path keeps that start. The
+selected binding, its authority kind and the registry owner stay as they were. A name whose
+binding records a lease with registrar rows, a name with no binding outside the
+ownerless-registry profile, a wrapper-selected name, a name selected under ENSv2 and any name
+other than a `.eth` second-level name have no implied lease. A migrated name never renewed is
+released by its lease's schedule like any other lapsed `.eth` name. A `.eth` second-level name
+selected through a registry-only binding whose node only the 2017 registry recorded, with no
+`ens_v1_registrar_l1` row of the name and no live ENSv2 entry, was never registered: the row
+serves `unregistered` with no registration or control field, no `owner`, `manager` or
+`authority`, stands on no binding and relates no address as an owner or manager, and
+`provenance.authority_selection.old_record_without_lease` records why. The current registry
+reads the 2017 record's resolver while it has no record for the node, so the row keeps the
+node's retained registry resolver pointer as its serving pointer: it serves records through it
+and under `resolves_to`, and a child list serves it no owner. As for an ownerless name, the
+resolver's `bound_names` list it only when the resolver's family enumerates bindings. The
+name's subnames keep their own registry records.
+(upstream: .refs/ens_v1/contracts/registry/ENSRegistryWithFallback.sol:L18-L24 @ ens_v1@91c966f)
+(upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L130-L155 @ ens_v1@91c966f)
+(upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L157-L169 @ ens_v1@91c966f)
+(upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L172-L175 @ ens_v1@91c966f)
+
+On a cut-over chain an ENSv1 `.eth` name with an ownerless ENSv2 reservation keeps its lease's
+`registered_at` and identity, unless an ENSv2 registration of the name came after the lease and
+before the current ENSv2 entry. An earlier reservation is not such a registration: premigration
+reserves a name only for its ENSv1 lease, so a reservation that was replaced by a later one
+stood for the same lease. A reservation already expired when written is never live
+(`docs/architecture.md`, authority selection) and supplies none of an ENSv1-selected name's
+dates. A re-reservation keeps the entry's token and resource, so it lands on the key of the
+reservation it replaces and ends it: a live reservation that lapsed before it supplies none
+either. The re-reservation still counts as the name's latest ENSv2 entry, so an older entry of
+the name, a release included, supplies none either. Premigration reserves at the lease's expiry
+plus 62 days, so a lease more than 62 days into its 90-day grace is reserved already expired, and
+a later run reserves the name again once it reads as available. Until then the
+lease serves its own expiry and the ENSv1 grace, a renewal included, and the release Interpret
+derives for that reservation ends nothing.
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/script/preMigration.ts:L775-L792 @ ens_v2_mainnet_20261002@b1f97b91)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registrar/BatchRegistrar.sol:L48-L72 @ ens_v2_mainnet_20261002@b1f97b91)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L486-L494 @ ens_v2_mainnet_20261002@b1f97b91)
 
 The release of the retained lease releases the name like any other lapse. On chain the registry
 keeps the owner and resolver it held after an ordinary lapse too; what makes a lapsed `.eth`
@@ -915,7 +996,29 @@ reads and a distinct control-resource row so both resource links survive
 replay. Product history returns the control-resource row once and suppresses the
 additional row carrying the registry resource link; raw diagnostics returns both normalized rows. Without
 a distinct control resource, the sole registry-resource row remains
-product-visible. Consumer visibility is applied before candidate evidence can
+product-visible. An ENSv2 registry that emits a registration's `SubregistryUpdated` and
+`ResolverUpdated` before its `TokenResource`, as the 2026-12-07 Sepolia registries do, leaves
+those pointer rows without a resource. Interpret restates each pointer, with the resource, at
+the `TokenResource` log. The restated row takes the pointer row's name: the token's name, its
+shadow name, or none for a token in a registry nothing mounts yet. Project keys the resolver
+by that row. It keys the subregistry by
+name, so the early row already writes it, and the restated row writes the same value.
+Contract, resolver and a name's `scope=name` history leave the restated row out, so each lists
+the change once, at the pointer log. Registration-keyed history, `GET /v1/events?registration_id=`
+and a name's or an address's `scope=registration`, cannot admit the pointer log's row, which has
+no resource, so it lists the restated row instead: once, at the `TokenResource` log, with the
+registration. History of a name or its resources, a name's or an address's `scope=both`,
+`GET /v1/events?name=` and `?address=`, lists the pointer log's row only by its name, so it
+leaves the restated row out only when it reads that name. It lists the restated row of a token
+with no name, whose pointer log row has neither a name nor a resource, and of a registration
+read under a later name once its registry is mounted somewhere else, as registration-keyed
+history does. An address's `scope=both` history reads the pointer log's row by the address's
+names: the names it held, and its current names whose binding is open at the publication,
+under the read's relations. It keeps the restated row when the row's name is not one of them,
+so an address that took the token after its registry was mounted somewhere else lists the
+change once. A catalogue page's exact `total_count` reads the catalogue's names, so it counts
+the rows the page lists. Raw
+diagnostics returns both. Consumer visibility is applied before candidate evidence can
 contribute an address anchor and again when rows are selected. Name and resource
 anchors are constructed from readable bindings before row selection. Product
 duplicate suppression then runs before cursor validation, summary calculation,
@@ -1268,6 +1371,58 @@ Graveyard as its `owner`, until it lapses.
 (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L347-L374 @ ens_v1@91c966f)
 (upstream: .refs/ens_v1/contracts/wrapper/ERC1155Fuse.sol:L281-L303 @ ens_v1@91c966f)
 
+The Graveyard's record also ends the name's ENSv1 registration. The lifecycle composition
+(`crates/storage/src/families/control/lifecycle/graveyard.rs`) runs after the registration
+schedule. For a name on the `ens_v1` arm whose node's newest current-registry
+`AuthorityTransferred` carries `owner_getter_reason` `graveyard`, it serves
+`lifecycle_status` and `status` `released`, a null expiry with `expires_at_reason` `released`,
+no grace deadline, no `ens_v1_expiry`, no registrant and no control owner, registry owner or
+expiry. Its `lapsed_registration` names the holder before the Graveyard took control, with
+`released_at` the block time of the Graveyard's registry write that began that control and
+`release_kind` `expired`.
+
+Both come from one pass over the name's custody events in (block, transaction, log) order: its
+current-registry owner writes, its NameWrapper mints and transfers on every wrapped resource of
+the name, and, for a `.eth` second-level name, its BaseRegistrar grants and transfers. The pass
+tracks who controls the record:
+
+- a registry owner other than the NameWrapper controls it;
+- while the NameWrapper owns the record and its wrap is live, the wrapped token's holder does;
+- no one does when the record is zero, or when the NameWrapper owns it with no live wrap.
+
+A registry write naming anyone but the NameWrapper ends the wrap. A write naming the NameWrapper
+is one wrap step with the mint that follows it in the same transaction, with only BaseRegistrar
+rows between, since every mint path writes the record to the NameWrapper first. A registry
+`NewOwner` of the node between them, which Interpret keeps as a `SubregistryChanged` even when
+it names the NameWrapper again, is the mint's own write, and the earlier write is bare. Without
+such a mint it is a bare write, and no one controls the record from it on. Interpret records no write
+that names the record's current owner, so a mint on a record the NameWrapper already owns comes
+with no write, and a transfer of a live wrap needs none. A BaseRegistrar token move controls
+nothing until a `reclaim` writes the record.
+
+The Graveyard's control runs while it controls the record, directly or as the wrapped token's
+holder: a repeated `clear`, a BaseRegistrar move, a wrap minted to it and a wrapped token sent
+to it keep it. Any other controller ends it, even inside one transaction. `released_at` is the
+run's first Graveyard registry write. The lapsed holder is the controller just before the run,
+or none when no one controlled the record then. When someone did, a `.eth` second-level name
+names its lease's holder at that moment instead, the holder it served before. That is the
+BaseRegistrar token's holder. While the NameWrapper holds the token it is the live wrapped
+token's holder, unless that is the Graveyard, and otherwise the token's holder before the wrap:
+a wrap moves the token into custody and does not change who holds the lease. A write that ends
+the wrap while the NameWrapper still holds the token (`unwrapETH2LD` writes the record first)
+makes the wrapped token's last holder the lease's holder.
+
+The release itself needs only the registry write. The claim's sentinel `NameRegistered` stays
+the unretained historical cleanup row (`graveyard_cleanup`), never a lease. It applies to a
+claimed `.eth` second-level name and to a cleared subname alike. A name on the `ens_v2` arm is not read by it: a label
+registered in ENSv2, before or after the claim, and a migrated name, whose ENSv1 record the
+migration hands to the Graveyard, are served by their ENSv2 registration. The stored name
+summary takes `registration_status` `released` and no finite expiry from the composed row, so
+the expiry listing needs no rule of its own. The subnames route already leaves such a child out,
+since its record names no owner (above).
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/migration/Graveyard.sol:L142-L172 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/migration/Graveyard.sol:L186-L201 @ ens_v2_mainnet_20261002@4f47cbcc)
+
 An `active` ENSv1 or Basenames registration whose authority is its registrar lease or its
 registry record always serves a registry owner, because the registry answers `owner(node)` for
 every node. The test is the registration's status and authority kind; it does not look at a
@@ -1499,11 +1654,17 @@ The resolver classification's `unsupported_reason` for an ENSv2 resolver (and th
 `coverage.unsupported_reason` copied onto its record inventory) uses a closed
 vocabulary: `resolver_not_declared` when an exact `public_resolver_v2`
 declaration is required and absent (also the ENSv1 and Basenames reason for an
-undeclared address); `resolver_implementation_unknown` when a discovered proxy
+undeclared address, which includes an address both protocols name that no
+declaration or ENSv2 `Upgraded` identifies, as
+[architecture.md § Discovery graph](architecture.md#discovery-graph) files it
+under ENSv1); `resolver_implementation_unknown` when a discovered proxy
 has no canonical `Upgraded` observation — neither an ERC-1967 `Upgraded` log
 nor a factory announcement — so its implementation is unknown;
 `resolver_implementation_not_declared` when the latest observation names an
-implementation outside the active manifest's `resolver_implementations`; and
+implementation outside the active manifest's `resolver_implementations`;
+`composite_resolver_not_projected` for a declared ENSV2Resolver, which stores no
+records and forwards each name to another resolver
+([manifests.md § ENSV2Resolver declaration](manifests.md#ensv2resolver-declaration)); and
 `resolver_binding_enumeration_not_projected` on the binding summary of a
 supported resolver whose family does not project binding enumeration.
 
@@ -1533,12 +1694,34 @@ When a name's pointer on its selected resource is an ENSv1 pointer, the served
 whenever the two name different resolvers. Only a name whose selected authority
 arm is `ens_v1` (`authority` `ens_v1` or `ens_v0`) selects a resource with an
 ENSv1 pointer. A cleared registry pointer clears both. `ens_v1.resolver` and
-`resolver` then agree whenever both are present. The inventory records the node
-as one of its inputs, so a later registry pointer write recomposes it. The
+`resolver` then agree whenever both are present.
+
+The same holds when the selected resource carries no pointer of its own. The
+registry's `NewResolver` can land on another resource of the node, such as a
+legacy `.eth` name's BaseRegistrar lease while the name selects its
+[registry-only resource](glossary.md#registry-only-resource), or the reverse. It
+can also carry no name, when Interpret did not yet know the name. A name whose
+selected authority arm is `ens_v1`, that selects a resource and admits its
+pointers, then serves the node's registry pointer as its `resolver`. Its record
+inventory serves that resolver's records for the node through a stand-in pointer
+built from the registry pointer, as the resolver-anchored records route does. A
+name its authority withholds, such as a released tombstone, composes the
+`resolver` it composed before, with no address and no latest event. A name the
+resolution path withholds still serves no resolver or records. The public routes
+serve a released ENSv1 name nothing new, but the records diagnostic
+(`/v1/diagnostics/names/{name}/records`) exposes retained state, so it can show
+such a name's registry resolver records through the stand-in. A cleared registry
+pointer composes a null `resolver` whose latest event is the clear. A node with
+no registry pointer composes a null `resolver` with no latest event. A name that
+selects no resource, such as the ownerless registry profile, is unchanged.
+
+The inventory records the node as one of its inputs, so a later registry pointer
+write recomposes it. The
 inverse address read (`relation=resolves_to`) also finds such a name through the
 node's registry pointer: an address the registry pointer's resolver holds for the
 node, in a node record, in a record written under the name at another node, or in
-a linked record, reaches the node's ENSv1 resource pointers. A record written
+a linked record, reaches the node's ENSv1 resource pointers and the resources the
+node's `ens_v1` binding candidates select. A record written
 under no name, such as one written before Interpret surfaced the name, and a
 linked record, which has no name, reach them in each
 namespace the request spans, which is every servable namespace when the request
@@ -1750,7 +1933,8 @@ rotating a proxy to an unflagged implementation removes the rule on the same
 scoped rebuild. Full and incremental rebuilds select the feature from the same
 current resolver classification.
 
-A pointer from `ens_v2_registry_l1` or `ens_v2_root_l1` whose target is a
+A pointer from `ens_v2_registry_l1`, `ens_v2_root_l1`, `ens_v1_registry_l1`,
+`ens_v1_registrar_l1`, or `ens_v1_wrapper_l1` whose target is a
 supported
 [ENSv1 mirror resolver](glossary.md#ensv1-mirror-resolver-ensv1_mirror_resolver)
 (`classification.role = ensv1_mirror_resolver`, declared under
@@ -1774,6 +1958,11 @@ receives `resolve(name, data)` and answers by its own logic.
 (upstream: .refs/ens_v1/contracts/universalResolver/ResolverCaller.sol:L66-L70 @ ens_v1@91c966f)
 (upstream: .refs/ens_v1/contracts/universalResolver/ResolverCaller.sol:L88-L96 @ ens_v1@91c966f)
 (upstream: .refs/ens_v1/contracts/universalResolver/ResolverCaller.sol:L108-L127 @ ens_v1@91c966f)
+An ENSv1 name that points at the mirror is walked the same way. Its own
+registry node names the mirror, so the mirror would call itself, and the walk
+selects the mirror and serves `unsupported` below, never an empty record set.
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/resolver/AbstractMirrorResolver.sol:L67-L69 @ ens_v2_mainnet_20261002@b1f97b91)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/resolver/ENSV1Resolver.sol:L40-L43 @ ens_v2_mainnet_20261002@b1f97b91)
 
 The family inventory reader reproduces this from current pointer keys and
 classification at the selected publication. The registry's
@@ -2046,8 +2235,9 @@ with the marker, and the replayed block composes every name again. A followed
 publication therefore leaves the rows a rebuild under the same manifest set
 leaves at the same block. Manifest sync still moves the phase hashes, so an
 attested Interpret and Project redo adopts every manifest change. It starts at
-the change's first effect, except that a change to the ENSv2 root, registry or
-migration family keeps the full range
+the change's first effect, except that a change to the ENSv2 root or registry
+family keeps the full range, and so does a migration manifest change other than
+an address added or moved
 ([manifest-authority marker](deployment.md#manifest-authority-marker)).
 
 ## Owned key families
@@ -2057,7 +2247,8 @@ owned family: name identity and binding candidates,
 registration and lease state, wrapper state, registry ownership, resolver
 classification, the registry-node and resource resolver pointers, node and
 record-id records with resolver links, grants and account approvals,
-ENSv2 registry entries, child edges, reverse tuples and claims, and the address associations. Each row
+ENSv2 registry entries, child edges, reverse tuples and claims, the address associations, and
+the child listing with its counts. Each row
 belongs to one key and holds what the latest events of that key left, clears
 included: a zero pointer, record id `0` or a revoked grant
 stays a row. A row goes only when nothing remains for its key. Each grant also
@@ -2248,16 +2439,41 @@ says which names it expands.
   logs a registry emits when it sets an entry's resolver or subregistry
   (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/interfaces/IRegistryEvents.sol:L56-L70 @ ens_v2_sepolia_20261001@07e55a05)
   (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L148-L161 @ ens_v2_sepolia_20261001@07e55a05).
-- A registry pointer or resource pointer row is new, or its resolver address
-  changes. For a resource pointer, a change of its last nonzero resolver address
-  counts too. This expands the name the pointer names and the names under it.
+- A resource pointer row is new, or its resolver address changes. A change of
+  its last nonzero resolver address counts too. This expands the name the
+  pointer names and the names under it. An ENSv1 resource pointer that was an
+  ENSv1 pointer before the change, or no pointer, and names the same name
+  expands as an ENSv1 registry pointer change does, below. One ENSv1
+  `ResolverChanged` of a name with a resource writes both rows, and no name
+  reads an ENSv1 resource pointer of its ancestor: the ENSv1 mirror walk reads
+  the registry pointer, and the ENSv2 path walk reads only ENSv2 pointer events.
+- An ENSv1 registry pointer row is new, or its resolver address changes. This
+  expands the name the pointer names and the names under it that read the
+  pointer: names of three or more labels with no resolver of their own. ENSv1
+  resolution uses the nearest node that has a resolver
+  (upstream: .refs/ens_v1/contracts/universalResolver/RegistryUtils.sol:L25-L38 @ ens_v1@91c966f),
+  and the name summary and lookup name composition read an ancestor's registry
+  pointer only for a name below a `.eth` second-level name. The record
+  inventory reads ancestors' pointers at any depth, and it recomposes a
+  resource through its own dependency on each node it read, not through this
+  list. A pointer with no resolver, an empty one or the zero
+  address counts as no resolver. When the same name also expands for any other
+  reason in the publication, every name under it expands.
 - A resource pointer is deleted or moves to another name. This expands the name
   it named before and the names under it. After a move it also expands the name
   it names now and the names under that.
-- A resolver's classification changes. This expands the names whose registry or
-  resource pointer names that resolver, and the names under each. When an ENSv2
-  event set such a resource pointer, the name at that event's entry and the
-  names mounted below it expand too. An ENSv2 resource pointer cleared when its
+- A resolver's classification changes while it is supported before or after the
+  change, a deleted supported row included. A walk reads a classification only
+  while it is supported, so a change between two unsupported or missing rows
+  expands nothing. A name whose registry pointer, or ENSv1 resource pointer,
+  names that resolver reads it as its own pointer, so it expands as an ENSv1
+  registry pointer change does, above: the name, and the names under it of three
+  or more labels with no resolver of their own. A name whose resource pointer
+  of another family, or of none, names it expands with every name under it, and
+  so does a name that also expands for another reason in the publication. When
+  an ENSv2 event set a resource pointer that names the resolver, the name at
+  that event's entry and the names mounted below it expand too. An ENSv2
+  resource pointer cleared when its
   canonical name was retired can still have that resolver as its last nonzero
   resolver. It expands the name at the entry of its resource's latest physical
   pointer event, and the names mounted below it, when that event still sets the
@@ -2347,33 +2563,81 @@ it as an ancestor before its block, and from its block the names under it are
 recomposed.
 
 The capture is one statement, `project:families.resolution_paths.prepare`. It
-looks names up in `name_surfaces` through two indexes Project owns there
+looks names up in `name_surfaces` through two indexes Project owns there, and
+entries that point at a changed registry through indexes that already exist
 ([storage](storage.md#table-ownership)).
 
 - It finds the ancestors of each name an item expands by name, by the hash of
   each suffix of that name's label hash path.
-- It finds the names that hold a changed entry's label, and the names under a
-  changed path, by the hash of the label's entry key. The entry key is the
-  label hash with its low 32 bits cleared, as
+- It finds the names under a changed path by the hash of its first label's
+  entry key. The entry key is the label hash with its low 32 bits cleared, as
   [ENSv2 registry entries](#ensv2-registry-entries) defines it.
+- The walk from the root registry reaches any other registry only through an
+  entry whose `SubregistryChanged` event names it, an entry that points at it.
+  For each registry that changed or holds a changed entry, the statement finds
+  the entries with such an event. That set holds every entry that points at
+  the registry at the publication. It can also hold an entry that pointed at it
+  earlier. The walk reads each entry's latest pointer and decides, as it did
+  before. An entry row that holds no resource is tied to its pointer by the
+  event that last wrote the row, and the lookup reads only canonical events.
+  That loses no entry: entry rows are undone with the journal before a replay,
+  so at a publication no entry row cites an orphaned event.
+- A registry is changed in a publication when an event of its blocks creates,
+  upgrades or announces it, or when a name an item expands by name is, or sits
+  under, a name whose retained ENSv1→ENSv2 migration evidence holds the
+  registry's creation. The keys of the entries that point at it count as
+  changed entry keys, and the statement finds the names that hold one, by the
+  hash of the key.
+- A changed entry of the root registry moves names whose last label has its
+  key, and, where an entry points at the root, names that hold its label
+  directly above that entry's label. The statement finds the first by that
+  key's hash alone. A changed entry of any other registry moves only names that
+  hold its label directly above the label of an entry that points at the
+  registry. The statement finds those names, and the second kind under the
+  root, by the hashes of both keys, so the index returns only the names that
+  hold both. When the two keys are the same, it also looks up the entries that
+  point at the registry holding that entry, and so on up, and adds the first
+  key that differs, when there is one. A registry that no entry points at is
+  never reached by the walk, so its entries read no name and select none.
+- A change of the root registry itself has no entry to look up. The walk's
+  first row carries it.
+- It reads the ENSv1→ENSv2 migration evidence of each ancestor by name, one
+  lookup for each ancestor.
+- It reads the surfaces of the affected names last, and counts the names
+  first. Up to 5% of the rows of `name_surfaces` it reads each surface by its
+  primary or unique key, in a lookup that holds only the key. Beyond that it
+  full-joins the names to the readable surfaces, which the planner can only
+  hash or merge. It then reads `affected` once and every row of
+  `name_surfaces` once. Either way it looks up each surface's block in
+  `chain_lineage` by the block's key, in a lateral lookup that holds only that
+  key and keeps the surface outside. These access paths hold on tables with no
+  statistics too.
+- The bound is 5% of the planner's row count of `name_surfaces`, across every
+  chain the database holds. The full join reads that whole table, so its cost
+  follows that count. A table never analyzed has no row count, and then the
+  statement counts its rows, a million at most. 5% is the conservative end of
+  the crossover measured between the two shapes.
 
-The surfaces it reads then follow the names the publication touches, not the
-number of names on the chain. The indexes change how the statement finds its
-rows and not which names it selects.
+The surfaces it reads then follow the names the publication touches and the
+names under the entries that point at a changed registry, not the number of
+names on the chain. Past 5% of the rows of `name_surfaces` the last step reads
+every surface once instead of probing each name. A changed registry that no
+entry points at reads no surface. The indexes change how the statement finds
+its rows and not which names it selects.
 
-Four cases still read every observed ENS surface:
+Two cases still read every observed ENS surface:
 
-- A registry is created, upgraded or announced in the publication.
-- A name an item expands by name is, or sits under, a name whose retained
-  ENSv1→ENSv2 migration evidence holds a created registry. The ENSv1→ENSv2
-  migration can be in any earlier block.
 - The classification of the
   [v1 fallback resolver](glossary.md#v1-fallback-resolver-ensv1resolver-exposed-as-v1_resolver)
   changes.
 - A changed path has no labels, which is the root registry itself.
 
-A path whose first label hash is null also reads them all. How often real
-publications take the second case has not been measured.
+One more reads every surface that holds a label: a change of an entry whose
+key equals the key of every entry above it on a route up to the root, such as
+the `eth` entry of the registry the root's `eth` entry points at (`eth.eth`).
+The lookup then holds that key alone.
+
+A path whose first label hash is null also reads them all.
 
 A manifest sync has no block position: its existing phase-hash
 invalidation requires the normal full Interpret/Project redo.
@@ -2400,6 +2664,60 @@ a surface's visibility or a lineage readability flip, are covered because a
 recompute only happens with a code change that rotates the interpreter
 fingerprint, which rebuilds the families. A reorg goes through undo, which
 restores the summaries from the journal.
+
+### Child listing
+
+F17 stores each parent's listed children, one row per child in `project_child_listing`, so the
+subnames page, the registry labels page and the child counts read rows through indexes and
+compose no child at read. A row holds the child's served fields, its stored name, the sort keys
+and the label registry, and is composed by the children relation
+(`crates/storage/src/families/topology/listing.rs`) at the block Project publishes. The stored
+name spells a label from chain-observed preimages only. The stored relation and the stored
+parent spelling both skip `label_preimages` rows whose `source_kind` is `ens_rainbow_import`
+(`crates/storage/src/families/topology/children.rs:87`,
+`crates/storage/src/families/topology/children/spelling.rs:64`). The rainbow-table import has no
+block, so a row that read it would differ between a block-by-block run and a rebuild. A label
+only the import spells therefore keeps its placeholder in the stored name, in `display_key` and
+in `q` matching, however often its row is derived again, until a chain observes its preimage.
+The reader spells it at read (`crates/storage/src/families/topology/listing_page.rs`), so
+served names heal. TYR-339 moves stored names and sort keys to the imported form.
+
+A label observed on this chain derives again, at that block, the rows that hold it. The family
+step reads each other chain's new observations past a journalled watermark
+(`project_child_preimage_watermark`) and derives again the rows that hold one of their labels.
+Once the watermark has reached the other chain's finalized block (its safe block when finalized
+is unset), a step reads every newer observation, so a label first observed there reaches the
+stored name at this chain's next block. Until then a step reads about 1,000 observations,
+rounded up to whole blocks of the other chain (`SOURCE_EVENTS` and `CUTOFF`,
+`crates/project/src/families/derived/children/sources.rs:52` and `:75`). When that chain's
+finalized block moves past more observations above the watermark than one step reads, in
+ordinary catch-up or after an Interpret redo of that chain alone, a label waits about (the
+observations above the watermark / 1,000) blocks of this chain.
+
+`display_key` is the stored name in C collation, or its first 500 characters when it is longer
+than 2,000 bytes. `expires_key` and `registered_key` are the child's name summary timestamps in
+Unix seconds, -1 when it has none. `registry_address` is the ENSv2 registry whose labels the
+child is one of, and `summary_owner` is the owner its name summary serves.
+
+`project_child_listing_count` holds, per parent, the number of its rows under the empty
+registry address, and per parent and label registry the number of that registry's labels. A
+count of zero has no row.
+
+After a block's name summaries, the family step reads a work list. A child is derived again,
+under every parent that can list it, when the block touched its summary, an edge naming it,
+its ENSv2 registration, its registry node, its NameWrapper row, a registrar lease of its node or
+a preimage of its name or labels. It is also derived again at `recompose_at`, the second after
+its NameWrapper expiry, when the ENSv1→ENSv2 migration gate keeps it only until then. A parent
+is derived whole, in one statement, when the block moved its migration state, its ENSv2
+subregistry pointer, its surface, its spelling or an address window of its subregistry. The
+step compares the fresh rows with the stored ones, journals every changed row and count with
+its before-image, and moves each count by the same diff. A parent derived whole is set to the
+size of its fresh rows. Above 100,000 rows in one parent the runner logs a `WARN`. Undo restores
+the listing, its counts and the watermarks from the journal.
+
+The composition pass derives every parent whole in a children stream after the names stream.
+Inputs that change in place with no block, such as a lineage readability flip, are covered by
+the rebuild a hash rotation forces, as for the name summaries.
 
 ### ENSv2 registry entries
 
@@ -2470,6 +2788,100 @@ Both tables are journalled and undone like every family. Schema-migration
 phase schema; they start empty, and the content-hash rotation that ships with
 them rebuilds the families.
 
+### Event counts
+
+F20, `project_event_count`, keeps per chain, anchor, namespace and event kind
+the number of events at or below the family marker's block that an event read
+of that anchor counts. The anchor kinds follow the arms of the resolver event
+read (`crates/storage/src/history/resolver_source.rs`):
+
+| `anchor_kind` | An event is counted for `anchor` when |
+| --- | --- |
+| 0 | `anchor` emitted it |
+| 1 | it is a `ResolverChanged` another contract emitted, setting the pointer to `anchor` |
+| 2 | it is a `ResolverChanged` another contract emitted, moving the pointer from `anchor` to another resolver |
+
+So the kind 0 rows of an address are what `GET /v1/events?contract_address=`
+counts for it, per namespace and kind, and the three kinds of a resolver add up
+to what `GET /v1/events?resolver=` counts. The rows hold every event kind,
+product kind or not. A count of zero has no row. A sum of these rows is exact
+with no cap. The row count those reads ran before, and still run when the
+counts cannot serve them, is exact up to 10,000 rows only.
+
+An event is counted under the predicate those reads apply, built from the same
+code (`crates/storage/src/history/count_contract.rs`):
+
+- It is `activated`, its row and its block's lineage are `canonical`, `safe` or
+  `finalized`, and it has a block. An event without a block is never counted,
+  because every read a stored count serves is bounded by a published block.
+- It is not a registrar surface snapshot, a token-state-absent `ExpiryChanged`,
+  a derived NameWrapper mint transfer, a registry-read copy, an ENSv2 pointer
+  restated at its token's `TokenResource`, or the second row of a proven
+  adjacent address pair ([History](#history)).
+- Of a registry-fallback handoff's copies, the anchor counts the copy with the
+  least identity among the copies its own read admits in the event's
+  namespace. The copies of one handoff come from one log, so they share the
+  chain, block, emitter, namespace and kind.
+
+Each family block adds the counts of the events in its range after the prior
+marker's block and journals each touched key's before-image, so an undo
+restores the counts with the other families. A step that touches more than
+10,000 keys logs a `WARN` with the chain, block and key count. A rebuild's
+ranges write no counts, and its reset deletes the chain's. Its
+[composition pass](glossary.md#composition-pass) builds them once, at the pass
+block, in the event count stream, from the statement a block counts its own
+range with. That statement decides an event from the event itself, its own
+block's lineage row and events of the same block (the address pair and the
+handoff copies), so the counts over every block up to the pass block are the
+sums of its counts over block spans. The stream reads the events once: per
+block span it writes the span's per-key counts into the work table
+`project_compose_event_count_work`, then per key partition it deletes the
+chain's stored counts of the partition and inserts the span counts summed.
+It splits as the catalogue build does
+(`--project-families-compose-block-spans` and
+`--project-families-compose-key-partitions`), runs under the build's
+`work_mem` option, logs each partition it commits with its rows and time, and
+clears its work table at its last partition. So once the stream ends a key no
+event counts has no row.
+
+The address-pair rule reads the contract rows of the event's own manifest
+(`manifest_contract_instances`) and the proven resolver generations in
+`count_contract.rs`, so a stored count keeps the decision they gave when its
+block was counted. An edit of the proven generations rotates the projection
+content hash, so the redo it requires counts again. Manifest synchronization
+replaces a manifest's contract rows in place when its file changes under the
+same version (`crates/manifests/src/schema_v2.rs`). Such an edit changes the
+reads at once and leaves the stored counts stale until a full-range Project
+redo.
+
+The table is journalled and undone like every family. Schema-migration
+`20261104130000_project_event_count.sql` adds it to an existing phase schema
+empty, and the projection content-hash rotation that ships with it rebuilds the
+families.
+
+The `/v1/events` reads that only an emitting contract anchors, and the registry
+overview's `counts.events` on the current position, serve the sum of the key's
+rows as `total_count` (`crates/storage/src/history/stored_count.rs`). A read is
+served from the counts only when every filter it carries is a column of the
+key: no record key, no block or timestamp window, and no resolver with a
+different `contract_address`. Inside the page's own read transaction, the
+API's role must hold `SELECT` on the table, and each chain's family marker must
+be servable and stand at the block the read is bound to. A marker that is
+servable under this build's projection content hash stands over blocks that
+build's families counted, block by block or in a rebuild's composition pass,
+so a servable marker never stands over an unfilled table. Any other read counts its rows,
+exact up to 10,000 ([history collection filters](api-v1-routes.md#history-collection-filters)).
+
+A block counts a row in the row's own block range only, as the row stands when
+that block is applied, so the stored counts rely on Interpret never changing a
+stored row's `consumer_visibility` in place: its upsert's conflict clause
+updates only `canonicality_state` and `observed_at`, and refuses a row whose
+visibility differs
+(`crates/interpret/src/write/normalized.rs`), and a redo that re-derives a block
+forces Project's own undo and replay of it. A writer that updates visibility in
+place would have to touch the counter too
+(`crates/project/tests/families_event_counts_visibility_guard.rs`).
+
 ### Publication and resumption
 
 ProjectPhase invokes the family runner directly. One run applies or undoes at
@@ -2496,6 +2908,13 @@ manifest input and are selected at each block; the marker records that set.
 
 The transaction journals each changed row's before-image and the prior marker,
 writes the changed keys and derived state, and advances the marker sequence.
+
+A statement that carries a block's journal entries, row keys or rows binds them
+as JSON arrays of at most 16 MiB of text each, and runs once per array, in
+order, on the block's transaction. PostgreSQL refuses one jsonb array whose
+elements take more than 268,435,455 bytes once stored, which a block with a
+very wide expiry window would otherwise pass. A journal call that names one
+family key twice is refused before its first statement.
 Conflicting duplicate deliveries of one event identity keep the first in
 canonical order and increment the anomaly metric. The normalized input table
 already enforces unique event identities.
@@ -2504,6 +2923,43 @@ A family failure leaves the committed prefix in place and fails Project.
 The supervised runner retries with backoff, including family data-integrity
 failures; a one-shot redo returns the failure and leaves repair unfinished for
 an explicit rerun. The failure is not converted into a successful publication.
+
+A block whose write PostgreSQL refuses for the value itself is not retried.
+The transaction rolls back with that value still first in line, so a retry
+would meet it again at the same head. Two shapes are refused this way:
+
+- a string with a NUL byte or invalid UTF-8 (SQLSTATE class 22, data
+  exception)
+- a record key longer than an index row may be (SQLSTATE class 54, program
+  limit exceeded).
+
+A text record or reverse name read from the resolver over RPC never reaches
+the first shape. A returned value with a NUL byte is a failed call, the same
+outcome as a malformed return: no value is written, the failure is counted, the
+selector waits out the failed-call retry delay, and the block publishes
+([follow-only hydration](#follow-only-hydration)).
+
+The runner marks that chain's Project row `failed`, with PostgreSQL's message
+in `last_error`, and that chain's supervisor stops with a data-integrity error.
+A one-shot redo stops with the same error. Nothing is dropped. The family
+marker stays before the block, or before the range in a bounded rebuild, and
+the chain's last publication is kept. The API serves it only while it is within
+the [publication lag tolerance](glossary.md#publication-lag-tolerance) of the
+chain's stored head, one block by default. The stop itself leaves that head
+where it is, but a stop during catch-up already has it further ahead. A restart
+moves it too, because the runner runs Ingest to the source's head before Project
+meets the block again. That chain's reads then answer `409 stale` until it
+recovers.
+
+A runner stays up when a chain stops this way, even when it was the only chain.
+The other chains keep running, and the runner keeps serving its metrics until
+it is stopped. There is no restart loop. Stop the runner and start a build that
+stores or explicitly skips the value once one is deployed. That stop exits 0,
+because the failure was already reported.
+
+The runner recognises these failures by PostgreSQL's English message text, so
+it assumes the server's `lc_messages` is English. Under another language the
+failure is retried as before.
 
 Verified lookup captures topology, inventory, participating publications and
 real manifest provenance in one snapshot. After RPC, the guarded ledger writer
@@ -2684,8 +3140,16 @@ only once every worker has returned and no listed name is left uncomposed. A
 names chunk leaves each lookup name's serving resource unset. The lookup
 inventories stream, after the record id stream, composes each served
 resource's inventory and sets the serving resource of the names whose chunk it
-is. So no names chunk writes a key another chunk writes, and the families are
-the same whatever the worker count. Nothing reads the lookup names in that
+is. A names chunk writes each of its names' address listing rows and decides no
+registration lead, since one (address, resource) group's rows can lie in
+several workers' chunks. The leads stream, right after the names stream, sets
+`registration_lead` per key partition of the addresses, with the rank the
+incremental path's lead step uses. So no names chunk writes a key another chunk
+writes, and the families are the same whatever the worker count. The pass runs
+its streams in this order: names (`compose_stream` 0), leads (7), child
+listing parents (5), record nodes (1), record ids (2), lookup inventories (4),
+event counts (6) and the history catalogue build (3). A value keeps the
+meaning a build that wrote it gave it. Nothing reads the lookup names in that
 window: a rebuild's reset leaves the family marker pending until its completing
 block, and every lookup, reverse and family name read answers the publication
 unavailable until then. A redo
@@ -2782,7 +3246,12 @@ reader supplies its admitted publication to the same inventory selector.
 
 Lookup captures name work before summary clocks are consumed, reuses the shared
 resolution-path work, and refreshes after the other derived families and before
-the marker advances. It adds no range boundary. Only changed rows enter the
+the marker advances. An inventory reads a resolver's classification object and
+unsupported reason in every state, and its manifest only while it is supported.
+So a classification change refreshes the inventories that depend on the
+resolver whenever one of those fields changes, but not for a manifest change
+between two unsupported rows. Text hydration re-derives a resolver's keys only
+for a classification change with a supported side. It adds no range boundary. Only changed rows enter the
 existing first-before-image journal. Resource inventories are shared by aliases
 and retained only while referenced. The factored tables and indexes are detailed
 in [storage](storage.md#published-lookup-state).

@@ -2,8 +2,12 @@ use super::*;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+#[path = "lookahead_name_cap.rs"]
+mod name_cap;
 #[path = "v2_mount_path.rs"]
 mod v2_mount_path;
+#[path = "wrapped_names_with_an_empty_label.rs"]
+mod wrapped_names_with_an_empty_label;
 
 fn block(number: i64) -> RawBlockInput {
     RawBlockInput {
@@ -81,10 +85,16 @@ fn complete(
 thread_local! {
     /// Scoped comparisons run on this test thread, so a test can prove the fixture hook ran.
     static SCOPED_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The attempts the latest scoped comparison on this thread made, the one it used included.
+    static SCOPED_ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) fn scoped_comparisons() -> usize {
     SCOPED_COMPARISONS.get()
+}
+
+fn last_scoped_attempts() -> usize {
+    SCOPED_ATTEMPTS.get()
 }
 
 /// The families whose retained events `events.sql` reads by name or resource.
@@ -326,18 +336,23 @@ fn scoped_match(mut input: BatchInput) -> anyhow::Result<(AdapterSession, V1Batc
     }
     // Mirrors the Interpret loader: an attempt that reads a key outside the loaded set is
     // discarded, and the next attempt loads that key too.
-    let (prepared, loaded) = loop {
+    let begin = || {
+        begin_schema_v2_adapter_restore(
+            input.chain_id.clone(),
+            input.manifests.clone(),
+            input.discovery_rules.clone(),
+            input.admissions.clone(),
+            StateCacheCapacity::Unlimited,
+        )
+    };
+    let mut attempts = 0;
+    let (prepared, loaded, restored) = loop {
+        attempts += 1;
         let (scoped, rows) = scope(dependencies.clone(), &prior)?;
         assert!(scoped.unsupported.is_empty());
         let attempt = restore_schema_v2_lookahead_session(
-            begin_schema_v2_adapter_restore(
-                input.chain_id.clone(),
-                input.manifests.clone(),
-                input.discovery_rules.clone(),
-                input.admissions.clone(),
-                StateCacheCapacity::Unlimited,
-            )?,
-            rows,
+            begin()?,
+            rows.clone(),
             predecessor,
             latest_v2,
             &scoped,
@@ -352,7 +367,7 @@ fn scoped_match(mut input: BatchInput) -> anyhow::Result<(AdapterSession, V1Batc
             )
         });
         match attempt {
-            Ok(prepared) => break (prepared, scoped),
+            Ok(prepared) => break (prepared, scoped, rows),
             Err(error) => {
                 let Some(unloaded) = error.downcast_ref::<UnloadedKeys>() else {
                     return Err(error);
@@ -372,8 +387,35 @@ fn scoped_match(mut input: BatchInput) -> anyhow::Result<(AdapterSession, V1Batc
             }
         }
     };
+    SCOPED_ATTEMPTS.set(attempts);
     let (actual, session) = complete(prepared, &prior)?;
     assert_eq!(actual, expected, "complete scoped suffix output differs");
+    // Interpret applies the restore in chunks. An edge after every event must leave the session
+    // one call over every event leaves, and so the same output.
+    let mut chunked = LookaheadRestore::new(begin()?, &loaded);
+    for event in restored.iter().cloned() {
+        chunked.apply(vec![event])?;
+    }
+    let chunked = chunked.finish(predecessor, latest_v2)?;
+    let begun = begin()?;
+    let whole =
+        restore_schema_v2_lookahead_session(begun, restored, predecessor, latest_v2, &loaded)?;
+    assert!(
+        chunked == whole,
+        "a restore applied one event at a time leaves another session"
+    );
+    let chunked = prepare_schema_v2_batch_lookahead(
+        input.clone(),
+        provenance.clone(),
+        chunked,
+        &loaded,
+        StateCacheCapacity::Unlimited,
+    )?;
+    assert_eq!(
+        complete(chunked, &prior)?.0,
+        expected,
+        "a restore applied one event at a time differs"
+    );
     SCOPED_COMPARISONS.set(SCOPED_COMPARISONS.get() + 1);
     Ok((session, loaded))
 }
@@ -435,7 +477,7 @@ fn scoped_suffix_matches_producer_history_and_drops_disjoint_names() -> anyhow::
         admissions.clone(),
         vec![register("alice", 0), register("bob", 1)],
     );
-    let output = interpret_schema_v2_batch(prefix.clone())?;
+    let output = checked_interpret(prefix.clone())?;
     let prior = seam::fold_prior_events(vec![], &output.normalized_events, &prefix.blocks)?;
     for (name, other) in [("alice", "bob"), ("bob", "alice"), ("alice", "bob")] {
         let mut suffix = input(
@@ -592,7 +634,7 @@ fn wrapper_batch_transfers_request_every_token_before_state_exists() -> anyhow::
         })
         .collect();
     let prefix = input(manifests.clone(), admissions.clone(), logs);
-    let output = interpret_schema_v2_batch(prefix.clone())?;
+    let output = checked_interpret(prefix.clone())?;
     let mut suffix = input(
         manifests,
         admissions,
@@ -657,7 +699,7 @@ fn registry_parent_request_does_not_expand_unrelated_children() -> anyhow::Resul
             CONTRACT,
         )],
     );
-    let prefix_output = interpret_schema_v2_batch(prefix.clone())?;
+    let prefix_output = checked_interpret(prefix.clone())?;
     let prior = seam::fold_prior_events(vec![], &prefix_output.normalized_events, &prefix.blocks)?;
     let suffix = input(
         vec![manifest],
@@ -703,7 +745,7 @@ fn quiet_due_node_requires_a_loaded_certificate_before_publication() -> anyhow::
         }
         .encode_log_data())],
     );
-    let output = interpret_schema_v2_batch(prefix.clone())?;
+    let output = checked_interpret(prefix.clone())?;
     let prior = seam::fold_prior_events(vec![], &output.normalized_events, &prefix.blocks)?;
     let mut quiet = input(prefix.manifests, prefix.admissions, vec![]);
     let mut next = block(2);
@@ -823,7 +865,7 @@ fn child_only_history_does_not_supply_parent_surface_membership() -> anyhow::Res
             ),
         ],
     );
-    let output = interpret_schema_v2_batch(prefix.clone())?;
+    let output = checked_interpret(prefix.clone())?;
     let edge = output
         .normalized_events
         .iter()
@@ -890,7 +932,7 @@ fn restore_reads_outside_loaded_nodes_fail() -> anyhow::Result<()> {
         admissions.clone(),
         vec![register("alice", 0), register("bob", 1)],
     );
-    let output = interpret_schema_v2_batch(prefix.clone())?;
+    let output = checked_interpret(prefix.clone())?;
     let prior = seam::fold_prior_events(vec![], &output.normalized_events, &prefix.blocks)?;
     let node = |name: &str| V1NodeRequest {
         namespace: "ens".to_owned(),
@@ -1015,7 +1057,7 @@ fn covered_families_outside_the_name_families_refuse_registrar_events() {
         assert!(v1_lookahead_supports_family(family));
         let mut manifest = registrar_manifest();
         manifest.source_family = family.to_owned();
-        let error = interpret_schema_v2_batch(input(vec![manifest], vec![], vec![]))
+        let error = checked_interpret(input(vec![manifest], vec![], vec![]))
             .expect_err("a declared event must be refused");
         assert!(
             format!("{error:#}").contains("has no typed schema-v2 adapter"),
@@ -1023,4 +1065,129 @@ fn covered_families_outside_the_name_families_refuse_registrar_events() {
         );
     }
     assert!(!v1_lookahead_supports_family("dns_l1"));
+}
+
+/// Interpret restores in chunks and settles time-derived state once, after the last chunk, as
+/// one call over every event does. A retirement restored in one chunk, then an expiry in a later
+/// chunk that had lapsed at its own block but not at the previous chunk's latest ENSv2
+/// timestamp, keeps the retirement. A settle after every chunk reads that expiry as live at the
+/// earlier timestamp and clears it.
+#[test]
+fn chunked_restore_keeps_a_retirement_a_later_lapsed_expiry_leaves() -> anyhow::Result<()> {
+    const REGISTRY: &str = "0x00000000000000000000000000000000000000b2";
+    let at = |seconds: i64| OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(seconds);
+    let event = |kind: &str, seconds: i64, after_state: Value| PriorEventInput {
+        retained_state_key: format!("state:{kind}"),
+        chain_id: CHAIN.to_owned(),
+        namespace: "ens".to_owned(),
+        logical_name_id: None,
+        resource_id: None,
+        event_kind: kind.to_owned(),
+        source_family: "ens_v2_registry_l1".to_owned(),
+        manifest_version: 1,
+        source_manifest_id: None,
+        emitting_address: None,
+        state_scope: Some(format!("{REGISTRY}:-:0x01:-:{kind}")),
+        block_timestamp: Some(at(seconds)),
+        write_position: None,
+        after_state,
+    };
+    // Registered at 50 until 100 and retired at 150 at its own expiry. The expiry of 200,
+    // written at 300, has lapsed at its own block but is live at 150.
+    let prior = vec![
+        event(
+            "RegistrationGranted",
+            50,
+            json!({
+                "source_event": "LabelRegistered",
+                "token_id": "0x01",
+                "label": "alpha",
+                "expiry": 100,
+            }),
+        ),
+        event(
+            "RegistrationReleased",
+            150,
+            json!({
+                "source_event": "RegistryPathExpired",
+                "derived_from": "interpreter_state",
+                "terminal_reason": "registry_name_binding_expired",
+                "token_id": "0x01",
+                "expiry": 100,
+            }),
+        ),
+        event(
+            "ExpiryChanged",
+            300,
+            json!({"source_event": "ExpiryUpdated", "token_id": "0x01", "expiry": 200}),
+        ),
+    ];
+    let (predecessor, latest_v2) = (Some(at(400)), Some(at(300)));
+    let loaded = V1BatchDependencies {
+        v2_keys: BTreeSet::from([v2_registry_key(REGISTRY)]),
+        v2_due_window: Some((i64::MIN, i64::MAX)),
+        ..V1BatchDependencies::default()
+    };
+    let begin = || {
+        begin_schema_v2_adapter_restore(
+            CHAIN.to_owned(),
+            vec![registrar_manifest()],
+            vec![],
+            vec![],
+            StateCacheCapacity::Unlimited,
+        )
+    };
+    let mut whole = begin()?;
+    whole.apply_prior_events(prior.clone())?;
+    whole.include_v2_topology_timestamp(latest_v2);
+    let whole = whole.finish(predecessor);
+    assert_eq!(
+        whole.v2_expiry_retirement(REGISTRY, "0x01"),
+        Some((true, true)),
+        "one call keeps the retirement"
+    );
+    let mut chunked = LookaheadRestore::new(begin()?, &loaded);
+    for row in prior {
+        chunked.apply(vec![row])?;
+    }
+    let chunked = chunked.finish(predecessor, latest_v2)?;
+    assert_eq!(
+        chunked.v2_expiry_retirement(REGISTRY, "0x01"),
+        Some((true, true)),
+        "a restore in chunks keeps the retirement"
+    );
+    assert!(
+        chunked == whole,
+        "a restore in chunks leaves another session than one call"
+    );
+    Ok(())
+}
+
+/// A restore in chunks builds the names and ENSv2 state keys its checks read once, not once
+/// per chunk: four chunks and the finish build them once.
+#[test]
+fn chunked_restore_builds_its_loaded_key_sets_once() -> anyhow::Result<()> {
+    let loaded = V1BatchDependencies {
+        v2_due_window: Some((i64::MIN, i64::MAX)),
+        ..V1BatchDependencies::default()
+    };
+    let before = crate::schema_v2::lookahead::loaded_set_builds();
+    let restore = begin_schema_v2_adapter_restore(
+        CHAIN.to_owned(),
+        vec![registrar_manifest()],
+        vec![],
+        vec![],
+        StateCacheCapacity::Unlimited,
+    )?;
+    let mut restore = LookaheadRestore::new(restore, &loaded);
+    for _ in 0..4 {
+        restore.apply(Vec::new())?;
+    }
+    restore.finish(None, None)?;
+    assert_eq!(
+        crate::schema_v2::lookahead::loaded_set_builds() - before,
+        1,
+        "the loaded names and ENSv2 state keys are built once per restore"
+    );
+    Ok(())
 }

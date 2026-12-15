@@ -18,6 +18,7 @@ use crate::{
     phase::{BlockRange, PhaseName},
     project_phase::FamilySettings,
     runner::RedoPhase,
+    walk_index_restore::IndexBuildSettings,
 };
 
 #[path = "cli_adaptive.rs"]
@@ -27,6 +28,11 @@ use adaptive::AdaptiveInterpretArgs;
 mod families;
 use families::ProjectFamiliesArgs;
 pub use families::{redo_connections, run_connections};
+#[path = "cli_index_build.rs"]
+mod index_build;
+use index_build::IndexBuildArgs;
+#[path = "cli_live.rs"]
+pub mod live;
 #[path = "cli_redo.rs"]
 mod redo_resolution;
 use redo_resolution::resolve_redo;
@@ -185,6 +191,12 @@ struct RunArgs {
 
     #[command(flatten)]
     project_families: ProjectFamiliesArgs,
+
+    #[command(flatten)]
+    index_build: IndexBuildArgs,
+
+    #[command(flatten)]
+    live: live::LiveArgs,
 }
 
 #[derive(Debug, Args)]
@@ -276,6 +288,9 @@ struct RedoArgs {
 
     #[command(flatten)]
     project_families: ProjectFamiliesArgs,
+
+    #[command(flatten)]
+    index_build: IndexBuildArgs,
 }
 
 #[derive(Clone, Debug, Args)]
@@ -312,6 +327,8 @@ pub enum ResolvedCommand {
         runtime: RuntimeConfig,
         hydration_rpc_urls: bigname_lookup::ChainRpcUrls,
         project_families: FamilySettings,
+        index_build: IndexBuildSettings,
+        live_publication_lag_blocks: u32,
     },
     Redo {
         database_url: String,
@@ -329,6 +346,7 @@ pub enum ResolvedCommand {
         watch_set_coverage_attestations: BTreeMap<String, String>,
         hydration_rpc_urls: bigname_lookup::ChainRpcUrls,
         project_families: FamilySettings,
+        index_build: IndexBuildSettings,
     },
     Rewind {
         database_url: String,
@@ -409,6 +427,8 @@ fn resolve_run(args: RunArgs) -> RunnerResult<ResolvedCommand> {
         runtime,
         hydration_rpc_urls,
         project_families: args.project_families.into(),
+        index_build: args.index_build.into(),
+        live_publication_lag_blocks: args.live.live_publication_lag_blocks,
     })
 }
 

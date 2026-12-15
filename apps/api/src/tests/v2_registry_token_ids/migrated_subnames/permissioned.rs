@@ -3,8 +3,8 @@
 use super::*;
 
 pub(super) const LINKED: &str = "0x0000000000000000000000000000000000025910";
-pub(super) const IMPLEMENTATION: &str = "0x115eb53f0c60696633855f90b138178fb40b2b2c";
-pub(super) const FACTORY: &str = "0xda70306c98e97ece36f997a21368e53298572991";
+pub(super) const IMPLEMENTATION: &str = "0x2d686e0a740e7bae291e2ebb342f0222a1ccfe9c";
+pub(super) const FACTORY: &str = "0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e";
 sol! {
     event ResolverCreated();
     event Linked(uint256 indexed recordId, bytes32 indexed node, bytes name);

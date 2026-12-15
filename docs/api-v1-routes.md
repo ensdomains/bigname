@@ -302,7 +302,9 @@ headers appear only on `200` responses whose body carries `meta.as_of_token`,
 and only for indexed reads: `source=verified` and `source=auto` execute against
 a provider per request and are never cached, and the primary-name route
 qualifies only when `source=indexed` is explicit, because its default answer
-set includes the verified source. Errors, `POST /v1/lookup`, and every
+set includes the verified source. A response whose body reports
+`meta.source=verified` carries neither header, which covers a records read with
+no `source` that answered a `value_not_retained` key through verified lookup. Errors, `POST /v1/lookup`, and every
 collection route carry neither header.
 
 
@@ -366,7 +368,10 @@ collection route carry neither header.
   failure_reason?, normalization?, record?, records?, page?}`. `input` echoes
   the caller-supplied input, including `id` when supplied; omitted `id` is not
   synthesized. `kind` is `name` or `address`. Name results use `record` for the
-  single record object. Reverse results use `records` for zero or more record
+  single record object. Every name input proves the labels it spells as text,
+  for every record of the batch: a record's `name` and `display_name` show that
+  text in place of the label's placeholder, an address input's records included
+  ([name inputs](api-v1.md#name-inputs)). Reverse results use `records` for zero or more record
   rows with `is_primary` and `relations` in addition to the shared record
   fields; a `resolves_to` row carries `relations: ["resolves_to"]` and
   `resolution: {coin_type, record_key}`, and its `is_primary` and
@@ -393,7 +398,7 @@ collection route carry neither header.
   that `ens_v2` authority was proven by an ENSv1→ENSv2 migration transition;
   both apply to name results and reverse rows alike and are omitted on feed
   records, on `read_status=unsupported` records, and, for `authority`, on ownerless
-  registry rows. `profile=detail` records whose `authority` is `ens_v1` or
+  registry rows without an [implied lease](glossary.md#implied-lease). `profile=detail` records whose `authority` is `ens_v1` or
   `ens_v0` also carry the `ens_v1` object (`{expires_at, wrapper_state?,
   wrapper_fuses?, wrapper_expires_at?, wrapper_expires_at_reason?}`, the ENSv1
   lease date and NameWrapper position) exactly as
@@ -675,7 +680,7 @@ collection route carry neither header.
 | `grace_ends_before` | query | string | no | none | Exclusive finite grace-deadline upper bound, as decimal Unix seconds or RFC 3339; later than grace_ends_after when both are supplied. Cannot combine with expiry parameters. |
 | `grace_ends_window` | query | repeated array [1, 32] of string | no | none | Repeat for disjoint half-open grace-deadline windows with the same rules as expires_window. Input order defines grace_ends_window_index. Cannot combine with scalar grace or any expiry parameter. |
 | `authority` | query | array of enum Authority | no | none | Comma-separated served `authority` values; a row matches when the `authority` it serves is any listed value. Rows that serve no `authority` match no set. |
-| `parent` | query | string | no | none | A name; only names exactly one label below it, by normalized name spelling, are listed. parent=eth lists every `<label>.eth` name and no deeper subname. |
+| `parent` | query | string | no | none | A name; only names exactly one label below it, by labelhash path, are listed. A bracketed labelhash label names the node it hashes. parent=eth lists every `<label>.eth` name and no deeper subname. |
 | `sort` | query | enum `expires_at`, `grace_ends_at` | no | none | Defaults to the supplied date family; explicit sort must match it. Ties use the route's stable identity order. |
 | `order` | query | enum SortOrder | no | `asc` | Ascending or descending result order. |
 | `at` | query | string | no | none | Recognized only to reject it with 400 invalid_input: this collection reads current state. |
@@ -724,9 +729,12 @@ collection route carry neither header.
   unordered comma-separated set of served authority values using the grammar
   of [address names](#get-v1addressesaddressnames); rows that serve no authority
   match no set. `parent` selects names exactly one label below the supplied
-  ENSIP-15-normalized name by served spelling, including its
-  [rendered-name](glossary.md#rendered-name) rules, not registry topology.
-  `parent=eth` selects second-level `.eth` names and excludes deeper subnames.
+  ENSIP-15-normalized name by labelhash path, not by served spelling. A
+  bracketed labelhash label in `parent` names the node it hashes, and a name is
+  listed whatever text its labels are served under, a
+  [rendered-name](glossary.md#rendered-name) label with no verified text
+  included. `parent=eth` selects second-level `.eth` names and excludes deeper
+  subnames.
   Both filters apply before paging. Empty or invalid parents and invalid
   authority sets return `400 invalid_input`.
 - A proved canonical allocation remains discoverable when current authority is
@@ -753,9 +761,10 @@ collection route carry neither header.
   before selecting at most `page_size + 1` names for composition. A repeated
   request selects at most that many narrow keys per window, then composes only
   the global first `page_size + 1` once. Namespace/deadline and
-  namespace/authority/deadline indexes support both families. Composition is
-  bounded even when a sparse parent filter or many names sharing a deadline
-  require inspecting more narrow keys; the database chooses the query plan.
+  namespace/authority/deadline indexes support both families, and a parent key
+  index reads the names below a parent with few names below it. Composition is
+  bounded even when many names sharing a deadline require inspecting more
+  narrow keys. With `parent`, the database chooses the query plan for each request's values.
   A mismatch between a selected stored deadline and its composed row fails
   with `500 internal_error` rather than returning a shortened page.
 - Each page reads one publication snapshot. Its cursor binds the date family,
@@ -816,22 +825,47 @@ collection route carry neither header.
   served path's record under the requested `name`, `display_name` and `namehash`, with
   `canonical_name` naming the served path. A path that resolves to no token answers as
   before, with the name's own row or `404 not_found`.
+- Proven labels: a label the request spells as text shows as that text in `name`,
+  `display_name` and `canonical_name` wherever the row would serve its labelhash
+  placeholder, and is staged for the preimage import
+  ([name inputs](api-v1.md#name-inputs)).
+- ENSv1 registry resolver: ENSv1 clients read a name's resolver from the ENSv1
+  registry (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L137-L141 @ ens_v1@91c966f).
+  A name whose `authority` is `ens_v1` or `ens_v0`, that serves a resolver and
+  that is not withheld (no `unresolvable_reason` or
+  `resolution_unsupported_reason`) serves the resolver its registry pointer
+  names, `ens_v1.resolver`, whenever its stored resolver names another one, and
+  `records` and `primary_address` come from that resolver's records for the
+  node. The pointer is read on the request's snapshot. A registry clear serves
+  no resolver and no records. A pointer to an address no resolver manifest
+  declares serves that address, with no readable records and the
+  `resolver_not_declared` inventory any name pointing at an undeclared
+  resolver is served. A pointer to the declared ENSV2Resolver serves it with
+  `composite_resolver_not_projected` instead
+  ([manifests.md § ENSV2Resolver declaration](manifests.md#ensv2resolver-declaration)). Migrated
+  (`ens_v2`) names and Basenames names are served as stored. Other routes,
+  such as `POST /v1/lookup`, subname rows and address-name rows, serve the
+  stored resolver.
 - Request parameters: path `name`; query `namespace`, `at`, `finality`,
   `source`, `include=counts`. `source` accepts `indexed` or `verified`; omitting it is identical
   to `source=indexed`. This name-profile route does not accept `source=auto`.
   `include=counts` adds `subname_count`, the name's direct readable subname
-  count (the same per-parent aggregate `GET /v1/names/{name}/subnames` reports
-  as `page.total_count`), and `record_count`, the known record-selector count
+  count (the per-parent aggregate `GET /v1/names/{name}/subnames` reports as
+  its unfiltered `page.total_count` up to 10,000), and `record_count`, the known record-selector count
   of the current registration's record inventory with the same meaning as on
   address-name rows; `record_count` is omitted when the row has no current
-  record inventory. Neither count is added to any `read_status=unsupported`
+  record inventory. A name served through its ENSv1 registry pointer counts
+  the inventory its `records` come from, so a registry clear omits
+  `record_count`. Neither count is added to any `read_status=unsupported`
   name-level record, including a verified unsupported record that retains its
   registration fields. There is no `event_count`: bigname keeps no
   precomputed per-name event total, and counting history rows on the request
   path would be an unbounded scan, so the expansion does not offer one. Any
   other `include` value returns `400 invalid_input`.
   Counts require the current publication on the name's chain and are read on
-  one database snapshot of the captured publication. A historical selection at
+  one database snapshot of the captured publication. A name served through its
+  ENSv1 registry pointer takes `record_count` from its records' inventory at
+  that same publication. A historical selection at
   another position returns `409 stale`, as does a publication that lands before
   the counts' first read; a publication during the counts read does not affect
   them. Historical profiles without counts retain their existing behavior.
@@ -951,9 +985,12 @@ collection route carry neither header.
   (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L60-L84 @ ens_v1@91c966f). An
   `ens_v0` name keeps every field it would have as `ens_v1`, including a
   registry-only name's `registration_id`. `authority` is omitted for Basenames
-  names, on a supported, unregistered ownerless registry row, and on the
+  names, on a supported ownerless registry row, and on the
   `read_status=unsupported` identity-only object. A zero registry owner does not
-  remove `authority` supplied by a retained registrar binding. `migrated_at` is present only when ENSv2 is the currently selected
+  remove `authority` supplied by a retained registrar binding, and an ownerless
+  `.eth` second-level name with an [implied lease](glossary.md#implied-lease)
+  keeps its arm's value (`ens_v1`, or `ens_v0` while only the 2017 registry
+  records the node). `migrated_at` is present only when ENSv2 is the currently selected
   `authority` and the name's history retains an activated `MigrationApplied`
   [migration boundary](glossary.md#migration-boundary): it is the decimal Unix-seconds block
   time of that migration event, read through the event's block in the chain
@@ -1224,6 +1261,21 @@ its value map:
   resolver, indexed records and inventory, and `canonical_name` names the served path.
   `source=verified` and the verified keys of `source=auto` read the chain for the
   requested path. A path that resolves to no token answers as before.
+- Proven labels: the response carries no name of the row except `canonical_name`,
+  which shows a label the request spells as text, as on name detail. The labels
+  the row serves as placeholders and the request proves are staged for the
+  preimage import ([name inputs](api-v1.md#name-inputs)).
+- ENSv1 registry resolver: as on [name detail](#get-v1namesname), a name whose
+  `authority` is `ens_v1` or `ens_v0` serves the resolver its ENSv1 registry
+  pointer names, `ens_v1.resolver`, and that resolver's records for the node,
+  whenever its stored resolver names another one. A registry clear serves no
+  resolver and no records. A pointer to an address no resolver manifest
+  declares serves that address with its `resolver_not_declared` inventory.
+  `source=verified` and the verified keys of `source=auto` read the chain as
+  for any other name. Whether that read runs Universal Resolver discovery
+  still follows the stored resolver. A registry clear is the exception for
+  `source=auto`, which answers its keys `not_found` from the index (see
+  [ENSv1 registry clear](#ensv1-registry-clear-on-an-auto-read) below).
 - Records this route withholds, for a released name, a lapsed reservation or
   a name whose resolution is withheld, can still be read by resolver:
   [`GET /v1/resolvers/{chain_id}/{address}/records`](#get-v1resolverschain_idaddressrecords)
@@ -1368,14 +1420,15 @@ its value map:
   `source=verified` is unaffected by
   indexed coverage. For retained non-API diagnostic comparisons, an unsupported
   inventory compares as `unsupported`, never as a retained entry value.
-  A name whose current ENSv2 resolver is a declared
+  A name whose current ENSv2 or ENSv1 resolver is a declared
   [ENSv1 mirror resolver](glossary.md#ensv1-mirror-resolver-ensv1_mirror_resolver)
   keeps that mirror as `data.resolver`, and its indexed `records` and
   `include=inventory` come from the ENSv1 resolver the mirror's registry walk
   selects at the name's own node, read for the queried node exactly as Project
   derived it ([`projections.md`](projections.md#resolver-and-records)); the
   response shape does not change. When no consulted node has a projected
-  resolver, or the walk's nearest resolver belongs to an ancestor, the
+  resolver, the walk's nearest resolver belongs to an ancestor, or an ENSv1
+  name's own registry resolver is the mirror itself, the
   inventory is unsupported with `mirrored_resolver_not_projected`: explicit
   indexed keys answer `unsupported` with that reason, a request without `keys`
   returns `records: {}` because the row names no keys, and `source=auto` with
@@ -1419,7 +1472,20 @@ its value map:
   back to verified lookup. Without `keys` (omitted, empty, or only
   whitespace), `source=auto` is an indexed read of the default key set: it
   makes no verified fallback, reports `meta.source=indexed`, and returns the
-  same answers as `source=indexed`. A verified read has two closed refusal
+  same answers as `source=indexed`. A request that names no `source`, or a
+  blank one, reads indexed and then answers each key whose indexed answer is
+  `value_not_retained` through verified lookup, and only those keys, within
+  the verified lookup's RPC timeouts. A key the lookup answers `ok` or
+  `not_found` takes that answer, and the response then reports
+  `meta.source=verified`, even when most keys kept their indexed answers. A
+  lookup that fails or is refused leaves the indexed answers as they are. Only
+  a read that has a key to fill is admitted as verified execution, and only
+  for the fill: it takes the client's verified rate-limit token and a
+  verified-execution in-flight slot before the lookup and holds the slot
+  across it. When either is refused, the read keeps its indexed answers and
+  still answers `200`. A read with nothing to fill takes neither. A response that reports
+  `meta.source=verified` carries neither caching header. An explicit
+  `source=indexed` never reads the chain and keeps both. A verified read has two closed refusal
   reasons of its own, reported per key on this route and as `data.unsupported_reason` on the verified
   exact-name detail route: `verified_records_not_supported` when the projected
   row carries no topology the engine admits (a bound name without a record
@@ -1477,14 +1543,33 @@ its value map:
   effective resolver; either inconsistency fails the request closed. Ordinary
   selector-local failed or unsupported results remain mixed per key. This route
   has no indexed comparison: success and
-  live `not_found` write and clear no divergence rows, while CCIP-required
-  answers remain `unsupported` with `offchain_lookup_required` and likewise
-  write nothing. ENS verified record resolution continues not to follow CCIP-Read.
+  live `not_found` write and clear no divergence rows. An `OffchainLookup`
+  revert is followed through the CCIP-Read gateway transport
+  (`docs/execution.md` § CCIP-Read gateway transport), on this route and on
+  exact-resolver ENS reads alike. Its answer is served and never written,
+  compared or cleared.
+  <a id="ensv1-registry-clear-on-an-auto-read"></a>`source=auto` does not run
+  this discovery for an ENSv1 registry clear: a `.eth` name whose `authority`
+  is `ens_v1` or `ens_v0`, whose latest observed ENSv1 resolver pointer write
+  set the pointer to the zero address, so `ens_v1.resolver` is null, and whose
+  resolution is not withheld. It answers every requested key of such a name
+  `not_found` from the index, with `meta.source=indexed`, `resolver: null`
+  and no provider call, because the registry holds no resolver for the node.
+  It does not run the ancestor walk
+  ([known divergence](upstream.md#ensv1-registry-clear-answers-from-the-index)).
+  A name with no observed pointer write is not a clear and keeps discovery.
+  A name outside `.eth`, such as a DNS name, keeps discovery too, because its
+  TLD's ENSIP-10 resolver can answer it from DNS. So does a request that names
+  an [alias path](api-v1.md#alias-paths), because the chain reads the path
+  requested.
+  `source=verified` runs discovery for a clear as for any other null-resolver
+  name.
   Basenames and other chains and namespaces do not enter this route. Outside this
   null-exact-resolver class, exact indexed `ok` answers and authoritative
   ENSIP-19 derived answers satisfy auto without a provider request. Within this
-  class, all requested keys execute through verified lookup because retained
-  exact inventory predates the resolver-clear boundary. If no admitted
+  class, except an ENSv1 registry clear, all requested keys execute through
+  verified lookup because retained exact inventory predates the resolver-clear
+  boundary. If no admitted
   Universal Resolver entrypoint is available at execution time, the requested
   keys are explicitly `unsupported`; auto never turns that inability to execute
   into an indexed null-resolver `not_found`. For
@@ -1693,6 +1778,31 @@ its value map:
   ABI records stay outside the record-key grammar: `known_keys` never lists
   them, `keys=abi:<content_type>` is still rejected, and record counts do not
   include them.
+- `meta.completeness`: on an indexed answer (`meta.source=indexed`), this field
+  says whether a record inventory that an
+  [admitted resolver](consumer-capabilities.md#admitted-resolvers) backs stands
+  behind the response. It summarises the read and changes no per-key answer.
+
+  | Inventory behind the answer | `meta.completeness` | `meta.unsupported_fields` | `meta.unsupported_reason` |
+  | --- | --- | --- | --- |
+  | Authoritative: coverage `status` is `full` or `projected` and it names no `unsupported_reason` | `full` | absent | absent |
+  | A row that is not authoritative: a resolver whose implementation is not admitted, an address no resolver manifest declares, which includes an offchain resolver, or a mirror whose registry walk finds no projected ENSv1 resolver | `unsupported` | `["records"]` | `inventory_not_authoritative` |
+  | No inventory the name may serve: no resolver of its own, a released or unbound name, a reservation, or a name whose resolution is withheld | `unsupported` | `["records"]` | `inventory_not_available` |
+  | None read, because the name is unsupported or its resolution cannot be attributed | `unsupported` | `["records"]` | the name-level reason each key carries |
+
+  `full` speaks for the inventory, not for each key. Under it, a key can still
+  answer `not_found`, or `unsupported` with `value_not_retained` or a family
+  reason. Under `inventory_not_authoritative`, each key keeps the row's own
+  reason, such as `resolver_not_declared`. Under `inventory_not_available`, a
+  name that serves no records, such as a released ENSv2 registration, keeps
+  answering its keys `not_found`. So does a keyed `source=auto` read of a name
+  with no resolver to read, such as a registry clear.
+
+  The three fields are absent when `meta.source=verified`, including a default
+  or `source=auto` read once any key came from the verified read. `values=false`
+  reports the same fields as the indexed value read of the same name.
+  `POST /v1/lookup` and `GET /v1/diagnostics/names/{name}/records` do not set
+  them.
 - Pagination behavior: none.
 - Status semantics: a missing name returns `404 not_found`. Missing, unset, or
   unsupported requested or default record values are reported with the common result
@@ -1812,7 +1922,7 @@ to the product and record-diagnostic routes; a family outside it is rejected as
   `include_expired=true|false`, `include=counts`, `cursor`, `page_size`, and
   optional `finality=latest`. `at` and historical `finality` values are
   rejected by the shared latest-state collection rule.
-  `q` applies prefix matching to the served `name` under exactly the rules
+  `q` applies prefix matching to the child's name under exactly the rules
   documented for `q` on `GET /v1/addresses/{address}/names`: the whole value is
   normalized as an ENSIP-15 name prefix (`q=AL` matches `alpha.parent.eth`),
   one trailing dot marks a label boundary (`q=alpha.` matches
@@ -1821,7 +1931,23 @@ to the product and record-diagnostic routes; a family outside it is rejected as
   prefix (the default) or substring matching exactly as on
   `GET /v1/addresses/{address}/names`, so `q=o&match=contains` matches
   `carol.parent.eth` and `two.parent.eth`. The comparison is byte-wise against
-  the served name, so a [non-name form](glossary.md#non-name-form) row matches
+  the child's stored name. The stored name spells each label from a preimage a
+  chain observed and leaves any other label as its `[labelhash]` placeholder,
+  while the served `name` also uses the proof-checked rainbow import. A child
+  whose stored name keeps a placeholder its served name spells matches, and
+  sorts, by the placeholder. A label only the rainbow import spells keeps its
+  placeholder in the stored name until a chain observes its preimage: deriving
+  the row again for another reason, or a rebuild, does not spell it. TYR-339
+  moves stored names and sort keys to the imported form. A label first observed
+  on another chain reaches the stored name at this chain's next block once this
+  chain's watermark for that chain, the highest of its blocks this chain has
+  read observations from, has reached that chain's finalized block (its safe
+  block when finalized is unset). Until then each block of this chain reads
+  about 1,000 observations above the watermark, in whole blocks of that chain.
+  So after that chain's finalized block moves past more observations above the
+  watermark, or after an Interpret redo of that chain alone, a label can wait
+  about (the observations above the watermark / 1,000) blocks of this chain.
+  A [non-name form](glossary.md#non-name-form) row matches
   only a prefix, or with `match=contains` a substring, of its placeholder or
   escaped text.
   `sort` defaults to `name` and `order` to `asc`. `expires_at` and
@@ -1829,9 +1955,13 @@ to the product and record-diagnostic routes; a family outside it is rejected as
   same way `GET /v1/addresses/{address}/names` reads them; a child with no
   current name row or no such timestamp is the smallest value: it sorts before
   every dated row ascending and after every dated row descending. Ties, and the
-  whole `name` sort, break
-  by served name and then by child identity. Any other `sort` or `order` value
-  returns `400 invalid_input`.
+  whole `name` sort, break by the stored name, compared byte by byte (the C
+  collation), and then by child identity. A stored name longer than 2,000 bytes
+  sorts by its first 500 characters. `order=desc` is the exact reverse of
+  `order=asc`, ties included: equal timestamps run by stored name and child
+  identity descending too. A child whose stored name keeps a placeholder the
+  served name spells serves its healed name and sorts by its placeholder. Any other `sort` or
+  `order` value returns `400 invalid_input`.
   `include_expired` defaults to `true`: the last ended registration remains
   listable until a later registration supersedes it, subject to the route's
   other eligibility rules. `include_expired=false` omits children whose
@@ -1958,8 +2088,13 @@ to the product and record-diagnostic routes; a family outside it is rejected as
   spelling with the row. Its row never takes the escape form: a label whose
   preimage is not valid text reads as the placeholder. A parent whose surface
   stores no raw label bytes lists and counts its children under its own
-  rendered name, at any depth. Admitted ENSv1 `NewOwner` events create these
-  surfaces when the complete labelhash path is proven back to the root.
+  rendered name, at any depth. A parent label the request spells as text shows
+  as that text in every row's `name` and `display_name`, while a child's own
+  label keeps its placeholder unless the request spells that same label
+  ([name inputs](api-v1.md#name-inputs)). Cursors,
+  order and counts do not change with the spelling. Admitted ENSv1 `NewOwner`
+  events create these surfaces when the complete labelhash path is proven back
+  to the root.
   The escape form is never a name input. Resolver records are not included here;
   use `GET /v1/names/{name}` for `resolver` and grouped `records`, or `GET /v1/names/{name}/records` for per-key record
   answers.
@@ -1970,12 +2105,15 @@ to the product and record-diagnostic routes; a family outside it is rejected as
   and order. Cursors are bound to namespace, parent, `q`, `match=contains`
   when it narrows a `q`, `include_expired`, sort, and order; a cursor replayed under different controls returns
   `400 invalid_input`. Legacy publication and expiry evaluation fields are ignored.
-  `page.total_count` is populated with the parent's direct readable subname
-  count — the same bounded per-parent aggregate that already annotates the page,
-  so it costs no extra scan — when the page admits every child, that is
-  when `q` is absent and `include_expired` is not `false`. A narrowed page
-  reports the exact filtered total, computed with the same child-name and expiry
-  predicates as its list, before the cursor.
+  The cursor holds the last row's sort value, stored name key and child identity,
+  and the next page continues strictly after that position.
+  `page.total_count` is the parent's direct readable subname count, read from
+  the count Project stores for the parent, when the page admits every child,
+  that is when `q` is absent and `include_expired` is not `false`. A narrowed
+  page reports the filtered total, counted with the same child-name and
+  expiry predicates as its list, before the cursor; that count stops after
+  10,001. Either total is exact up to 10,000 children and `null` above. The
+  rows and cursors do not depend on either total.
 - Snapshot behavior: the parent, child rows and filtered count are read on one
   database snapshot of the captured publication, disclosed in `meta.as_of`. The
   cursor holds only its sort position and query filters; expiry uses each page's
@@ -2053,20 +2191,29 @@ A recognized namespace with no available publication returns retryable `409 stal
   treated as omitted; a nonblank value containing only commas is invalid.
   This blank-parameter rule also applies to `type`. Repeated parameter names
   are invalid; send multiple values in one comma-separated value.
-- `record_key` selects one exact, nonempty, case-sensitive stored history key,
-  for example `addr:60`, `text:avatar`, `name`, or `abi:16`. Its URL-decoded
-  value is not trimmed, normalized, or split on commas. Empty values and keys
-  containing a NUL character return `400 invalid_input`. It is independent of
-  the narrower record-lookup key grammar. Matching rows are writes or clears
-  of that key plus record-version resets already within the route's history
-  scope, even when no earlier write of that key was retained. Other keys and
+- `record_key` selects one nonempty, case-sensitive stored history key.
+  Text records are stored as `text:<key>`, for example `text:avatar`,
+  `text:url`, `text:description`, `text:header`, or `text:com.twitter`. Other
+  records carry their own prefix, for example `addr:60`, `abi:16`,
+  `interface:<id>`, or `dns:zonehash`. A key with no colon is read as the text
+  record `text:<key>`, so `avatar` matches `text:avatar` and `Avatar` matches
+  `text:Avatar`. The three keys stored without a prefix are not rewritten:
+  `content` (the legacy `ContentChanged` record), `contenthash`, and `name`.
+  Apart from that one rule the URL-decoded value is not trimmed, normalized, or
+  split on commas, and a key that contains a colon is never rewritten. Empty
+  values and keys containing a NUL character return `400 invalid_input`. It is
+  independent of the narrower record-lookup key grammar. Matching rows are
+  writes or clears of that key plus record-version resets already within the
+  route's history scope, even when no earlier write of that key was retained. Other keys and
   resets outside that collection are excluded. A reset remains one reset row
   with no fabricated key/value; use `include=raw` to identify its
   `RecordVersionChanged` kind. Other explicit type/kind filters still apply,
   so `kind=RecordChanged` omits resets and incompatible filters match nothing.
   This filter adds no child-registration rows, reconstructs no effective
   resolution, and changes no resolver attribution. All these filters apply
-  before pagination and existing counts, and all bind the cursor.
+  before pagination and existing counts, and all bind the cursor. A cursor
+  binds the key as stored, so a cursor issued for `avatar` continues for
+  `text:avatar`.
 - `from_timestamp` and `to_timestamp` are inclusive bounds accepting decimal
   Unix seconds or RFC 3339 (`Z` or a numeric offset; fractional seconds
   allowed and retained for filtering). They are resolved to block
@@ -2207,21 +2354,25 @@ A recognized namespace with no available publication returns retryable `409 stal
   next; each opt-in request counts again at its current published position. An
   exact empty result is zero. Exact counting may scan the entire matching
   history and cost substantially more than a page.
-- `page.total_count` is populated by default for other anchored history reads:
-  name history, and `/v1/events` when `name`, `registration_id`,
-  `address`, or `resolver` bounds the read. The count runs inside the same repeatable-read
+- Name history populates `page.total_count` by default. The count runs inside the same repeatable-read
   transaction as the page over exactly the page's filters (scope, type set,
   block and timestamp windows, product visibility, and duplicate suppression),
   so it agrees with what paging would enumerate. With
   `include=child_registrations`, the count covers the combined collection of
   name rows and direct child registration rows, each event counted once. It is capped: counting stops
   after 10,000 product-visible rows and a larger result reports
-  `total_count=null`. With `include=total_count`, anchored history reads instead
-  run an exact, uncapped count in the same read transaction and return that total.
+  `total_count=null`. With `include=total_count`, name history instead
+  runs an exact, uncapped count in the same read transaction and returns that total.
   Clients needing a name event counter can request its history with
   `page_size=1&include=total_count`; no event rows need to be enumerated. This
-  option may cost more on names with a long history. Unanchored `/v1/events` reads (namespace, type, and block
-  or timestamp windows only) never count and always report `total_count=null`.
+  option may cost more on names with a long history.
+- `/v1/events` returns `page.total_count=null` unless the request sends
+  `include=total_count`, whatever anchors the read. With the flag, a read that
+  `name`, `registration_id`, `address`, or `resolver` bounds runs the exact,
+  uncapped count described above, over the page's filters and in its read
+  transaction, except for the emitter-only reads in the next items. Unanchored
+  `/v1/events` reads (namespace, type, and block or timestamp windows only)
+  never count and always report `total_count=null`.
   A `/v1/events` read bounded only by `contract_address` also defaults to
   `total_count=null`, but `include=total_count` requests the exact filtered
   total in the same page transaction and published snapshot. This is a row
@@ -2230,6 +2381,28 @@ A recognized namespace with no available publication returns retryable `409 stal
   on continuation pages; the flag does not bind cursors. Each opt-in request
   counts again at its current published position. No cached or approximate
   total is returned, and an exact empty result is zero.
+- A `/v1/events` read that only an emitting contract anchors (`resolver`,
+  `contract_address`, or both naming one contract, with no `name`,
+  `registration_id`, or `address`) serves `include=total_count` from the
+  projection's stored [event counts](projections.md#event-counts). The total
+  is exact with no cap, at the page's published position, under any
+  `namespace`, `type`, `exclude_type`, and `kind` filter. It is the number of
+  rows the read's pages list, as above.
+- The same read keeps the capped row count in these cases:
+  - With `record_key`.
+  - With `from_block`, `to_block`, `from_timestamp`, or `to_timestamp`.
+  - With a `resolver` and a different `contract_address`.
+  - While the stored counts do not describe the page's published position, as
+    during a Project redo or when a publication lands between the page's
+    capture and its count.
+  - When the API's database role cannot read the stored counts.
+
+  The capped count is exact up to 10,000 rows. One contract can emit more rows
+  than an exact count reads within the request deadline, so above the cap the
+  count stops after 10,001 rows and the page reports `total_count=null`. So
+  `null` still occurs, and a client that reads `null` as "more than 10,000"
+  keeps working. The rows, `next_cursor`, and `has_more` are the same in every
+  case, and the same as without the flag.
 
 ### History event payloads (`include=data`, `include=raw`)
 
@@ -2623,7 +2796,7 @@ the controller a name's `manager` or `role_holder`.
 | `type` | query | array of enum HistoryEventType | no | none | Comma-separated friendly event types to include. |
 | `exclude_type` | query | array of enum HistoryEventType | no | none | Comma-separated friendly event types to exclude after applying type. |
 | `kind` | query | array of enum HistoryEventKind | no | none | Comma-separated raw event kinds from the supported product history vocabulary; intersects the friendly type filters. |
-| `record_key` | query | string | no | none | Exact decoded retained record key, including punctuation or whitespace; non-empty and no NUL. Restricts results to record writes. |
+| `record_key` | query | string | no | none | Stored record key, such as `text:avatar` or `addr:60`. A key with no colon reads the text record `text:<key>`, except `content`, `contenthash` and `name`. Otherwise exact, including punctuation or whitespace. Non-empty, no NUL. Restricts results to writes or clears of that key and to record-version resets. |
 | `order` | query | enum SortOrder | no | `desc` | Ascending or descending result order. |
 | `from_timestamp` | query | string | no | none | Inclusive timestamp lower bound, decimal Unix seconds or RFC 3339; retains input precision. |
 | `to_timestamp` | query | string | no | none | Inclusive timestamp upper bound, decimal Unix seconds or RFC 3339; must not precede from_timestamp. |
@@ -2947,15 +3120,17 @@ introduces it rebuilds Project from full history before serving the option; see
   supplied, and `address` then restricts the permission subject. An explicit or
   name-implied `namespace` filters registrations before pagination; an
   address-only request without `namespace` continues to span all namespaces.
-  For the limited solo beta, address-only operator discovery retains a known
-  scalability limitation: a small page can still scan or sort an owner's
-  resource keys, and sparse namespace eligibility or cursor filtering can
-  require many eligibility lookups. The accepted optimization reduces payload
-  work in measured finite cases; it does not establish a production latency
-  SLO, a cold-cache guarantee, or a bound for arbitrary owner sizes. Issue #861
-  remains open for scalability. Name or explicit registration filters select
-  one resource and avoid this broad discovery branch. This limitation does not
-  change which rows are eligible or the cursor ordering.
+  An address-only page reads the address's grant keys in key order, at most
+  64 keys per round. For rows whose resource has no current name, the lookup of
+  the registration a registry-only grant stands for seeks each candidate
+  name's node, lease and block by key. A page's cost therefore grows with its
+  rows and does not depend on which names share the page. One cost remains
+  open under issue #861: an explicit `namespace` filter checks each candidate
+  resource's namespace with one lookup, so a sparse namespace can need many
+  lookups for one page. None of this is a production latency SLO or a
+  cold-cache guarantee. Name or explicit registration filters select one
+  resource and avoid this broad discovery branch. None of this changes which
+  rows are eligible or the cursor ordering.
   An explicit namespace must be public; an unknown value returns `404 not_found`
   before cursor decoding.
   Direct rows and effective registry-operator rows share the namespace
@@ -3464,7 +3639,7 @@ introduces it rebuilds Project from full history before serving the option; see
 | `sort` | query | enum AddressNamesSort | no | none | Defaults to name for authority and resolves_to listings, and expires_at for relation=former_owner. Former owners accept only explicit sort=expires_at; other explicit sort values return 400 invalid_input. Ties use the route's stable identity order. |
 | `order` | query | enum SortOrder | no | `asc` | Ascending or descending result order. |
 | `dedupe` | query | enum AddressNamesDedupe | no | `name` | Group by normalized name or registration handle. relation=former_owner accepts only omitted dedupe or dedupe=name; dedupe=registration returns 400 invalid_input. |
-| `include` | query | array of enum `counts`, `role_summary`, `total_count` | no | none | Comma-separated expansion names; unlisted values are invalid. total_count asks the ownership relations for an exact page.total_count above the candidate cap and is not accepted with relation=resolves_to. Nonempty include is not accepted with relation=former_owner. |
+| `include` | query | array of enum `counts`, `role_summary`, `total_count` | no | none | Comma-separated expansion names; unlisted values are invalid. total_count asks the ownership relations for an exact page.total_count above the cap and is not accepted with relation=resolves_to. Nonempty include is not accepted with relation=former_owner. |
 | `at` | query | string | no | none | Recognized only to reject it with 400 invalid_input: this collection reads current state. |
 | `finality` | query | enum `latest` | no | `latest` | Only omitted or explicit latest is accepted; safe and finalized return 400 invalid_input. |
 | `cursor` | query | string | no | none | Opaque continuation token. It binds the route anchor, filters and ordering; current-state and history cursor rules differ as described above. |
@@ -3506,13 +3681,13 @@ introduces it rebuilds Project from full history before serving the option; see
   the one-value set. A whitespace-only value is treated as absent. A value that
   names no authority (`authority=,`), any other value, or a repeated
   `authority` parameter returns `400 invalid_input`. Rows that serve no
-  `authority` (Basenames rows and ownerless registry rows) match no set, including all three
+  `authority` (Basenames rows and ownerless registry rows without an implied lease) match no set, including all three
   values, so `authority=ens_v0,ens_v1,ens_v2` is narrower than omitting the
   filter.
-  `parent` keeps only names exactly one label below the given name, by the
-  rule it has on [`GET /v1/names`](#get-v1names): the value is normalized as a
-  path name, and a row matches by its normalized name spelling, not by node or
-  registry topology, so `parent=eth` keeps the `.eth` second-level names and
+  `parent` keeps only names exactly one label below the given name. The value
+  is normalized as a path name, and a row matches by its normalized name
+  spelling, not by node or registry topology. [`GET /v1/names`](#get-v1names)
+  matches by labelhash path instead. Here `parent=eth` keeps the `.eth` second-level names and
   no deeper subname, wrapped or not (see the
   [naming dictionary](api-v1.md#naming-dictionary)). An ENSv1 registry child
   with no name row matches by the name it serves, which spells an unknown
@@ -3530,28 +3705,24 @@ introduces it rebuilds Project from full history before serving the option; see
   On the ownership relations `page.total_count` counts the collection before
   its cursor, with the same relations, `q` and `match` predicate, `authority`
   set, `parent`, migration predicate and deduplication as the rows. It is exact
-  when the address has at most 1,000 candidate names, and `null` above that
-  unless `include=total_count` asks for the exact total. The candidate names are
-  counted before the `q`, `match`, `authority`, `parent` and migration filters:
-  the names on which some admission could make the address the `owner` or
-  `manager` (the address index of
-  [address collections](projections.md#address-and-child-collections)), its ENSv1
-  registry children with no name row, and, when the relation set includes
-  `role_holder` (as it does by default), the names of registrations on which it
-  holds an ENSv2 registry role, all in the requested namespace. An address with
-  more than 1,000 candidates therefore reports `null` even when its filtered
-  collection is small. Above the cap a page composes candidates in sort order,
-  in growing batches, and stops once later candidates can no longer change it,
-  so an ordinary page composes about as many names as it returns. A filter that
-  matches few names can still compose every candidate. `sort=created_at`
-  always composes every candidate first, a batch at a time, because a name's
-  first observation can be dated by a registrar event bound to it only later.
-  `include=total_count` does the same to count every group. The page itself
-  is then composed in sort order as above. On an address with tens of
-  thousands of names these reads can reach the request deadline
-  (`408 request_timeout`).
+  when the filtered collection has at most 1,000 entries, and `null` above that
+  unless `include=total_count` asks for the exact total. The rows and the total
+  are read from the address listing Project stores at each publication, one row
+  per name and address the relations hold, so a page reads about as many names as
+  it returns whatever the address holds, and the total counts the stored rows
+  without composing any name. A name whose surface or registration a reorg has
+  since taken off readable lineage, or whose surface Interpret has since
+  shadowed, leaves the page at once but stays in the total until the next
+  publication. Names with equal sort values list in name id order, and
+  `order=desc` lists exactly the reverse of `order=asc`. A descending cursor
+  issued before this ordering is refused with `400 invalid_input`.
   The flag changes no row, order or cursor and does not bind cursors, so a
   client can request it on the first page only.
+  The `q`, `match` and `parent` filters and `sort=name` use the spelling bigname
+  had from chain data at the latest publication. A label or name the chain
+  reveals later is shown at once, and is matched and ordered from the next
+  publication. A label known only from an imported preimage is shown, and is not
+  matched or ordered by.
   `owner` also lists names with no token for their registry owner, such as
   unwrapped subnames and registry children with no lease, so `relation=owner&dedupe=registration`
   counts those as well. For the registrations an address holds, add
@@ -3597,7 +3768,12 @@ introduces it rebuilds Project from full history before serving the option; see
   `400 invalid_input`, with or without `q`. A valid `match` without a nonempty
   `q` selects nothing and is ignored. The match mode applies before grouping,
   sorting, pagination and `page.total_count`.
-  `sort` defaults to `name`, ordered by the row's served name. `expires_at`,
+  `sort` defaults to `name`, ordered by the row's stored name, the same stored
+  name `q` compares with. A name with no raw bytes is stored with each label
+  spelled from a chain-observed preimage, so a label only the rainbow import
+  spells keeps its `[labelhash]` placeholder there until a chain observes its
+  preimage (TYR-339): such a row serves its healed name but sorts by the
+  placeholder. `expires_at`,
   `registered_at` and `created_at` order by the row's name timestamps as served
   on the row; `created_at` is the name's first observation, the block time of
   the earliest event attributed to the name, including an earlier registrar
@@ -3744,10 +3920,9 @@ introduces it rebuilds Project from full history before serving the option; see
   and `include=role_summary` apply as for the authority relations;
   `include=total_count` returns `400 invalid_input`.
   An address with more than 1,000 candidate names, the names that may serve
-  records through a resolver record holding the address, is paged as the
-  ownership relations page one above their cap: candidates are composed in
-  sort order, in growing batches, until later candidates can no longer change
-  the page. `sort=created_at` first composes every candidate a batch at a
+  records through a resolver record holding the address, is paged by composing
+  its candidates in sort order, in growing batches, until later candidates can
+  no longer change the page. `sort=created_at` first composes every candidate a batch at a
   time, so on an address with tens of thousands of such names it can reach the
   request deadline (`408 request_timeout`).
 - Response shape: `data` is an array of record-shaped rows with `name`,
@@ -3861,8 +4036,8 @@ introduces it rebuilds Project from full history before serving the option; see
   a later permissions request can alter grants. The 1,000-row cap bounds returned grant
   rows, not bytes or total database work. The name page maximum remains 200.
   `include=counts` adds `subname_count`, the row's
-  direct readable subname count (one bounded per-parent aggregate over the
-  page's names), and the same `record_count`; the two expansions combine as
+  direct readable subname count (read by key from the child counts Project
+  stores), and the same `record_count`; the two expansions combine as
   `include=counts,role_summary`. No `event_count` is offered, for the reason
   given on `GET /v1/names/{name}`. Any other `include` value returns
   `400 invalid_input`.
@@ -4106,7 +4281,7 @@ introduces it rebuilds Project from full history before serving the option; see
   whenever it is nonzero and an ancestor's only when it is zero.
   (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/universalResolver/AbstractNormalizedUniversalResolver.sol:L388-L398 @ ens_v2_sepolia_20261001@07e55a05)
   (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/universalResolver/AbstractNormalizedUniversalResolver.sol:L247-L249 @ ens_v2_sepolia_20261001@07e55a05)
-  (upstream: .refs/ens_v2_sepolia_20261001/contracts/deploy/01_ReverseMirror.ts:L31-L42 @ ens_v2_sepolia_20261001@07e55a05)
+  (upstream: .refs/ens_v2_sepolia_20261207/contracts/deploy/01_ReverseMirror.ts:L30-L41 @ ens_v2_sepolia_20261207@2d1a5f27)
   (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/resolver/ENSV1Resolver.sol:L40-L43 @ ens_v2_sepolia_20261001@07e55a05)
   (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/resolver/AbstractMirrorResolver.sol:L67-L69 @ ens_v2_sepolia_20261001@07e55a05)
   (upstream: .refs/ens_v1/contracts/universalResolver/RegistryUtils.sol:L33-L37 @ ens_v1@91c966f)
@@ -4328,7 +4503,7 @@ introduces it rebuilds Project from full history before serving the option; see
 | `type` | query | array of enum HistoryEventType | no | none | Comma-separated friendly event types to include. |
 | `exclude_type` | query | array of enum HistoryEventType | no | none | Comma-separated friendly event types to exclude after applying type. |
 | `kind` | query | array of enum HistoryEventKind | no | none | Comma-separated raw event kinds from the supported product history vocabulary; intersects the friendly type filters. |
-| `record_key` | query | string | no | none | Exact decoded retained record key, including punctuation or whitespace; non-empty and no NUL. Restricts results to record writes. |
+| `record_key` | query | string | no | none | Stored record key, such as `text:avatar` or `addr:60`. A key with no colon reads the text record `text:<key>`, except `content`, `contenthash` and `name`. Otherwise exact, including punctuation or whitespace. Non-empty, no NUL. Restricts results to writes or clears of that key and to record-version resets. |
 | `order` | query | enum SortOrder | no | `desc` | Ascending or descending result order. |
 | `from_timestamp` | query | string | no | none | Inclusive timestamp lower bound, decimal Unix seconds or RFC 3339; retains input precision. |
 | `to_timestamp` | query | string | no | none | Inclusive timestamp upper bound, decimal Unix seconds or RFC 3339; must not precede from_timestamp. |
@@ -4485,7 +4660,10 @@ introduces it rebuilds Project from full history before serving the option; see
 - Request parameters: query `q`, `match=prefix|contains` default `prefix`,
   `namespace`, `cursor`, `page_size`, and optional `finality=latest`. `at` and
   historical `finality` values are rejected by the shared latest-state
-  collection rule.
+  collection rule. `q` is held to the byte bounds of
+  [name inputs](api-v1.md#name-inputs) before it is normalized: over 4,096
+  bytes, or with a label over 1,024 bytes, it is refused with
+  `400 invalid_input`.
 - Response shape: `data` is an array of record-shaped name search results in
   dictionary vocabulary. Each result is built only from the selected current
   registration: a migrated name uses its ENSv2 owner, manager, status, and
@@ -4586,11 +4764,11 @@ introduces it rebuilds Project from full history before serving the option; see
 | `type` | query | array of enum HistoryEventType | no | none | Comma-separated friendly event types to include. |
 | `exclude_type` | query | array of enum HistoryEventType | no | none | Comma-separated friendly event types to exclude after applying type. |
 | `kind` | query | array of enum HistoryEventKind | no | none | Comma-separated raw event kinds from the supported product history vocabulary; intersects the friendly type filters. |
-| `record_key` | query | string | no | none | Exact decoded retained record key, including punctuation or whitespace; non-empty and no NUL. Restricts results to record writes. |
+| `record_key` | query | string | no | none | Stored record key, such as `text:avatar` or `addr:60`. A key with no colon reads the text record `text:<key>`, except `content`, `contenthash` and `name`. Otherwise exact, including punctuation or whitespace. Non-empty, no NUL. Restricts results to writes or clears of that key and to record-version resets. |
 | `order` | query | enum SortOrder | no | `desc` | Ascending or descending result order. |
 | `from_timestamp` | query | string | no | none | Inclusive timestamp lower bound, decimal Unix seconds or RFC 3339; retains input precision. |
 | `to_timestamp` | query | string | no | none | Inclusive timestamp upper bound, decimal Unix seconds or RFC 3339; must not precede from_timestamp. |
-| `include` | query | array of enum `data`, `raw`, `total_count` | no | none | Comma-separated expansion names; unlisted values are invalid. |
+| `include` | query | array of enum `data`, `raw`, `total_count` | no | none | Comma-separated expansion names; unlisted values are invalid. total_count requests an exact total, and page.total_count is null without it. When only resolver or contract_address anchors the read, the total is the stored event count, exact with no cap. With record_key, a block or timestamp window, or a resolver and a different contract_address, it is exact up to 10,000 rows and null above. |
 | `cursor` | query | string | no | none | Opaque continuation token. It binds the route anchor, filters and ordering; current-state and history cursor rules differ as described above. |
 | `page_size` | query | integer [1, 200] | no | `50` | Maximum rows per page: 1 through 200. |
 
@@ -4716,11 +4894,28 @@ For a registrar lease first identified by a later readable observation, registra
   and block filter (including `resolver`), the direction, the `type` set, and
   the timestamp window. A nonterminal page contains `page_size` rows; only the
   terminal page may be shorter. `page.total_count` follows the shared history
-  rule: populated (exact up to 10,000 rows, `null` beyond) when `name`,
-  `registration_id`, `address`, or `resolver` anchors the read; opting into
-  `include=total_count` removes that cap and also enables exact filtered totals
-  for contract-address reads, whose default remains null. Other unanchored
-  reads always return null.
+  rule: `null` unless the request sends `include=total_count`. With the flag
+  the count is exact when `name`, `registration_id`, or `address` anchors the
+  read. When only `resolver` or `contract_address` anchors the read, the count
+  is the stored event count, exact with no cap, except in the cases the history
+  collection filters list, where it is exact up to 10,000 rows and `null` beyond.
+  Other unanchored reads always return null.
+  A read that `address` anchors with no `name`, `registration_id` or
+  `resolver` pages through the
+  [address-history catalogue](glossary.md#address-history-catalogue), as
+  [address history](#get-v1addressesaddresshistory) does, so a page reads a
+  bounded prefix of the address's events rather than all of them. Its rows,
+  order and cursors are those of the same read before the catalogue served it,
+  and its `include=total_count` stays exact and uncapped. `contract_address`
+  applies inside that walk. A contract that emitted no event at all returns the
+  empty page without walking the address's history. Otherwise the walk visits
+  the address's catalogue buckets in order and stops only at a full page or at
+  the end of the address's history. It returns no continuation before either.
+  So when a contract emitted events but few or none of the address's, the walk
+  reads every bucket of the address's history and only the whole-request
+  deadline bounds it. A large holder can then only answer `408
+  request_timeout`, with no partial page. Every other anchor combination reads
+  as before.
 - Walk behavior: each page and its counts read the publication captured when
   that page is admitted, disclosed in `meta.as_of`. The continuation cursor
   holds the last row's position, not a publication, so a later page can
@@ -4741,8 +4936,86 @@ For a registrar lease first identified by a later readable observation, registra
   when a redo began between the checks. That refusal is a retry: once the redo
   finishes, the same cursor continues. A position cursor continues whether or
   not the row it came from still exists; a cursor from before history walks
-  restarts once if its row is gone.
+  restarts once if its row is gone. A read that `address` alone anchors also
+  returns retryable `409 stale` while the address-history catalogue is not
+  published for the captured publication, as address history does. It never
+  falls back to reading the address's whole history. Like address history, it
+  admits its publication and reads its page on one read snapshot, so a later
+  publication does not refuse it. A namespace manifest change during the read
+  returns retryable `409 stale`, and the same request and cursor can be
+  retried.
 - Replaces (v1): `GET /v1/events` compact event search.
+
+### `GET /v1/resolvers`
+
+<!-- openapi:parameters GET /v1/resolvers -->
+| Parameter | In | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- | --- |
+| `role_holder` | query | string | yes | none | EVM address in hexadecimal form, in any letter case. Lists the resolvers on which this address holds ENSv2 roles. |
+| `chain_id` | query | integer | no | none | Supported numeric EVM chain ID. Keeps the resolvers on that chain. |
+| `cursor` | query | string | no | none | Opaque continuation token. It binds the route anchor, filters and ordering; current-state and history cursor rules differ as described above. |
+| `page_size` | query | integer [1, 200] | no | `50` | Maximum rows per page: 1 through 200. |
+
+<!-- openapi:responses GET /v1/resolvers -->
+| Status | Body | Code | Headers | When |
+| --- | --- | --- | --- | --- |
+| 200 | object ResolversByRoleHolderResponse | none | none | The requested answer, including the empty or in-band outcomes documented below. |
+| 400 | object ErrorEnvelope | `invalid_input` | none | Malformed input, unknown query parameter, unsupported parameter combination, or a value rejected by the route rules. |
+| 408 | object ErrorEnvelope | `request_timeout` | none | The configured whole-request deadline expired. |
+| 409 | object ErrorEnvelope | `stale` | none | The publication or selected position cannot be served coherently, or the route's publication revalidation requires retry. |
+| 500 | object ErrorEnvelope | `internal_error` | none | Unexpected serving failure; verified provider transport failures also use this error. |
+| 503 | object ErrorEnvelope | `overloaded` | none | The process-wide in-flight ceiling, or the verified-execution ceiling when applicable, is exhausted. |
+
+- Tier: product read. The collection lists the resolvers on which one address
+  holds ENSv2 Enhanced Access Control (EAC) roles. It reads the other way from
+  [`/roles`](#get-v1resolverschain_idaddresslinks-and-roles), which lists the
+  holders of one resolver, but it does not depend on that route's enumeration
+  support. It lists the stored EAC grants, including those on a resolver whose
+  implementation `/roles` cannot enumerate or whose manifest is retired. For a
+  resolver listed here, `/roles` can therefore answer an unsupported page or
+  `404 not_found`.
+- Parameters: `role_holder` is required. A request without it, or with a blank
+  value, returns `400 invalid_input` with `role_holder is required`: the
+  collection never lists every resolver. `chain_id` keeps one chain's resolvers;
+  a supported chain this deployment does not serve returns `400 invalid_input`
+  with `chain_id names a chain this deployment does not serve`, decided before
+  any publication is read, so it is never the retryable `409 stale`. A served
+  chain whose publication is unavailable returns `409 stale`. `cursor` and
+  `page_size` (default 50, maximum 200) page the list. Other query parameters,
+  `at` and `finality` included, are rejected.
+- Each row is `{chain_id, address, grant_count, powers}` for one resolver on
+  which the holder holds at least one current EAC grant. `grant_count` is the
+  number of those grants: one per EAC resource the holder holds roles on, the
+  root resource included. `powers` is the union of their powers, in
+  lexicographic order, using the
+  [permission powers vocabulary](api-v1.md#permission-powers-vocabulary). A
+  revoked grant counts toward neither, and a resolver whose grants to the
+  holder are all revoked is absent.
+- Root grants are included. A role held on the root resource (resource `0`)
+  applies to every resource of the resolver, because each role check ORs the
+  account's root roles with its roles on the checked resource
+  (upstream: .refs/ens_v2/contracts/src/access-control/EnhancedAccessControl.sol:L185-L191 @ ens_v2@a971bd64)
+  (upstream: .refs/ens_v2/contracts/src/access-control/EnhancedAccessControl.sol:L452-L455 @ ens_v2@a971bd64).
+  This route counts the stored root grant in `grant_count` and `powers` like
+  any other grant. The per-grant routes show which grant is the root one: on
+  `GET /v1/permissions?address=` and on `/roles` each grant is its own row, and
+  the root grant's row carries `"eac_resource": "0"`.
+- Only ENSv2 EAC role grants are listed. Owning or registering an ENSv1 or
+  Basenames name whose registry resolver is this resolver does not list it
+  here; `GET /v1/permissions?address=` returns that derived resolver authority.
+  ENSv2 registry roles, the registry root roles included, are not resolver
+  roles and are not listed either.
+- Rows sort by chain and then by lowercase resolver address. Chains sort by
+  bigname's chain key, so Base rows come before Ethereum rows; the order is
+  stable across pages. The route does not count the holder's whole list, so
+  `page.total_count` is always `null`.
+- The answer reflects the current publication of every chain the request
+  spans, read on one database snapshot; a chain whose publication is not
+  servable returns `409 stale`. Pagination binds the holder, the `chain_id`
+  filter and the last row's chain and address; see
+  [current-state list cursors](api-v1.md#current-state-list-cursors). Each page
+  selects the current publication, and a cursor from another list or with
+  another filter returns `400 invalid_input`.
 
 ### `GET /v1/resolvers/{chain_id}/{address}`
 
@@ -4755,7 +5028,7 @@ For a registrar lease first identified by a later readable observation, registra
 | `finality` | query | enum Finality | no | `latest` | Snapshot finality; latest is the default. |
 | `cursor` | query | string | no | none | Opaque continuation token. It binds the route anchor, filters and ordering; current-state and history cursor rules differ as described above. |
 | `page_size` | query | integer [1, 200] | no | `50` | Maximum rows per page: 1 through 200. |
-| `include` | query | array of enum `total_count` | no | none | Comma-separated expansion names; unlisted values are invalid. total_count requests the exact number of bound names. Without it bound_names.page.total_count is null. |
+| `include` | query | array of enum `total_count` | no | none | Comma-separated expansion names; unlisted values are invalid. total_count requests the number of bound names, exact up to 100,000 and null above. Without it bound_names.page.total_count is null. |
 | `If-None-Match` | header | string | no | none | ETag validator from an earlier response, a comma-separated validator list, or *; evaluated only for a cacheable indexed read. |
 
 <!-- openapi:responses GET /v1/resolvers/{chain_id}/{address} -->
@@ -4835,6 +5108,12 @@ For a registrar lease first identified by a later readable observation, registra
   different: its event-derived resolver
   binding is eligible for `bound_names` only where that resolver family's
   existing binding-enumeration capability is supported.
+  A `.eth` second-level name only the 2017 registry recorded, with no
+  BaseRegistrar row and no live ENSv2 entry, was never registered and stands on
+  no binding. As for an ownerless name, the resolver its retained registry
+  resolver pointer names lists it in `bound_names` only where that resolver
+  family's binding-enumeration capability is supported. No ENSv1 resolver
+  family supports it, so no ENSv1 resolver's `bound_names` lists the name.
   The overview carries no section counts and no sampled sections. A
   resolver's record links and resolver-scoped permission rows
   are the paginated `/links` and `/roles` collections below, each
@@ -4851,10 +5130,13 @@ For a registrar lease first identified by a later readable observation, registra
 - Pagination behavior: standard collection pagination applies to the
   nested `bound_names.page` object. The top-level response has no `page`.
   `bound_names.page.total_count` is `null` unless the request has
-  `include=total_count`. Then it is the exact number of names in the whole
+  `include=total_count`. Then it is the number of names in the whole
   listing, counted from the same filtered names as the page on the same
   database snapshot, so it is the same on every page of an unchanged
-  publication, whatever the cursor.
+  publication, whatever the cursor. It is exact up to 100,000 names and
+  `null` above that, on every page. The count reads the listing in page order
+  and stops after 100,001 names. The rows, cursor and `has_more` do not depend
+  on it.
 - Snapshot behavior: the resolver overview and bound names read
   `bigname_phase` projections from one completed projection-phase generation. A row
   target may precede the selected position when the row was unchanged by later
@@ -5130,6 +5412,14 @@ For a registrar lease first identified by a later readable observation, registra
   `records` is `{}` and `inventory` is always present, without requested-key
   augmentation; known, unset, unsupported and ABI availability retain their
   existing meanings.
+- `meta.completeness` reports the inventory read at this resolver, with the
+  [name records route's meanings](#get-v1namesnamerecords). It is `full` for an
+  [admitted resolver](consumer-capabilities.md#admitted-resolvers), including a
+  node with no inventory there. It is `unsupported` for any other resolver, and
+  for a mirror whose registry walk finds no projected ENSv1 resolver, with
+  `meta.unsupported_fields=["records"]` and
+  `meta.unsupported_reason=inventory_not_authoritative`. This route always
+  reads an inventory row, so it never reports `inventory_not_available`.
 - Which records are read: the writes the resolver emitted for the name's node,
   under the record-version and link rules of the name records route. For a
   declared [ENSv1 mirror resolver](glossary.md#ensv1-mirror-resolver-ensv1_mirror_resolver)
@@ -5165,7 +5455,7 @@ For a registrar lease first identified by a later readable observation, registra
 | --- | --- | --- | --- | --- | --- |
 | `chain_id` | path | integer | yes | none | Supported numeric EVM chain ID. |
 | `address` | path | string | yes | none | EVM address in hexadecimal form. |
-| `include` | query | array of enum `counts` | no | none | Comma-separated expansion names; unlisted values are invalid. |
+| `include` | query | array of enum `counts` | no | none | Comma-separated expansion names; unlisted values are invalid. counts adds counts.labels, counts.roles and counts.events. counts.labels is exact when the registry holds at most 10,000 labels under its name, and null otherwise. counts.events is the stored event count, exact with no cap, on the current position. On a historical at it is exact up to 10,000 events and null above. |
 | `at` | query | string | no | none | Decimal Unix seconds, RFC 3339 timestamp, or opaque meta.as_of_token selecting a supported snapshot. |
 | `finality` | query | enum Finality | no | `latest` | Snapshot finality; latest is the default. |
 | `cursor` | query | string | no | none | Opaque continuation token. It binds the route anchor, filters and ordering; current-state and history cursor rules differ as described above. |
@@ -5218,19 +5508,29 @@ For a registrar lease first identified by a later readable observation, registra
   `SourceManifestUpdated` payloads recorded during that admission to establish the
   registry role. The retained declaration identity and address must match; later re-admission neither changes
   an older interval's role nor fills the gap between admissions.
-  `counts.labels` is the total of the labels route below for the registry's
-  representative pointing name: the name `name` selects, the earliest name
-  whose current subregistry pointer targets the registry. Labels the registry
-  holds under another name that also points at it are not counted. It is `0`
-  when no name points at the registry. `counts.events` is present only with
+  `counts.labels` is present only with `include=counts` and is the total of
+  the labels route below for the registry's representative pointing name: the
+  name `name` selects, the earliest name whose current subregistry pointer
+  targets the registry. Labels the registry holds under another name that also
+  points at it are not counted. It is `0` when no name points at the registry.
+  It is read from the label count Project stores for that name, and is exact
+  when the registry holds at most 10,000 labels under it and `null` otherwise.
+  `counts.events` is present only with
   `include=counts` and counts the product-visible events the contract emitted
-  on this chain up to the selected position, in any namespace. For an ENSv2
+  on this chain up to the selected position, in any namespace. On the current
+  position it is the projection's stored [event count](projections.md#event-counts),
+  exact with no cap. On a historical `at` it counts the contract's events
+  through the selected block instead: exact up to 10,000 events, and `null`
+  above, after the count stops at 10,001. The current position also counts
+  rows, with the same cap, while the stored counts do not describe it or the
+  API's database role cannot read them. For an ENSv2
   registry, whose events are all in `ens`, it equals the `total_count` of
   `GET /v1/events?contract_address=` at the same chain and block: that feed
-  defaults to the `ens` namespace, which is served on one chain. For an address
+  defaults to the `ens` namespace, which is served on one chain. Both read
+  the same stored count on the current position, and both cap a row count
+  alike, so they agree above 10,000 too. For an address
   an operator also admits into another namespace on this chain, the overview
-  counts those events too and the default feed does not. The count reads every
-  event of the contract rather than a projected total. It includes the
+  counts those events too and the default feed does not. It includes the
   registry's root role changes (`RootPermissionChanged` `permission` rows),
   which the feed has listed since they became product history.
   `counts.roles`, also present with `include=counts`, is the exact number of
@@ -5269,9 +5569,10 @@ For a registrar lease first identified by a later readable observation, registra
   `counts.labels` is `null` for a historical selection that differs from the
   current published position. The creation, pointer, reference, role and event
   evidence and `counts.labels` are read on one database snapshot of the captured
-  publication: `counts.labels` finds the registry's representative pointing name
-  there and takes that name's labels-route total, or `0` when no name points at
-  the registry. It describes the same publication as `name`, `parent_registry`,
+  publication: with `include=counts`, `counts.labels` finds the registry's
+  representative pointing name there and takes that name's labels-route total,
+  or `0` when no name points at the registry, and `null` above the registration
+  cap. It describes the same publication as `name`, `parent_registry`,
   `referenced_by` and `meta.as_of`; a publication during the read does not
   affect the response.
 - Status semantics: an unknown registry returns `404 not_found` at every
@@ -5322,11 +5623,15 @@ For a registrar lease first identified by a later readable observation, registra
   `latestOwnerOf` still returns it, while `ownerOf` answers the zero address
   once the expiry passes
   (upstream: .refs/ens_v2/contracts/src/registry/PermissionedRegistry.sol:L338-L354 @ ens_v2@a971bd64).
-  Bigname serves the latest holder, so an expired label counts as held by that
-  owner until its registration is released. Releasing it (`unregister`, which
-  emits `LabelUnregistered`) burns the token and ends the registration
+  Bigname serves the latest holder while the label's registration is not
+  released. A sub-registry label has no grace, so its registration is released
+  at its expiry: from then on it is served with `owner` absent, stays listed
+  and falls under `exclude_owner`, as `ownerOf` answers. A `.eth` label in the
+  ETHRegistry keeps its owner through its grace. Unregistering a label
+  (`unregister`, which emits `LabelUnregistered`) burns the token and ends the
+  registration
   (upstream: .refs/ens_v2/contracts/src/registry/PermissionedRegistry.sol:L196-L207 @ ens_v2@a971bd64),
-  and a released label is not a label of the registry. The two parameters
+  and an unregistered label is not a label of the registry. The two parameters
   cannot be combined. A blank value, empty or
   only whitespace, counts as absent, as for the other optional address
   parameters: `owner=&exclude_owner=<address>` is an `exclude_owner` request and
@@ -5351,10 +5656,13 @@ For a registrar lease first identified by a later readable observation, registra
   linked from a name — holds no servable labels here and returns an empty
   page: the child collection is projected under a parent name, and the root
   name has no child projection.
-- Pagination behavior: standard collection pagination by `display_name`
-  ascending. `page.total_count` is the exact number of labels the owner filter
-  admits, counted before paging; unfiltered, it is the same number as
-  `counts.labels` on the registry route. So `exclude_owner=<address>&page_size=1`
+- Pagination behavior: standard collection pagination by stored name
+  ascending, compared byte by byte, then by child identity, as the `name` sort
+  of `GET /v1/names/{name}/subnames` orders them. `page.total_count` is the
+  exact number of labels the owner filter admits, counted before paging;
+  unfiltered, it is read from the label count Project stores for the
+  registry's name, and equals `counts.labels` on the registry route whenever
+  that count is not `null`. So `exclude_owner=<address>&page_size=1`
   answers whether the registry holds any label that address does not own from
   `total_count` alone. The cursor binds the chain, the registry and the owner
   filter.

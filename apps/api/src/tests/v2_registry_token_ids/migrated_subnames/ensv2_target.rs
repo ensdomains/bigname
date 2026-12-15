@@ -11,7 +11,7 @@ use super::*;
 use alloy_primitives::B256;
 
 const V1: &str = "0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e";
-const PUBLIC_RESOLVER_V2: &str = "0xdc4a563d00f5c3012b699794eb9e13a561be386f";
+const PUBLIC_RESOLVER_V2: &str = "0x744da9061f3bfb2e4fbfbc76d312b590126b471c";
 const DEEP: &str = "deep.child.envoy1084.eth";
 
 /// The child's owner points its ENSv1 registry entry at `resolver`.
@@ -207,21 +207,21 @@ async fn migrated_subname_ensv1_pointer_at_permissioned_resolver_ancestor_stays_
 }
 
 /// A PublicResolverV2 under a retained ENSv1 pointer is not a PermissionedResolver, so the
-/// child stays withheld. Reached through an ENSv1 pointer, its classification is an undeclared
-/// ENSv1 resolver, so the target is unproved.
+/// child stays withheld. The ENSv1 pointer admits its ENSv2 declaration, so it is a supported
+/// resolver, but not a target whose records the mirror projects.
 #[tokio::test]
 async fn migrated_subname_ensv1_pointer_at_public_resolver_v2_stays_unsupported() -> Result<()> {
     let (database, resolver) = retained().await?;
     step(&database, 122, vec![point(PUBLIC_RESOLVER_V2)?], None).await?;
     assert_withheld(
         &detail(&database, CHILD).await?,
-        "ens_v2_path_not_projected",
+        "ens_v2_path_target_not_projected",
     );
     assert_consumers(
         &database,
         false,
         resolver,
-        Some("ens_v2_path_not_projected"),
+        Some("ens_v2_path_target_not_projected"),
     )
     .await?;
     database.cleanup().await

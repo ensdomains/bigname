@@ -29,6 +29,42 @@ completeness over the scope. Without completeness — a block-limited pass, or a
 pass over rotated history before that recovery — a replay updates only what it
 touches and never infers deletion from omission.
 
+<a id="activation-refusal"></a>
+## Activation refusal
+
+a `migration_candidate_identity_effects` row with `effect_kind`
+`activation_refusal`. When the adapters derive an `unwrapped` or
+`unlocked_wrapped` [ENSv1→ENSv2 migration boundary](#migration-boundary), they
+check it before activation and write one such row for a boundary that fails:
+
+- The boundary must name the `.eth` name of its BaseRegistrar token's label and
+  record the BaseRegistrar cleanup transfer. A boundary that does not is
+  refused with the clause
+  `registration of the label's .eth name with a recorded cleanup`.
+- An `unwrapped` boundary must also have its transaction's cleanup proven in
+  the same pass: the holder-to-controller and controller-to-Graveyard
+  BaseRegistrar transfers, the registry reclaim and Graveyard transfer, the
+  resolver and TTL clears the registry emitted, and the ENSv2 mint, token link and role grant
+  ([storage](storage.md#ensv1ensv2-correlation-visibility)). A boundary that
+  fails is refused with the proof clause that failed, or with
+  `cleanup proof evaluated for the boundary` when no proof ran for it.
+  (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L111-L119 @ ens_v2@a971bd64)
+  (upstream: .refs/ens_v2/contracts/src/registry/PermissionedRegistry.sol:L467-L472 @ ens_v2@a971bd64)
+
+No other path is checked before activation. `locked_wrapped`, `locked_child`
+and `emancipated_child` boundaries never get this row, and the identity
+writer's predecessor check is the only one they get
+([architecture](architecture.md)).
+
+These checks do not look at whether the rest of the group is complete. The row
+names the boundary, its correlation ID and the clause. Activation runs over the
+same batch output and emits no
+[migration authority transition](#migration-authority-transition) for a
+correlation ID that a refusal row in that output names, so the boundary is
+stored as a candidate. Activation does not read stored rows. The name serves its
+ENSv2 registration without a migration record
+([API](api-v1.md#refused-ensv1ensv2-migrations)).
+
 ## Admission
 
 the act of authorizing an input. A contract, event, or data
@@ -408,7 +444,7 @@ never merged; `mode`/`source` selects which a route returns.
 
 the manifest label naming which
 protocol deployment generation a source family belongs to (for example
-`ens_v2_sepolia_20261001`), so facts from different deployments of the same
+`ens_v2_sepolia_20261207`), so facts from different deployments of the same
 protocol never mix silently.
 
 ## Deployment profile
@@ -595,7 +631,9 @@ describes the schema-v2 baseline rather than every row that has ever existed.
 an ENSv2 discovery
 edge created when a contract emits `RegistryCreated()`. It makes the emitting
 registry indexable from that event position. It does not assert parent-child
-reachability or attach the registry to a name. `SubregistryUpdated` supplies
+reachability or attach the registry to a name. The registry's resolver pointers
+become `resolver` edges only while it is reachable, which the
+`reachable_from_root` admission of its `resolver` rule records. `SubregistryUpdated` supplies
 that separate relationship. For a registry created through the
 [ENSv1→ENSv2 migration source family](manifests.md#ensv2-migration-family-admission-plan), the
 edge remains ordinary and the watch plan traverses it while a separate
@@ -775,7 +813,8 @@ NameWrapper straight to the Graveyard, the cleanup transfer itself, admitted
 for a name registered straight into the NameWrapper because its controller
 grant is a registrar lifecycle event of the lease positioned before the
 cleanup. The
-Sepolia profile also indexes the numeric BaseRegistrar lifecycle events.
+Sepolia profile also indexes every numeric BaseRegistrar lifecycle event, and the
+Mainnet profile each one no admitted controller event covers.
 (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L382-L395 @ ens_v1@91c966f)
 (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L128-L150 @ ens_v2@a971bd6)
 (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L92-L121 @ ens_v2@a971bd6)
@@ -831,7 +870,10 @@ path's earlier `NameUnwrapped` closes the wrapper binding and reactivates that
 registrar position. The `locked_wrapped` path resolves its wrapper predecessor
 immediately before the boundary. Zero or multiple matching predecessors are
 integrity errors; it never ranks candidates. A genuine zero is corruption because both entries require a transferable live ENSv1 token.
-For registrar-token `unwrapped`, [issue #822](https://github.com/ensdomains/bigname/issues/822) currently makes otherwise valid input present a false zero when Interpret tries to commit activation, so production refuses before Project; the repair must resolve the predecessor rather than admit zero, then apply the exact-cleanup rule above.
+For registrar-token `unwrapped`, Interpret activates the boundary only when the
+adapters prove the transaction's cleanup in the same pass. An unproven boundary
+stays a candidate with an [activation refusal](#activation-refusal), so it never
+reaches the predecessor check and its batch commits.
 If the deployment profile had not materialized the registrar identity before
 the unwrap, the exact following BaseRegistrar transfer confirms the fallback
 identity with a binding effective from `NameUnwrapped`; it is therefore still
@@ -857,8 +899,11 @@ boundary, as it does through renewals and the
 [premigration reservation](#premigration-reservation); `migrated_at` records the
 boundary itself. A migrated name with no ENSv1 registrar lease, such as a
 subname, has no lease to continue and starts its registration at the ENSv2
-grant. Only a release followed by a new registration starts a new registration
-time (see [`registered_at`](api-v1.md#naming-dictionary)).
+grant. A boundary kept as a candidate by an
+[activation refusal](#activation-refusal) continues nothing: the name serves the
+ENSv2 registration's own time as `registered_at` and has no `migrated_at`. Only a
+release followed by a new registration starts a new registration time (see
+[`registered_at`](api-v1.md#naming-dictionary)).
 
 ## Migration expiry jump
 
@@ -910,13 +955,26 @@ group](#migration-correlation-group) whose path-specific evidence and derived
 rows are fully assembled before visibility is decided. An authority-boundary
 group has exactly one self-sufficient `MigrationApplied`, one
 `surface_binding_transition` effect, one shared correlation ID, and one
-existing successor binding. A non-boundary group is complete when its existing
+existing successor binding. A registrar-token `unwrapped` boundary group also
+needs its transaction's cleanup proof from the same pass and no
+[activation refusal](#activation-refusal). A non-boundary group is complete when its existing
 correlator has emitted the dependent rows for the matched renewal, cleanup,
 controller, historical, or registry-creation envelope; it emits no transition.
 A row carrying several correlation IDs is complete only when every referenced
 group is complete. Completeness never reconstructs evidence, widens a selector,
 or turns ordinary factory, reservation, or registration evidence into a
 migration boundary.
+
+<a id="implied-lease"></a>
+## Implied lease
+
+the BaseRegistrar lease of an ENSv1 `.eth` second-level name selected through a
+[registry-only handoff](#registry-only-handoff) that records no lease, or in the
+ownerless-registry profile once its registry owner is zero. The implied lease is
+the resource of the name's latest own registrar lifecycle row at or after its first
+current-registry record, and the lifecycle composes the registration on it
+(`docs/projections.md`, registry-only bindings). A name the January 2020 registrar
+migration moved has such a row from the migration's own numeric `NameRegistered`.
 
 ## Independently admitted event
 
@@ -1481,6 +1539,11 @@ pushes registrar expiry into NameWrapper by adding NameWrapper as an ENSv1
 registrar controller and removing it again within the same call
 (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registrar/ETHRenewerV1.sol:L107 @ ens_v2_sepolia_20260629@ccaeb58)
 (upstream: .refs/ens_v2_sepolia_20260629/contracts/src/registrar/ETHRenewerV1.sol:L111 @ ens_v2_sepolia_20260629@ccaeb58).
+It moves the NameWrapper expiry only for a lease that is live at that block. A
+name in grace keeps its NameWrapper expiry, because `NameWrapper.renew` writes
+only after `BaseRegistrar.ownerOf` answers
+(upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L318-L330 @ ens_v1@91c966f)
+(upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L71-L76 @ ens_v1@91c966f).
 Any code that treats the ENSv1 controller set as static, or `ControllerAdded`
 as a rare governance event, is wrong once this is live.
 
@@ -2059,6 +2122,16 @@ or changes neither input. The phase runner owns validation of the durable phase
 marker and its range. Interpret validates only the normalized replay evidence
 and rejects malformed, wrong-arm, wrong-name, or wrong-binding evidence.
 
+## Required redo
+
+an explicit redo that the phase runner, manifest synchronization or Interpret
+records on a phase's `chain_phase_state` row because work the phase already did
+became invalid, for example after a reorg orphans readable blocks. Its
+`last_error` marks it as the runner's own work with a `required downstream redo`
+prefix. An operator redo is one begun with `phase-runner redo`. [Phase
+state](phase-state.md) lists the row states of both and the statements that
+write them.
+
 ## Preimage observation / label preimage
 
 learning the human-readable string
@@ -2188,6 +2261,9 @@ normalization, or whose bytes do not decode as text, leaves the placeholder; a
 rendered name never takes the escape [non-name form](#non-name-form). `name`
 and `display_name` carry the same rendered name. No stored projection holds it,
 so an imported preimage changes it on the next read without a new publication.
+On name detail, subnames, and lookup, a label that the request itself spells as
+text also reads as that text, since the request proves it
+([name inputs](api-v1.md#name-inputs)).
 A surface that stores its raw bytes is served under its stored name instead.
 See [storage](storage.md#name-identity-and-raw-evidence) and
 [name inputs](api-v1.md#name-inputs).
@@ -2272,8 +2348,9 @@ node other than the root is a `NewOwner` from its parent
 Project records `old` for a name on the ENSv1
 [authority epoch](#authority-epoch) arm when the 2017 registry recorded an
 owner for the node and no current-registry ownership record has been observed,
-and `current` otherwise. The API serves `old` as `authority=ens_v0`. An ENSv1
-registry child with no name surface, which has no selected arm, serves its
+and `current` otherwise. The API serves `old` as `authority=ens_v0`, except on a
+`.eth` second-level name with no BaseRegistrar row and no live ENSv2 entry, which
+has a record and no registration and serves no `authority`. An ENSv1 registry child with no name surface, which has no selected arm, serves its
 node's generation the same way: `ens_v0` for `old`, `ens_v1` for `current`.
 The first current-registry `NewOwner` or `Transfer` for the node is its
 [registry fallback handoff](#registry-fallback-handoff) and makes the name
@@ -2281,7 +2358,7 @@ The first current-registry `NewOwner` or `Transfer` for the node is its
 The root is always `current`, because the current registry's constructor
 writes the root record without an event
 (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L23-L26 @ ens_v1@91c966f).
-Registry generation never changes which arm is selected, how registration,
+Apart from that name, registry generation never changes which arm is selected, how registration,
 control or permission handles are derived, or verified-read admission, which
 keeps reading the stored `ens_v1` arm. It is unrelated to the ENSv1→ENSv2
 migration that `migrated_at` and `is_migrated` describe.
@@ -2627,7 +2704,11 @@ resolver
 (upstream: .refs/ens_v1/contracts/universalResolver/RegistryUtils.sol:L25-L38 @ ens_v1@91c966f)
 (upstream: .refs/ens_v1/contracts/universalResolver/AbstractUniversalResolver.sol:L63-L88 @ ens_v1@91c966f).
 This path does not turn the ancestor into the name's declared exact resolver
-and has no live/indexed comparison.
+and has no live/indexed comparison. A `source=auto` records read does not take
+it for an ENSv1 registry clear, a `.eth` name whose `authority` is `ens_v1` or `ens_v0` and whose
+latest observed ENSv1 pointer write set the pointer to zero. That read answers
+`not_found` from the index
+([records route](api-v1-routes.md#ensv1-registry-clear-on-an-auto-read)).
 
 ## Universal Resolver cutover
 
@@ -2662,7 +2743,7 @@ composes every name again
 reference lists the other
 [manifest reads](api-v1.md#manifest-reads-and-the-publication) the set bounds.
 An admitted chain therefore reads as cut over for its whole retained history. On Sepolia that includes the blocks before the managed
-proxy moved to UniversalResolverV2 at `11821680`
+proxy moved to the 2026-12-07 redeploy's UniversalResolverV2 at `12287625`
 ([known divergence](upstream.md#known-divergences)). Mainnet is cut over
 because its profile admits the official 2026-10-02 ENSv2 deployment, including
 the blocks before the DAO proposal points the client-facing proxy at ENSv2
@@ -2761,8 +2842,8 @@ Project's publication of current state directly from the
 changed keys, undo journal and marker together. Rebuilds can group older work
 blocks into bounded ranges; reads remain unavailable until the marker is live.
 
-The families carry labels F1 to F16, used in the difference lists, the table
-comments and the reducers' module headers; F10, the retired resolver alias
+The families carry labels F1 to F18 and F20, used in the difference lists, the
+table comments and the reducers' module headers; F10, the retired resolver alias
 tables, is unused. Each label names these tables and
 the reducer under `crates/project/src/families/` that writes them:
 
@@ -2785,6 +2866,9 @@ the reducer under `crates/project/src/families/` that writes them:
 | F14, address-to-record association | `project_address_record_node_index`, `project_address_record_id_index` | `derived.rs` |
 | F15, name summary | `project_name_summary` | `derived/summary.rs` |
 | F16, ENSv2 registry entries | `project_ens_v2_entry_owner`, `project_ens_v2_registry_parent` | `ens_v2_registry.rs` |
+| F17, child listing | `project_child_listing`, `project_child_listing_count`, `project_child_preimage_watermark` (shared with F18) | `derived/children.rs`, `derived/children/sources.rs` |
+| F18, address listing | `project_address_listing` | `derived/address_listing.rs` |
+| F20, event counts | `project_event_count` | `event_counts.rs` |
 
 ## Family marker
 
@@ -2924,15 +3008,18 @@ each have composed. It runs before the rebuild's first generation above the
 switch point, at the block the last range left the [family
 marker](#family-marker) on, in chunks of up to 1,000 keys, each a transaction
 of its own that counts as one block of the run's budget. Its beginning lists
-the names to compose once, in `project_compose_name_work`. Its five streams run
+the names to compose once, in `project_compose_name_work`. Its eight streams run
 in order. In the names stream one or more workers, each on a database
 connection of its own, claim the listed names no chunk has composed yet and
 compose them side by side, so no name is composed twice and none is skipped
-whatever the worker count. The record node and record id streams compose the
-address record indexes. The lookup inventories stream composes the record
-inventory of each resource a composed name serves. The last stream builds the
-address history catalogue once, in partitions that are each a transaction and a
-block of the budget. The worker count does not change any row the pass writes.
+whatever the worker count. The leads stream then decides each address listing
+group's registration lead, which no names chunk can see whole. The child
+listing parents stream composes the child listings. The record node and record
+id streams compose the address record indexes. The lookup inventories stream
+composes the record inventory of each resource a composed name serves. The event
+count stream builds the stored event counts once, and the last stream builds the
+address history catalogue once, each in partitions that are each a transaction
+and a block of the budget. The worker count does not change any row the pass writes.
 The [repair record](#repair-record) is
 `composing` while it runs and records its stream, cursor and chunk count, so a
 run that stops resumes it. It ends with one marker journal row

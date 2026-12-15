@@ -899,13 +899,7 @@ async fn v2_null_exact_resolver_auto_and_verified_execute_universal_resolver() -
         "0x0000000000000000000000000000000000000def",
     )
     .await?;
-    append_name_resolver_input(
-        &database,
-        "ens",
-        "alice.eth",
-        "0x0000000000000000000000000000000000000000",
-    )
-    .await?;
+    drop_name_resolver_inputs(&database, "alice.eth").await?;
 
     let executed_address = "0x0000000000000000000000000000000000000e0e";
     let (rpc_url, rpc_handle) = spawn_primary_name_mock_rpc(vec![
@@ -1062,13 +1056,7 @@ async fn assert_null_resolver_route_flip_is_stale(source: &str) -> Result<()> {
         "0x0000000000000000000000000000000000000def",
     )
     .await?;
-    append_name_resolver_input(
-        &database,
-        "ens",
-        "alice.eth",
-        "0x0000000000000000000000000000000000000000",
-    )
-    .await?;
+    drop_name_resolver_inputs(&database, "alice.eth").await?;
 
     let (rpc_url, rpc_handle) =
         spawn_primary_name_mock_rpc(vec![resolution_basenames_l1_addr60_response(
@@ -2128,8 +2116,8 @@ async fn v2_ownerless_event_linked_resolver_serves_indexed_records() -> Result<(
             payload["data"]["resolver"]["address"],
             json!("0x0000000000000000000000000000000000000abc")
         );
-        assert_eq!(payload["data"]["registration_id"], Value::Null);
         if uri.contains("/records") {
+            assert_eq!(payload["data"]["registration_id"], Value::Null);
             assert_eq!(payload["meta"]["source"], json!("indexed"));
             assert_eq!(
                 payload["data"]["records"]["text:description"],
@@ -2140,10 +2128,24 @@ async fn v2_ownerless_event_linked_resolver_serves_indexed_records() -> Result<(
                 json!("inventory_not_available")
             );
         } else {
+            // The cleared registry record leaves the BaseRegistrar lease standing, so the name
+            // serves that lease's registration (docs/projections.md, ownerless registry profile).
+            // The records route carries no registration fields.
             assert_eq!(
-                payload["data"]["status"],
-                json!("unregistered")
+                payload["data"].get("registration_id"),
+                Some(&json!("00000000-0000-0000-0000-000000002200")),
+                "ownerless exact-name payload serves its lease: {payload}"
             );
+            assert_eq!(
+                payload["data"].get("status"),
+                Some(&json!("active")),
+                "{payload}"
+            );
+            assert_eq!(payload["data"]["registered_at"], json!("1704164645"), "{payload}");
+            assert_eq!(payload["data"]["expires_at"], json!("1798859045"), "{payload}");
+            assert_eq!(payload["data"]["grace_ends_at"], json!("1806635045"), "{payload}");
+            assert_eq!(payload["data"]["ens_v1"]["expires_at"], json!("1798859045"), "{payload}");
+            assert_eq!(payload["data"]["authority"], json!("ens_v1"), "{payload}");
             assert!(
                 payload["data"].get("token_id").is_none(),
                 "ownerless exact-name payload must not imply token control: {payload}"
@@ -2162,7 +2164,7 @@ async fn v2_ownerless_event_linked_resolver_serves_indexed_records() -> Result<(
     )
     .await?;
     let lookup_record = &lookup["data"][0]["record"];
-    assert_eq!(lookup_record["status"], json!("unregistered"));
+    assert_eq!(lookup_record.get("status"), Some(&json!("active")), "{lookup}");
     assert!(
         lookup_record.get("token_id").is_none(),
         "ownerless batch lookup must not imply token control: {lookup}"
@@ -2995,7 +2997,20 @@ async fn seed_unknown_resolver_inputs(database: &TestDatabase, writes: &[Value])
         "ens_v1",
     )
     .await?;
-    // A dynamic resolver family is known, but no retained upgrade identifies its implementation.
+    // An ENSv1 name points at a resolver that an ENSv2 registry edge also reaches. No declaration
+    // and no retained upgrade identify it, so it is an undeclared ENSv1 resolver.
+    let v1_payload = json!({"contracts":[]});
+    let v1_manifest:i64=sqlx::query_scalar("INSERT INTO manifest_versions (manifest_version, namespace, source_family, chain_id, deployment_label, rollout_status, normalizer_version, file_path, manifest_payload) VALUES (1,'ens','ens_v1_resolver_l1',$1,'api-test','active','test','test/ens/undeclared-v1-resolver.toml',$2) RETURNING manifest_id")
+        .bind(CHAIN).bind(&v1_payload).fetch_one(&database.pool).await?;
+    seed_fixture_manifest_update(
+        &database.pool,
+        v1_manifest,
+        CHAIN,
+        "ens",
+        "ens_v1_resolver_l1",
+        &v1_payload,
+    )
+    .await?;
     let manifest_payload = json!({"contracts":[],"resolver_implementations":[]});
     let manifest:i64=sqlx::query_scalar("INSERT INTO manifest_versions (manifest_version, namespace, source_family, chain_id, deployment_label, rollout_status, normalizer_version, file_path, manifest_payload) VALUES (1,'ens','ens_v2_resolver_l1',$1,'api-test','active','test','test/ens/dynamic-resolver.toml',$2) RETURNING manifest_id")
         .bind(CHAIN).bind(&manifest_payload).fetch_one(&database.pool).await?;
@@ -3132,7 +3147,7 @@ async fn v2_get_name_records_withholds_values_from_unsupported_inventory() -> Re
     );
     let refused = json!({
         "status": "unsupported",
-        "unsupported_reason": "resolver_implementation_unknown"
+        "unsupported_reason": "resolver_not_declared"
     });
     assert_eq!(
         payload["data"]["records"],
@@ -3163,7 +3178,7 @@ async fn v2_get_name_records_default_set_refuses_unsupported_inventory() -> Resu
     // Retained entries are not answers: each default key carries the row's reason, no value.
     let refused = json!({
         "status": "unsupported",
-        "unsupported_reason": "resolver_implementation_unknown"
+        "unsupported_reason": "resolver_not_declared"
     });
     assert_eq!(
         payload["data"]["records"],
@@ -3653,7 +3668,18 @@ async fn v2_subname_collections_filter_orphaned_observations_and_surfaces() -> R
             .collect::<Vec<_>>(),
         vec!["alpha.parent.eth"]
     );
-    assert_eq!(page.summary.child_count, 1);
+    let summaries = bigname_storage::load_children_current_summaries(
+        &database.pool,
+        std::slice::from_ref(&parent_logical_name_id),
+    )
+    .await?;
+    assert_eq!(
+        summaries
+            .iter()
+            .map(|summary| summary.child_count)
+            .collect::<Vec<_>>(),
+        vec![1]
+    );
 
     database.cleanup().await?;
     Ok(())
@@ -4695,7 +4721,7 @@ async fn v2_name_payload_without_inventory(uri: &str) -> Result<Value> {
 
 
 // Sepolia's root registry registers `reverse` and points it at the ENSv1 mirror resolver
-// (upstream: .refs/ens_v2_sepolia_20261001/contracts/deploy/01_ReverseMirror.ts:L30-L42 @ ens_v2_sepolia_20261001@07e55a05).
+// (upstream: .refs/ens_v2_sepolia_20261207/contracts/deploy/01_ReverseMirror.ts:L29-L41 @ ens_v2_sepolia_20261207@2d1a5f27).
 const REVERSE_MIRROR: &str = "0x0000000000000000000000000000000000000f10";
 
 #[derive(Clone, Copy)]
@@ -5102,8 +5128,9 @@ async fn v2_get_subnames_sorts_by_timestamps_and_binds_cursors_to_sort_and_order
     .await?;
     assert_eq!(
         v2_subname_names(&payload),
-        vec!["alpha.parent.eth", "beta.parent.eth", "gamma.parent.eth"],
-        "descending timestamp order lists rows without an expiry last"
+        vec!["alpha.parent.eth", "gamma.parent.eth", "beta.parent.eth"],
+        "descending timestamp order is the ascending order reversed, ties included, so rows \
+         without an expiry are last"
     );
 
     let payload = v2_subnames_payload_for_database(
@@ -5122,7 +5149,7 @@ async fn v2_get_subnames_sorts_by_timestamps_and_binds_cursors_to_sort_and_order
     .await?;
     assert_eq!(
         v2_subname_names(&payload),
-        vec!["alpha.parent.eth", "beta.parent.eth", "gamma.parent.eth"]
+        vec!["alpha.parent.eth", "gamma.parent.eth", "beta.parent.eth"]
     );
 
     let payload = v2_subnames_payload_for_database(
@@ -5150,7 +5177,7 @@ async fn v2_get_subnames_sorts_by_timestamps_and_binds_cursors_to_sort_and_order
     }
     assert_eq!(
         registered_walk,
-        vec!["alpha.parent.eth", "beta.parent.eth", "gamma.parent.eth"]
+        vec!["alpha.parent.eth", "gamma.parent.eth", "beta.parent.eth"]
     );
 
     for uri in [
@@ -5284,7 +5311,7 @@ async fn v2_get_subnames_include_expired_false_omits_past_expiry_rows() -> Resul
     .await?;
     assert_eq!(
         v2_subname_names(&payload),
-        vec!["alpha.parent.eth", "beta.parent.eth", "gamma.parent.eth"]
+        vec!["alpha.parent.eth", "gamma.parent.eth", "beta.parent.eth"]
     );
 
     let payload = v2_subnames_payload_for_database(
@@ -6143,6 +6170,7 @@ async fn v2_subname_filtered_totals_match_every_page_and_fixed_expiry_time() -> 
         &filter,
         None,
         1,
+        None,
     )
     .await?;
     let next = bigname_storage::load_children_current_page_filtered(
@@ -6151,6 +6179,7 @@ async fn v2_subname_filtered_totals_match_every_page_and_fixed_expiry_time() -> 
         &filter,
         first.next_cursor.as_ref(),
         1,
+        None,
     )
     .await?;
     assert_eq!(first.total_count, next.total_count);

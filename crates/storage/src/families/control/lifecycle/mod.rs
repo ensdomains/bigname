@@ -19,6 +19,7 @@ mod admission;
 mod canonical;
 mod control;
 mod expiry;
+mod graveyard;
 mod laterals;
 mod load;
 pub mod membership;
@@ -26,6 +27,7 @@ mod policy;
 mod select;
 mod served;
 mod tombstone;
+mod unleased;
 pub mod view;
 
 use std::{collections::BTreeMap, sync::Arc};
@@ -276,5 +278,9 @@ pub(crate) fn staged_as_own(facts: &NameFacts, event: &rows::LifecycleEvent) -> 
     served::authority_of(facts).staged_name(event) == admission::StagedName::Ours
 }
 
+#[cfg(test)]
+mod implied_lease_tests;
+#[cfg(test)]
+mod never_registered_tests;
 #[cfg(test)]
 mod place_tests;

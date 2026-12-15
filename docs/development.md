@@ -89,7 +89,10 @@ report on the commit, and no pull request is needed.
 - The run restores the caches `main` saved and saves no cache entry of its own.
   The repository's 10 GB cache limit would otherwise evict `main`'s entries.
 - The Rust source size ratchet compares allowances against the commit where the
-  branch left `main`, the merge base, because a push has no base branch.
+  branch left `main`, a `release/` branch or a `hotfix/` branch, whichever is
+  nearest, because a push has no base branch.
+- A push to a `release/` branch keeps the shape of a push to `main`: the warm
+  and artifact steps run and the tests do not.
 - No branch ruleset covers `ci/` branches, so they can be pushed and deleted
   freely. Delete the branch once its run has been recorded.
 
@@ -135,11 +138,19 @@ Tests have time limits:
 - `cargo nextest` kills a test that runs for 12 minutes and reports it as
   `TIMEOUT`, which fails the run. The limit is the default profile's
   `slow-timeout` in `.config/nextest.toml`.
-- `cargo test` has no per-test limit. CI gives the core suite's run step 20
-  minutes. In the log of a run cut off there, a test that never finished has a
-  "has been running for over 60 seconds" line and no result line.
+- `cargo test` has no per-test limit. CI runs the core suite as two entries
+  and gives each one's run step 20 minutes. `core-arms` runs only the test in
+  `crates/storage/src/history/resolver_arm_equivalence_tests.rs`, and `core`
+  runs every other test except the largest locked-controller replays in
+  `crates/adapters/src/schema_v2/tests/migration/locked_controller_replays.rs`.
+  Those run in their own job, `test (locked-controller replays)`, on every pull
+  request and in the merge queue. In the log of a run cut off at that limit, a
+  test that never finished has a "has been running for over 60 seconds" line
+  and no result line.
 
-On CI the slowest test takes under 4 minutes.
+In the core suite on CI, the test `core-arms` runs takes about 7 minutes. The
+`core` entry's `cargo test` step takes about 10 to 18 minutes, depending on
+the runner.
 
 The CI jobs for the core, API and phase-runner suites record where a stalled
 test stopped, before a limit ends it:
@@ -153,6 +164,35 @@ test stopped, before a limit ends it:
 - The PostgreSQL service runs with `log_lock_waits=on`. Its log, which GitHub
   prints when the job ends, names every lock wait longer than one second with
   the sessions that hold the lock.
+
+## Fixture logs must reach interpretation
+
+The schema-v2 adapter drops an event log that no admitted manifest event
+selects, and records nothing. A fixture log encoded under the wrong event
+signature, or emitted by an address the batch never admits, would leave a test
+checking a smaller batch than the one it builds. Tests therefore fail on such a
+log:
+
+- In-process batches go through `bigname_test_support::fixture_logs`
+  (`interpret_checked`, `prepare_checked`) or, in the adapters crate, through
+  `interpret_test_batch` and its siblings.
+- Batches the Interpret engine runs against a test database are checked inside
+  `Engine::run_batch`. Only test builds compile that check: `bigname-interpret`
+  enables it under `cfg(test)` or its `test-support` feature, which only
+  dev-dependencies turn on.
+- A log that was recorded as a decode skip, for example one logged before its
+  emitter's same-batch discovery admission, passes.
+- A test that drops a log on purpose names it with `allow_unmatched` and gives
+  the reason. That scope covers batches on the test's thread, including engine
+  runs under a current-thread `#[tokio::test]`. `allow_unmatched_in` covers
+  every batch the engine runs against one test database, on any thread. An
+  allowance that matches no dropped log fails the test.
+
+The check mirrors the adapter's event selection. Every adapters fixture batch
+also compares the static selection with the real selector, so a change there
+that the mirror misses fails CI. The admissions the adapter opens inside a
+batch are mirrored by hand (`Replay::new` in
+`crates/test-support/src/fixture_logs.rs`).
 
 ## Bootstrap migration hygiene
 

@@ -10,6 +10,8 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 
+pub mod fixture_logs;
+pub mod sepolia_profiles;
 mod statement_count;
 mod test_hook_registry;
 #[cfg(test)]

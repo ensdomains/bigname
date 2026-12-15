@@ -165,6 +165,11 @@ is `bigname-phase-runner`, so a later import updates the same dashboard.
 | Exporter health | Whether Prometheus can scrape the runner and whether the latest read of PostgreSQL state succeeded. |
 | RPC chain check | `phase_runner_rpc_chain_id{chain,source}` is the chain id each RPC endpoint reported to its latest [RPC chain check](../deployment.md#rpc-chain-check), or `-1` when none could be read; hydration URLs use `source="hydration"`, which they share with a configured source of that key. `phase_runner_rpc_chain_mismatch{chain,source}` is `1` once an Ingest or Live source failed the check during the run; a failed Verify reference shows as a failed Verify phase instead. |
 
+`phase_runner_walk_index_capacity_blocked{chain}` is `1` while the chain's rebuild of the
+indexes the [walk index set](../../ops/walk-index-set/README.md#the-phase-runners-rebuild)
+scripts drop waits for storage capacity before Project, and `0` otherwise. It is not on a
+dashboard panel.
+
 ## Ingest RPC traffic
 
 Three counters cover only the JSON-RPC traffic the shared Ingest and Live
@@ -194,6 +199,80 @@ diagnose them on their own. Lowering the in-flight limit or batch size can
 help rate limits and load-related timeouts; it does nothing for a genuine
 reorg.
 
+## Interpret inconsistent-log skips
+
+`phase_runner_interpret_inconsistent_log_skips_total{chain,site}` counts the
+event logs committed Interpret batches skipped because the log, from an
+emitter no manifest declares, contradicts itself or the emitter's own earlier
+logs. `site` names the failed check, as listed under
+[table ownership](../storage.md#table-ownership): `label_hash_mismatch`,
+`transfer_batch_length_mismatch`, `token_resource_conflict`,
+`token_resource_ambiguous` or `token_regenerated_without_predecessor`. A
+retried batch or a redo counts its skips again, so compare the rate with the
+phase's mode. The counter has no dashboard panel or paging rule yet.
+
+Each skip also writes one `interpret_decode_skips` row and logs one warning,
+`skipped an inconsistent event log from an emitter no manifest declares`, with
+the chain, block, transaction, log index, emitter, source family and site.
+Interpret keeps going, and the skipped log changes no name. A rising rate from
+one emitter means that contract keeps emitting such logs. Read the rows by
+emitter with:
+
+```sql
+SELECT emitting_address, split_part(decode_context, ':', 1) AS check_name, count(*)
+FROM interpret_decode_skips
+WHERE decode_context LIKE 'inconsistent %'
+GROUP BY emitting_address, check_name
+ORDER BY count(*) DESC;
+```
+
+## Unproven ENSv1→ENSv2 migrations
+
+Interpret keeps an unwrapped or unlocked wrapped ENSv1→ENSv2 migration boundary
+a candidate when a check refuses it, and writes one refusal row for it
+([activation refusal](../glossary.md#activation-refusal)). Interpret keeps going.
+The name serves its ENSv2 registration with no ENSv1→ENSv2 migration record
+([API](../api-v1.md#refused-ensv1ensv2-migrations)).
+
+Locked wrapped and child ENSv1→ENSv2 migration boundaries are not checked
+before activation and never get a refusal row
+([architecture](../architecture.md)).
+
+The `clause` values are listed under
+[ENSv1→ENSv2 correlation visibility](../storage.md#ensv1ensv2-correlation-visibility).
+
+`phase_runner_interpret_migration_activation_refusals_total{chain,clause}`
+counts the refusal rows committed Interpret batches wrote, by the refusing
+clause. A retried batch or a redo counts its refusals again, so compare the rate
+with the phase's mode. The counter has no dashboard panel or paging rule yet.
+
+Interpret also logs a warning,
+`unwrapped ENSv1→ENSv2 migration boundary stays a candidate without its cleanup proof`,
+with the chain, block, transaction, name and `clause`, each time the unwrapped
+cleanup proof refuses a boundary. A batch that Interpret runs again logs it
+again. A refusal with the clause `cleanup proof evaluated for the boundary`, or
+with the clause `registration of the label's .eth name with a recorded cleanup`,
+logs no warning: read those from the counter or the rows.
+
+List the refusal rows on readable blocks by clause with:
+
+```sql
+SELECT effect.chain_id, effect.proposed_effect ->> 'clause' AS clause, count(*)
+FROM migration_candidate_identity_effects effect
+JOIN chain_lineage lineage
+  ON lineage.chain_id = effect.chain_id
+ AND lineage.block_number = effect.block_number
+ AND lineage.block_hash = effect.block_hash
+WHERE effect.effect_kind = 'activation_refusal'
+  AND lineage.canonicality_state IN ('canonical', 'safe', 'finalized')
+GROUP BY effect.chain_id, clause
+ORDER BY count(*) DESC;
+```
+
+A clause that grows with ordinary ENSv1→ENSv2 migrations names a shape the
+proof does not yet model. Read the names behind it from
+`proposed_effect ->> 'logical_name_id'`.
+
 ## Served lag
 
 Two gauges measure how far the newest data the API could serve trails the
@@ -211,14 +290,18 @@ ops dashboards tracked in Linear TYR-34.
   `phase_runner_redo_in_progress` reports active repairs separately. The
   publication gauge is not expected to return to zero.
 - `phase_runner_served_lag_blocks{chain}` is the newest observed
-  execution-client head minus that publication block. It is the only one of
-  the two expected to return to zero. A non-zero value means the newest
-  publication is that many blocks behind the newest block the runner has seen.
-  Because the API stops serving a chain once its publication trails the stored
-  head by more than `BIGNAME_API_PUBLICATION_LAG_TOLERANCE_BLOCKS` (one block by
-  default), a value above that tolerance usually means readers are getting
-  stale-data errors, not old answers. The Project latency target
-  (Linear TYR-36) requires this gauge to return to zero every normal block.
+  execution-client head minus that publication block. A non-zero value means
+  the newest publication is that many blocks behind the newest block the runner
+  has seen. It includes the configured
+  [Live publication lag](../deployment.md#live-publication-lag) N, so at steady
+  state it reads N, and 0 when no lag is set. Read it against N, not against
+  the API's `BIGNAME_API_PUBLICATION_LAG_TOLERANCE_BLOCKS`. That tolerance
+  compares the publication with the stored head, and the stored head lags by N
+  too, so the API keeps serving while this gauge reads N. A value above N
+  means Project or the head itself is behind, and readers may get stale-data
+  errors once the publication trails the stored head by more than the
+  tolerance. The Project latency target (Linear TYR-36) requires this gauge to
+  return to N, or to zero without a lag, every normal block.
 
 `-1` on either gauge means unavailable, never healthy or caught up. The lag
 reads `-1` when either side is missing, and also when the observed head is below
@@ -442,10 +525,12 @@ not a stall, and the runner continues through runs that only compose.
 On a mainnet-sized corpus `BignamePhaseRunnerHeartbeatStale` can fire once as
 the pass begins, because the batch that begins it also lists every name to
 compose in the same transaction. It clears when that batch ends and needs no
-action. The lookup inventories stream, `compose_stream` 4, runs after the
-record id stream and before the last one. In the last stream, `compose_stream` 3, the cursor names the history
-catalogue build's step and partition, and the runner logs each partition it
-commits with its time. A partition longer than the heartbeat threshold fires
+action. The streams then run in this order: the address listing leads
+(`compose_stream` 7), the child listing parents (5), the record nodes (1), the
+record ids (2), the lookup inventories (4), the event counts (6) and last the
+history catalogue build (3). In the leads, event count and catalogue streams
+the cursor names the step and partition, and the runner logs each partition it
+commits with its rows and time. A partition longer than the heartbeat threshold fires
 the same alert. Raise
 `BIGNAME_PHASE_RUNNER_PROJECT_FAMILIES_COMPOSE_BLOCK_SPANS` or
 `BIGNAME_PHASE_RUNNER_PROJECT_FAMILIES_COMPOSE_KEY_PARTITIONS` for the next
@@ -455,12 +540,47 @@ journal is a data-integrity error to investigate, not an instruction to edit
 markers or silently discard it. Follow the recovery runbook for operator redo
 or rebuild.
 
+A block whose value PostgreSQL cannot store stops that chain once instead of
+retrying ([projections](../projections.md#publication-and-resumption)). It
+pages through `BignamePhaseFailed`. The runner logs
+`chain supervisor stopped after a terminal error`, and
+`chain_phase_state.last_error` on the chain's `project` row ends with
+PostgreSQL's message:
+
+- `unsupported Unicode escape sequence` or
+  `invalid byte sequence for encoding "UTF8": 0x00` for a NUL byte. Text
+  record and reverse name reads no longer produce these: a NUL in a read
+  value is a failed hydration read, counted in `hydration_failures` or
+  `attempt_failures`, and the block publishes
+- `index row size … exceeds btree version 4 maximum …` or
+  `index row requires … bytes, maximum size is …` for an oversized record key.
+
+The runner stays up after this stop, even when the chain was its only one. It
+keeps serving its metrics, the chain's row stays `failed`, and there is no
+restart loop and nothing to silence. On a runner with several chains the others
+keep running. Once a build that handles the value is deployed, stop the runner
+and start that build. The stop exits 0, because the failure was already
+reported. With no chain left running the runner also logs this line:
+
+```text
+no chain is running, and the runner serves its metrics until it is stopped
+```
+
+The stopped chain's last publication is kept, and the API serves it only while
+it is within the
+[publication lag tolerance](../glossary.md#publication-lag-tolerance) of the
+stored head. Any start runs Ingest to the source's head before Project meets the
+block again, so reads soon answer `409 stale` after a restart on a build that
+still cannot store the value. A stop during catch-up does the same. The chain
+recovers once a build that handles the value catches it up.
+Do not edit markers or delete the event. Report the message and block.
+
 ## Alerts
 
 | Alert | Threshold | Plain-language meaning |
 | --- | --- | --- |
-| `BignamePhaseFailed` | A phase reports `failed` on one rule evaluation. | This intentionally trades pages during retryable transient backoff for guaranteed visibility of terminal errors and crash loops. Use the logs and subsequent state to distinguish them. |
-| `BignamePhaseRunnerRpcChainMismatch` | `phase_runner_rpc_chain_mismatch` reads `1` on any scrape within 10 minutes. | The named source's RPC endpoint now serves another chain than configured, so that chain stopped. The window keeps the page after the runner exits on it, but only if a scrape saw the gauge first: a single-chain runner usually exits before that, and is caught by `BignamePhaseRunnerDown` and the refusal log instead. A restart refuses to start until the endpoint is fixed. The startup log names the chain, source, expected and observed chain id, the expected genesis hash where the chain pins one, and the observed genesis hash when block 0 was read; an endpoint that could not be read logs the chain, source and error. A chain with no pinned genesis, such as Base, is held to the genesis hash its ingest cursor recorded: at startup the refusal comes once the database is open, or when Ingest, Live or Verify next starts, as an error naming both hashes. That refusal stops the chain without setting this gauge: look for the refusal log, or `BignamePhaseRunnerDown` once a single-chain runner exits. A running runner's mismatch error names the recorded hash as the expected one when the endpoint reports the right chain id but another block 0; a wrong or unreadable chain id is refused before block 0 is read, so that error names chain ids only. |
+| `BignamePhaseFailed` | A phase reports `failed` on one rule evaluation. | This intentionally trades pages during retryable transient backoff for guaranteed visibility of terminal errors, which stop the chain. Use the logs and subsequent state to distinguish them. |
+| `BignamePhaseRunnerRpcChainMismatch` | `phase_runner_rpc_chain_mismatch` reads `1` on any scrape within 10 minutes. | The named source's RPC endpoint now serves another chain than configured, so that chain stopped. A mismatch found while running leaves the runner up with the gauge set, so a scrape sees it. A refusal at start-up exits before a scrape sees the gauge, and is caught by `BignamePhaseRunnerDown` and the refusal log instead. A restart refuses to start until the endpoint is fixed. The startup log names the chain, source, expected and observed chain id, the expected genesis hash where the chain pins one, and the observed genesis hash when block 0 was read. An endpoint that could not be read logs the chain, source and error. A chain with no pinned genesis, such as Base, is held to the genesis hash its ingest cursor recorded: at startup the refusal comes once the database is open, or when Ingest, Live or Verify next starts, as an error naming both hashes. That refusal stops the chain without setting this gauge: look for the refusal log, or `BignamePhaseRunnerDown` when it came at start-up. A running runner's mismatch error names the recorded hash as the expected one when the endpoint reports the right chain id but another block 0. A wrong or unreadable chain id is refused before block 0 is read, so that error names chain ids only. |
 | `BignameUniversalResolverUnadmitted` | `phase_runner_universal_resolver_unadmitted` reads `1` for 5 minutes while `phase_runner_served_lag_blocks` is between 0 and 30 and no Project redo is running. | The chain's client-facing Universal Resolver ends at an implementation the `ens_execution` manifest does not admit. It moves no name: the chain stays [cut over](#universal-resolver-cutover), and names keep the expiry, grace and resolvability they had. Clients on chain no longer resolve through the deployment bigname models. Nothing is broken in the pipeline and no repair helps. Read the proxy, the implementation and the block from the warning log, then check the `ens_execution` manifest history. If a manifest change removed that implementation, restore it. Otherwise the installed deployment was never admitted, usually because upstream repointed the proxy: pin the deployment the implementation belongs to under `.refs/` and admit it in the `ens_execution` manifest (with the rest of the deployment when upstream redeployed), as for any re-admission ([manifests](../manifests.md#universal_resolver_implementations)). The log's block is the latest `Upgraded` among the proxies on the client-facing chain, the block from which it has ended there, so on a chain of proxies it can be an earlier proxy's repoint rather than the last proxy's upgrade. Either manifest change rotates the interpreter content hash, and the redo it requires reclassifies the proxy, which clears the alert. Neither moves a name. With `BIGNAME_API_PUBLICATION_LAG_TOLERANCE_BLOCKS` above 30, the proxy can drift while the API serves a publication more than 30 blocks behind, and this rule stays quiet. |
 | `BignamePhaseRunnerDown` | The target reports `up=0`, or no `up` series exists for the job, continuously for 2 minutes. | The runner process, metrics listener, or Prometheus target definition stayed unavailable. A successful scrape resets the timer, so this rule does not catch a flapping crash loop. The absent-target branch has only the `job` label because no target exists to supply an `instance`. |
 | `BignamePhaseRunnerCapacityPaused` | A phase remains continuously `paused` for 15 minutes. | Storage capacity has stopped pipeline work for the named chain phase. Short capacity waits do not page, while the runner continues refreshing its liveness signals during the wait. |
@@ -468,21 +588,49 @@ or rebuild.
 | `BignamePhaseRunnerHeartbeatThresholdMissing` | The configured heartbeat-threshold series is absent for 2 minutes. | The runner image and rules are incompatible, so the age-based alerts cannot be evaluated safely. |
 | `BignamePhaseRunnerLoopHeartbeatMissing` | The runner is scrapeable and exports the heartbeat threshold, but its runner-loop heartbeat series is absent for 2 minutes. | The runner image predates the loop-liveness rule, so between-phase stalls cannot be evaluated safely. |
 | `BignamePhaseRunnerHeartbeatStale` | An active phase has no database liveness heartbeat, or exceeds `BIGNAME_PHASE_RUNNER_HEARTBEAT_STALE_AFTER_SECS` (900 seconds by default), for 2 minutes. | The runner stopped refreshing phase liveness. Capacity waits keep this heartbeat fresh and instead page through `BignamePhaseRunnerCapacityPaused` after 15 minutes. |
-| `BignamePhaseRunnerLoopStale` | A supervised or active one-shot repair chain crosses no phase or batch boundary for the heartbeat threshold, plus 2 minutes. | The process is scrapeable, but work for that chain may be wedged while every supervised phase row rests. |
+| `BignamePhaseRunnerLoopStale` | A supervised or active one-shot repair chain crosses no phase or batch boundary for the heartbeat threshold, plus 2 minutes. | The process is scrapeable, but work for that chain may be wedged while every supervised phase row rests. A chain with a phase in `failed` is left to `BignamePhaseFailed`, so its frozen loop age does not page here. |
 | `BignamePhaseRunnerHeadLagHigh` | Live lag exceeds 30 blocks and Live is observed running at least once in every 2-minute window for 10 minutes. | The chain is persistently falling behind new blocks; brief completed-state zeroes do not reset the alert, while a failed or resting phase does not keep it active without new running samples. |
 | `BignamePhaseRunnerMetricsRefreshStale` | The database read fails, or the last successful refresh becomes older than 60 seconds, for 2 minutes. | The endpoint is reachable but is serving an old view of pipeline state. |
 | `BignamePhaseRunnerPhaseNonProgress` | Three confirmed unchanged-cursor work batches, or two whose sequence is at least 10 minutes old, remain present for 2 minutes. | The named phase and mode is repeatedly committing work without changing its durable resume position. It does not require the phase to be sampled as `running`; a failed phase remains owned by `BignamePhaseFailed`. |
 | `BignamePhaseRunnerProgressMetricsMissing` | Either non-progress metric family is absent from a scrapeable runner that exports the heartbeat threshold for 2 minutes. | The runner image and rules are incompatible, so cursor-progress paging fails closed. |
 
 The two hand-detected failure cases from issue #327 map directly to paging: a
-terminal phase error triggers `BignamePhaseFailed` while the runner remains
-reachable, or `BignamePhaseRunnerDown` if the process exits and remains down
-for 2 minutes. Repeated exits with successful scrapes between them trigger
+terminal phase error triggers `BignamePhaseFailed`, and the runner stays up and
+reachable. A process that exits and remains down for 2 minutes triggers
+`BignamePhaseRunnerDown`. Repeated exits with successful scrapes between them trigger
 `BignamePhaseRunnerContainerRestarting` reliably for restart periods under
 about three minutes, intermittently for periods from roughly three to five
 minutes, and not for periods of five minutes or longer. A stalled batch that
 crosses the deployment's configured maximum healthy duration triggers
 `BignamePhaseRunnerHeartbeatStale`.
+
+A chain can stop without a `failed` row: a panic in its task, a refusal before a
+phase starts, or a
+[walk index rebuild](../../ops/walk-index-set/README.md#the-phase-runners-rebuild)
+that fails. The runner stays up for these too, and `BignamePhaseFailed` stays
+quiet.
+`BignamePhaseRunnerLoopStale` pages once the chain's loop age passes the
+threshold. A panic leaves the phase row `running`, so
+`BignamePhaseRunnerHeartbeatStale` pages as well. The runner logs
+`chain supervisor stopped after a terminal error` in every case. Stop the runner
+to replace the build or to start again once the cause is fixed.
+
+Some errors do not stop the chain. A database or RPC error outside a phase's
+own retry, such as one during start-up recovery, is one. A phase lock still
+held at start-up is another, usually the previous process's session before
+PostgreSQL reaps it. The runner runs that chain again with backoff and no
+limit. A stop while the chain waits for that lock is a clean stop and exits 0. Each attempt logs this line at `WARN` with the attempt number and the
+error:
+
+```text
+chain supervisor runs the chain again after a retryable error
+```
+
+A chain that keeps failing before its first phase ages its loop heartbeat, so
+`BignamePhaseRunnerLoopStale` pages once that passes the threshold. A chain
+that fails again after its phases have run refreshes the heartbeat on each
+attempt, so watch for the warning. A lock held once the chain is running,
+by a redo or a second runner, still stops the chain.
 
 A slow crash loop remains unpaged when its restart period is five minutes or
 longer, each outage lasts less than two minutes, and no phase failure has yet

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, RawQuery, State},
 };
 use bigname_domain::resolver_read::ResolverReadFeature;
 use bigname_storage::{
@@ -25,16 +25,18 @@ use super::{
     SnapshotReadResource, Source, Status, StrictQueryParams, V2Error, V2Result,
     api_error_to_v2_for_resource, default_requested_records,
     name_records_inventory::{RecordInventory, fill_records_route_abi_content_types},
-    resolve_v2_snapshot_for, snapshot_meta, v2_exact_name_snapshot_scope_with_resolution_auxiliary,
+    resolve_v2_snapshot_for, v2_exact_name_snapshot_scope_with_resolution_auxiliary,
 };
 
 mod build;
 mod keys;
+mod unretained;
 pub(crate) use build::{
     EXACT_NAME_AUTHORITY_NOT_VERIFIABLE, VERIFIED_NOT_SUPPORTED_REASON,
-    build_authority_unsupported_name_records, build_auto_name_records, build_indexed_name_records,
-    build_verified_name_records, ens_universal_resolver_discovery_candidate, indexed_record_answer,
-    indexed_records_requiring_verified_fallback, verified_discovery,
+    apply_inventory_completeness, build_authority_unsupported_name_records,
+    build_auto_name_records, build_indexed_name_records, build_verified_name_records,
+    ens_universal_resolver_discovery_candidate, indexed_record_answer,
+    indexed_records_requiring_verified_fallback, records_meta, verified_discovery,
 };
 pub(crate) use keys::{
     RecordSelection, inventory_only_request, parse_record_keys, records_include_inventory,
@@ -178,8 +180,11 @@ pub(crate) enum VerifiedRecordLookup {
 pub(crate) async fn get_name_records(
     Path(input_name): Path<String>,
     params: NameRecordsQuery,
+    RawQuery(raw_query): RawQuery,
+    admission: Option<axum::Extension<crate::bounds::FillAdmission>>,
     State(state): State<AppState>,
 ) -> V2Result<Json<Envelope<NameRecords>>> {
+    let fill_admission = unretained::admission(raw_query.as_deref(), admission);
     let params = params.into_inner();
     let normalized = normalize_inferred_route_name(&input_name)
         .map_err(|error| V2Error::invalid_input(error.message))?;
@@ -194,16 +199,17 @@ pub(crate) async fn get_name_records(
 
     let include_resolution_auxiliary =
         namespace == BASENAMES_NAMESPACE && params.source == RequestSource::Verified;
-    let (mut selected_snapshot, ServedName { mut row, mut alias }, mut record_inventory) =
-        load_name_records_snapshot_state(
-            &state,
-            &namespace,
-            &normalized.normalized_name,
-            params.at.as_ref(),
-            params.finality,
-            include_resolution_auxiliary,
-        )
-        .await?;
+    let (mut selected_snapshot, served, mut record_inventory) = load_name_records_snapshot_state(
+        &state,
+        &namespace,
+        &normalized.normalized_name,
+        params.at.as_ref(),
+        params.finality,
+        include_resolution_auxiliary,
+    )
+    .await?;
+    let (mut row, mut alias, lookup_discovery) =
+        (served.row, served.alias, served.lookup_discovery);
 
     // Without `keys`, every source answers the inventory-derived default set. Inventory is loaded
     // only for a row the name may serve, so reservation and audit-only rows derive no keys. The
@@ -235,18 +241,19 @@ pub(crate) async fn get_name_records(
         (source, data)
     } else {
         match params.source {
-            RequestSource::Indexed => (
-                Source::Indexed,
-                build_indexed_name_records(
+            RequestSource::Indexed => {
+                let data = build_indexed_name_records(
                     &row,
                     record_inventory.as_ref(),
                     selection,
                     include_inventory,
                     false,
-                )?,
-            ),
+                )?;
+                let reads = (&state, &row, alias.as_ref(), requested_records);
+                unretained::fill(fill_admission, reads, &mut selected_snapshot, data).await
+            }
             RequestSource::Verified => {
-                let admit_null_resolver_discovery = verified_discovery(&row, alias.as_ref());
+                let admit_null_resolver_discovery = lookup_discovery;
                 #[cfg(test)]
                 auto_fallback_test_hooks::run(&state.pool).await?;
                 let verified_lookup = load_verified_record_lookup(
@@ -290,12 +297,13 @@ pub(crate) async fn get_name_records(
                         )?,
                     )
                 } else {
-                    let admit_null_resolver_discovery = verified_discovery(&row, alias.as_ref());
+                    let admit_null_resolver_discovery = lookup_discovery;
                     let mut fallback_records = indexed_records_requiring_verified_fallback(
                         &row,
                         record_inventory.as_ref(),
                         records,
                         admit_null_resolver_discovery,
+                        alias.is_some(),
                     )?;
                     #[cfg(test)]
                     if !fallback_records.is_empty() {
@@ -320,6 +328,7 @@ pub(crate) async fn get_name_records(
                                 record_inventory.as_ref(),
                                 records,
                                 false,
+                                alias.is_some(),
                             )?;
                         if refreshed_fallback_records.is_empty()
                             || build_authority_unsupported_name_records(
@@ -355,22 +364,18 @@ pub(crate) async fn get_name_records(
                         verified_lookup,
                         include_inventory,
                         admit_null_resolver_discovery,
+                        alias.is_some(),
                     )?
                 }
             }
         }
     };
 
-    fill_records_route_abi_content_types(
-        &state.pool,
-        data.inventory.as_mut(),
-        record_inventory.as_ref(),
-    )
-    .await?;
+    let inventory = record_inventory.as_ref();
+    fill_records_route_abi_content_types(&state.pool, data.inventory.as_mut(), inventory).await?;
     data.canonical_name = alias.map(|alias| alias.canonical_name);
-    let mut meta = snapshot_meta(&selected_snapshot)?;
-    meta.source = Some(route_source);
-
+    let meta = records_meta(&selected_snapshot, route_source, &row, inventory)?;
+    super::support::heal_name_records(&state, &normalized, &row, &mut data);
     Ok(Json(Envelope {
         data,
         page: None,
@@ -460,7 +465,7 @@ async fn load_name_records_snapshot_state(
     let row = &served.row;
 
     let record_inventory = if super::name_record::row_has_current_registration(row) {
-        load_records_route_inventory(&state.pool, row, &selected_snapshot)
+        load_records_route_inventory(&state.pool, row, &served.registry, &selected_snapshot)
             .await
             .map_err(|error| {
                 api_error_to_v2_for_resource(

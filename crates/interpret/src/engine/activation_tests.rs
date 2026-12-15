@@ -1,7 +1,7 @@
 use alloy_primitives::{Address, B256, U256, keccak256};
 use alloy_sol_types::{SolEvent, sol};
 use bigname_adapters::{
-    StateCacheCapacity, prepare_schema_v2_batch_incremental,
+    StateCacheCapacity,
     schema_v2::{
         inject_activated_transition_for_test,
         seam::{
@@ -11,7 +11,7 @@ use bigname_adapters::{
     },
 };
 use bigname_manifests::{load_repository, sync_schema_v2_repository};
-use bigname_test_support::{TestDatabase, TestDatabaseConfig};
+use bigname_test_support::{TestDatabase, TestDatabaseConfig, fixture_logs::prepare_checked};
 use sqlx::{PgPool, types::Uuid};
 
 use super::*;
@@ -19,18 +19,18 @@ use super::*;
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const CHAIN: &str = "ethereum-sepolia";
-const SETUP_BLOCK: i64 = 11_820_500;
+const SETUP_BLOCK: i64 = 12_287_500;
 const PREDECESSOR_BLOCK: i64 = SETUP_BLOCK + 1;
 const MIGRATION_BLOCK: i64 = SETUP_BLOCK + 2;
 const ENS_REGISTRY: &str = "0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e";
 const NAME_WRAPPER: &str = "0x0635513f179d50a207757e05759cbd106d7dfce8";
 const BASE_REGISTRAR: &str = "0x57f1887a8bf19b14fc0df6fd9b2acc9af147ea85";
-const UNLOCKED_CONTROLLER: &str = "0x2a35b94df22cc7354570be2284655e2cdc0e64a2";
-const LOCKED_CONTROLLER: &str = "0x6029a063d69b09d23c52a754a90e4fe43adac3a8";
-const GRAVEYARD: &str = "0xb58a90a39d13cce1d0e192b5da5c47640855b04d";
-const ETH_REGISTRY: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
-const VERIFIABLE_FACTORY: &str = "0xda70306c98e97ece36f997a21368e53298572991";
-const WRAPPER_REGISTRY_IMPLEMENTATION: &str = "0xbe768b63e5fbbfbb0ae97e9064e0002df8001880";
+const UNLOCKED_CONTROLLER: &str = "0x2ef97622168416501795149d14ca7c7ae9f5bd47";
+const LOCKED_CONTROLLER: &str = "0x9d922711a70a824c56aeebf23cee08b016779d7f";
+const GRAVEYARD: &str = "0x561645a7a1a12da2224fcafbce6f53ba12aa38d6";
+const ETH_REGISTRY: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
+const VERIFIABLE_FACTORY: &str = "0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e";
+const WRAPPER_REGISTRY_IMPLEMENTATION: &str = "0x5e3f47539c2f3792a8ebf71e420f957ddf07f5dc";
 const MIGRATION_REGISTRY: &str = "0x0000000000000000000000000000000000000771";
 const OWNER: &str = "0x0000000000000000000000000000000000000051";
 /// The BaseRegistrar transfer to the Graveyard in `seed_migration_facts`.
@@ -95,8 +95,20 @@ mod sunny_seal;
 #[path = "tests/registration_lifecycle.rs"]
 mod registration_lifecycle;
 
+#[path = "tests/registry_permission_lineage.rs"]
+mod registry_permission_lineage;
+
+#[path = "tests/registry_reservation_lineage.rs"]
+mod registry_reservation_lineage;
+
+#[path = "tests/registry_relink.rs"]
+mod registry_relink;
+
 #[path = "tests/search_redo.rs"]
 mod search_redo;
+
+#[path = "tests/wrapped_names_with_an_empty_label.rs"]
+mod wrapped_names_with_an_empty_label;
 
 /// Exercises the checked-in Sepolia manifests through the production adapter and transition
 /// writer. Its BaseRegistrar address is pinned upstream here:
@@ -155,7 +167,7 @@ async fn checked_in_sepolia_manifests_materialize_exactly_one_transition_predece
     )
     .await?;
     let expected_orphaning_epoch = loaded.prior_cache.validated_orphaning_epoch;
-    let prepared = prepare_schema_v2_batch_incremental(
+    let prepared = prepare_checked(
         loaded.input,
         loaded.adapter_session,
         StateCacheCapacity::Entries(65_536),
@@ -322,7 +334,7 @@ async fn faithful_unwrapped_migration_retires_all_v1_bindings() -> TestResult {
 async fn cold_restore_retains_zero_clear_beside_later_state_tail() -> TestResult {
     let database = database("interpret_zero_clear_retention").await?;
     sync_schema_v2_repository(database.pool(), &load_repository(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests/sepolia"))?).await?;
-    let resume_block = 11_820_600_i64;
+    let resume_block = 12_287_600_i64;
     let token_id = format!("{:#066x}", U256::from(1));
     let state_key = format!("{ETH_REGISTRY}:-:{token_id}:-:SubregistryUpdated");
     sqlx::query("INSERT INTO chain_lineage (chain_id, block_hash, block_number, block_timestamp, canonicality_state) SELECT $1, 'zero-clear-' || n, n, to_timestamp(n), 'canonical' FROM generate_series($2 - 3, $2) n").bind(CHAIN).bind(resume_block).execute(database.pool()).await?;
@@ -332,7 +344,7 @@ async fn cold_restore_retains_zero_clear_beside_later_state_tail() -> TestResult
     let block = loaded.input.blocks[0].clone();
     let update = SubregistryUpdated { tokenId: U256::from(1), subregistry: "0x0000000000000000000000000000000000000013".parse()?, sender: Address::ZERO }.encode_log_data();
     loaded.input.raw_logs.push(bigname_adapters::schema_v2::RawLogInput { chain_id: CHAIN.to_owned(), block_hash: block.block_hash, block_number: resume_block, block_timestamp: block.block_timestamp, canonicality_state: "canonical".to_owned(), transaction_hash: "zero-clear-resume".to_owned(), transaction_index: 0, log_index: 0, emitting_address: ETH_REGISTRY.to_owned(), topics: update.topics().iter().map(|topic| format!("{topic:#x}")).collect(), data: update.data.to_vec() });
-    let prepared = prepare_schema_v2_batch_incremental(loaded.input, loaded.adapter_session, StateCacheCapacity::Unlimited)?;
+    let prepared = prepare_checked(loaded.input, loaded.adapter_session, StateCacheCapacity::Unlimited)?;
     let state_values = crate::load::prior_state_values(database.pool(), CHAIN, resume_block, prepared.state_value_requests()).await?;
     let (output, _) = prepared.finish(state_values)?;
     let update = output.normalized_events.iter().find(|event| event.event_kind == "SubregistryChanged").expect("resumed update");

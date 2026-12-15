@@ -20,9 +20,14 @@ const MIGRATION: &str =
 /// this one.
 const BUILDER: &str =
     include_str!("../../../migrations/20261027120000_project_compose_history_builder.sql");
-/// The comment-only migration after it, which names the lookup inventories stream.
-const STREAM_COMMENTS: &str =
-    include_str!("../../../migrations/20261027130000_project_compose_stream_comments.sql");
+/// The comment-only migrations of the record's stream and cursor, in their order: the one that
+/// names the lookup inventories stream and the one that names the leads, child listing and event
+/// count streams.
+const STREAM_COMMENTS: &str = concat!(
+    include_str!("../../../migrations/20261027130000_project_compose_stream_comments.sql"),
+    "\n",
+    include_str!("../../../migrations/20261112120000_project_compose_stream_order_comments.sql"),
+);
 /// The record as the release before this one defines it.
 const PREDECESSOR: &str = "DROP TABLE IF EXISTS project_compose_history_work;
      DROP TABLE IF EXISTS project_compose_name_work;

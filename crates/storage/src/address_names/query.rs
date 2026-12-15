@@ -58,6 +58,7 @@ pub(super) fn push_address_names_current_grouped_entries_cte<'a>(
                 anc.served_owner,
                 anc.served_authority,
                 anc.served_lifecycle_shadow,
+                anc.registry_child IS TRUE AS registry_child,
                 CASE anc.relation
                     WHEN 'token_holder' THEN 1
                     WHEN 'effective_controller' THEN 2
@@ -112,23 +113,11 @@ pub(super) fn push_address_names_current_grouped_entries_cte<'a>(
         } else {
             builder.push(" AND NOT ");
         }
-        // Use the same proof and timestamp join as load_name_migration_transition_timestamps.
         builder.push(format!(
             "EXISTS (SELECT 1 FROM {} migration_nc",
             source.names()
         ));
-        builder.push(r#"
-            JOIN bigname_phase.normalized_events proof
-              ON proof.normalized_event_id = CASE
-                WHEN migration_nc.provenance #>> '{authority_selection,proof_event_id}' ~ '^[0-9]+$'
-                THEN (migration_nc.provenance #>> '{authority_selection,proof_event_id}')::bigint END
-            JOIN bigname_phase.chain_lineage migration_lineage
-              ON migration_lineage.chain_id = proof.chain_id
-             AND migration_lineage.block_hash = proof.block_hash
-            WHERE migration_nc.logical_name_id = anc.logical_name_id
-              AND migration_nc.provenance #>> '{authority_selection,authority_arm}' = 'ens_v2'
-              AND migration_nc.provenance #>> '{authority_selection,proof_kind}' = "#);
-        builder.push_bind(crate::MIGRATION_AUTHORITY_TRANSITION_PROOF_KIND);
+        push_migration_proof(builder, "migration_nc", "anc.logical_name_id");
         builder.push(")");
     }
     match dedupe_by {
@@ -155,7 +144,8 @@ pub(super) fn push_address_names_current_grouped_entries_cte<'a>(
                 last_recomputed_at,
                 served_owner,
                 served_authority,
-                served_lifecycle_shadow
+                served_lifecycle_shadow,
+                registry_child
             FROM filtered
             ORDER BY
                 address ASC,
@@ -201,7 +191,8 @@ pub(super) fn push_address_names_current_grouped_entries_cte<'a>(
                 representatives.last_recomputed_at,
                 representatives.served_owner,
                 representatives.served_authority,
-                representatives.served_lifecycle_shadow
+                representatives.served_lifecycle_shadow,
+                representatives.registry_child
             FROM representatives
             JOIN relation_facets
               ON relation_facets.address = representatives.address
@@ -232,7 +223,8 @@ pub(super) fn push_address_names_current_grouped_entries_cte<'a>(
                 last_recomputed_at,
                 served_owner,
                 served_authority,
-                served_lifecycle_shadow
+                served_lifecycle_shadow,
+                registry_child
             FROM filtered
             ORDER BY
                 address ASC,
@@ -279,7 +271,8 @@ pub(super) fn push_address_names_current_grouped_entries_cte<'a>(
                 representatives.last_recomputed_at,
                 representatives.served_owner,
                 representatives.served_authority,
-                representatives.served_lifecycle_shadow
+                representatives.served_lifecycle_shadow,
+                representatives.registry_child
             FROM representatives
             JOIN relation_facets
               ON relation_facets.address = representatives.address
@@ -391,6 +384,27 @@ pub(super) fn push_address_names_current_cursor_after<'a>(
             builder.push("))");
         }
     }
+}
+
+/// The ENSv1→ENSv2 migration proof of the composed name aliased `nc` whose id is `id`: the join
+/// to its `authority_selection` proof event and that event's lineage block, and the arm and proof
+/// kind, as `load_name_migration_transition_timestamps` reads them. The `is_migrated` filter
+/// wraps it in an `EXISTS` over the composed names, and the address listing family stores it.
+pub(crate) fn push_migration_proof(builder: &mut QueryBuilder<'_, Postgres>, nc: &str, id: &str) {
+    builder.push(format!(
+        r#"
+            JOIN bigname_phase.normalized_events proof
+              ON proof.normalized_event_id = CASE
+                WHEN {nc}.provenance #>> '{{authority_selection,proof_event_id}}' ~ '^[0-9]+$'
+                THEN ({nc}.provenance #>> '{{authority_selection,proof_event_id}}')::bigint END
+            JOIN bigname_phase.chain_lineage migration_lineage
+              ON migration_lineage.chain_id = proof.chain_id
+             AND migration_lineage.block_hash = proof.block_hash
+            WHERE {nc}.logical_name_id = {id}
+              AND {nc}.provenance #>> '{{authority_selection,authority_arm}}' = 'ens_v2'
+              AND {nc}.provenance #>> '{{authority_selection,proof_kind}}' = "#
+    ));
+    builder.push_bind(crate::MIGRATION_AUTHORITY_TRANSITION_PROOF_KIND);
 }
 
 pub(super) fn push_address_names_current_order(
@@ -514,7 +528,7 @@ pub(crate) fn push_registered_at_timestamp_expr(builder: &mut QueryBuilder<'_, P
 
 /// Push the first-observation timestamp read of a `name_current` row aliased `nc`: the paths the
 /// served `created_at` reads (composition always writes `registration.created_at`).
-fn push_created_at_timestamp_expr(builder: &mut QueryBuilder<'_, Postgres>) {
+pub(crate) fn push_created_at_timestamp_expr(builder: &mut QueryBuilder<'_, Postgres>) {
     push_json_timestamp_coalesce_expr(
         builder,
         &[&["registration", "created_at"], &["history", "created_at"]],

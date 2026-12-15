@@ -26,7 +26,7 @@ async fn check(pool: &sqlx::PgPool) -> Result<()> {
         SET search_path=bigname_phase;
         CREATE TABLE manifest_versions (manifest_id bigint PRIMARY KEY, chain_id text,
             source_family text, manifest_version bigint, deployment_label text);
-        INSERT INTO manifest_versions VALUES (1,'{CHAIN}','ens_v2_registry_l1',2,'ens_v2_sepolia_20261001');
+        INSERT INTO manifest_versions VALUES (1,'{CHAIN}','ens_v2_registry_l1',2,'ens_v2_sepolia_20261207');
         CREATE TABLE chain_lineage (chain_id text, block_hash text, block_number bigint,
             canonicality_state text, PRIMARY KEY(chain_id,block_hash));
         INSERT INTO chain_lineage VALUES ('{CHAIN}','10',10,'canonical'),('{CHAIN}','other',10,'canonical');
@@ -226,10 +226,10 @@ async fn history_token_ids_apply_per_reviewed_deployment() -> Result<()> {
         // (chain, deployment label, read)
         let cases = [
             ("ethereum-mainnet", "ens_v2_mainnet_20261002", true),
-            ("ethereum-sepolia", "ens_v2_sepolia_20261001", true),
+            ("ethereum-sepolia", "ens_v2_sepolia_20261207", true),
             ("ethereum-sepolia", "ens_v2_sepolia_post_audit", true),
             ("ethereum-sepolia", "ens_v2_mainnet_20261002", false),
-            ("ethereum-mainnet", "ens_v2_sepolia_20261001", false),
+            ("ethereum-mainnet", "ens_v2_sepolia_20261207", false),
             ("ethereum-mainnet", "ens_v2_sepolia_post_audit", false),
         ];
         let mut failures = Vec::new();

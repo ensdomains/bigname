@@ -1,8 +1,8 @@
 //! Production raw-log loading → adapter admission → Interpret persistence → Project → HTTP.
 //! Logs are hand-encoded contract emission sequences, not EVM execution. The factory origin
 //! precedes delayed admission, or follows initialization in its creation transaction.
-//! (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L1561 @ ens_v2_sepolia_20261001@07e55a05)
-//! (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L1564 @ ens_v2_sepolia_20261001@07e55a05)
+//! (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-9efa2d6f9d31a9371ea4edfabfe974d14ae7425f.json:L196 @ ens_v2_sepolia_20261207@2d1a5f27)
+//! (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-9efa2d6f9d31a9371ea4edfabfe974d14ae7425f.json:L199 @ ens_v2_sepolia_20261207@2d1a5f27)
 use super::*;
 use alloy_primitives::{Address, LogData, U256, keccak256};
 use alloy_sol_types::{SolEvent, sol};
@@ -20,14 +20,14 @@ mod lifecycle;
 mod proof;
 
 const CHAIN: &str = "ethereum-sepolia";
-const BASE: i64 = 11_820_500;
+const BASE: i64 = 12_287_500;
 const LAST: i64 = BASE + 24;
 const TIME: i64 = 1_800_000_000;
-const FACTORY: &str = "0xda70306c98e97ece36f997a21368e53298572991";
-const LOCKED: &str = "0x6029a063d69b09d23c52a754a90e4fe43adac3a8";
-const ETH: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
-const USER_IMPL: &str = "0x9bd8a88719068d09ecee662f36c0e3856708366a";
-const WRAPPER_IMPL: &str = "0xbe768b63e5fbbfbb0ae97e9064e0002df8001880";
+const FACTORY: &str = "0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e";
+const LOCKED: &str = "0x9d922711a70a824c56aeebf23cee08b016779d7f";
+const ETH: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
+const USER_IMPL: &str = "0xfbf40d9eb1938c88609144c0307343a0ff42d1f1";
+const WRAPPER_IMPL: &str = "0x5e3f47539c2f3792a8ebf71e420f957ddf07f5dc";
 const UNKNOWN: &str = "0x0000000000000000000000000000000000000bad";
 const PARENT: &str = "0x0000000000000000000000000000000000000d01";
 const WRAPPER: &str = "0x0000000000000000000000000000000000000d02";

@@ -24,6 +24,7 @@ const BASENAMES_COMPAT_TARGET_CHAIN_ID: &str = bigname_storage::ETHEREUM_MAINNET
 
 mod alias_paths;
 mod json;
+mod label_heal;
 mod primary_name_claim_gate;
 mod primary_name_live;
 mod primary_name_lookup;
@@ -34,6 +35,7 @@ mod query_parsing;
 mod record_json;
 mod record_keys;
 mod records;
+mod registry_read;
 mod resolution_lookup;
 mod resolution_verified;
 mod reverse_identity;
@@ -43,6 +45,7 @@ pub(crate) mod status_freshness;
 
 pub(crate) use alias_paths::*;
 pub(crate) use json::*;
+pub(crate) use label_heal::*;
 pub(crate) use primary_name_live::*;
 pub(crate) use primary_name_lookup::*;
 pub(crate) use primary_name_response::*;
@@ -52,6 +55,7 @@ pub(crate) use query_parsing::*;
 pub(crate) use record_json::*;
 pub(crate) use record_keys::*;
 pub(crate) use records::*;
+pub(crate) use registry_read::*;
 pub(crate) use resolution_lookup::*;
 pub(crate) use resolution_verified::*;
 #[cfg(test)]

@@ -1,11 +1,11 @@
+pub(super) mod pointer_link;
 use alloy_primitives::{Address, U256};
-use anyhow::{Context, bail};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
     EACRolesChanged, LabelUnregistered, TokenRegenerated, TokenResource, TransferBatch,
-    TransferSingle, single_event, token_state_event,
+    TransferSingle, merge, single_event, token_state_event,
     topology::{
         append_resolver_discovery_closures, append_subregistry_departure,
         append_terminal_boundaries, append_token_discovery_closures, append_v2_name_transitions,
@@ -13,7 +13,7 @@ use super::{
     },
 };
 use crate::{
-    evm_abi::{address_hex, decode_event_log, u256_word_hex},
+    evm_abi::{address_hex, decode_event_log, inconsistent_event_log, u256_word_hex},
     schema_v2::{
         catalog::Selected,
         common::{ens_v2_registry_resource_id, ens_v2_registry_token_lineage_id, stable_uuid},
@@ -22,6 +22,7 @@ use crate::{
             DiscoveryDraft, EventDraft, Interpreted, NameDraft, ResourceDraft, ensure_declared,
             permissions::{V2PermissionState, V2Vocabulary, v2_states},
         },
+        seam::TOKEN_LINEAGE_ID_KEY,
         state::{State, V2TokenState},
     },
 };
@@ -45,7 +46,10 @@ pub(super) fn token_resource(
             .resource_id
             .is_some_and(|reserved_id| reserved_id != resource_id)
     {
-        bail!("TokenResource for reserved token {token_id} does not confirm its retained resource");
+        return Err(inconsistent_event_log(
+            "token_resource_conflict",
+            format!("TokenResource for token {token_id} does not confirm its retained resource"),
+        ));
     }
     let linked = state.link_v2_resource(
         &raw.emitting_address,
@@ -54,6 +58,8 @@ pub(super) fn token_resource(
         resource_id,
         token_lineage_id,
     );
+    // A link that bound the registration leaves `resource_pending` false in it, live and restored.
+    let repeat = matches!(&linked.registration, Some(row) if row["resource_pending"] == false);
     let logical_name_id = linked
         .name
         .as_ref()
@@ -88,13 +94,16 @@ pub(super) fn token_resource(
             namehash: name.namehash,
             resource_id: Some(resource_id),
             token_lineage_id,
-            surface_binding_id: Some(surface_binding_id),
-            bind: true,
+            surface_binding_id: (!repeat).then_some(surface_binding_id),
+            bind: !repeat,
             binding_kind: "declared_registry_path".to_owned(),
             authority_arm: "ens_v2".to_owned(),
             source_kind: "TokenResource_name".to_owned(),
             preimage_metadata: None,
         });
+        if repeat {
+            return Ok(output);
+        }
         output.events.push(EventDraft {
             event_kind: "SurfaceBound".to_owned(),
             logical_name_id: logical_name_id.clone(),
@@ -114,38 +123,33 @@ pub(super) fn token_resource(
             state_scope: String::new(),
         });
         if let Some(registration) = linked.registration.as_ref() {
-            let mut linked_registration = registration.clone();
-            linked_registration
-                .as_object_mut()
-                .expect("registration state is an object")
-                .extend(
-                    json!({
-                        "authority_kind":"ens_v2_registry",
-                        "authority_key":format!(
-                            "ens-v2-registry:{}:{}:{}",
-                            raw.chain_id, selected.contract_instance_id, resource_word,
-                        ),
-                        "upstream_resource": resource_word,
-                        "resource_pending": false,
-                        "derived_from": "registry_state",
-                        "token_lineage_id": token_lineage_id.map(|id| id.to_string()),
-                        "current_token_id":token_id,
-                        "status":"registered",
-                        "registry_contract_instance_id":selected.contract_instance_id.to_string(),
-                    })
-                    .as_object()
-                    .expect("registration state is an object")
-                    .clone(),
-                );
+            let linked_registration = merge(
+                registration.clone(),
+                json!({
+                    "authority_kind":"ens_v2_registry",
+                    "authority_key":format!(
+                        "ens-v2-registry:{}:{}:{}",
+                        raw.chain_id, selected.contract_instance_id, resource_word,
+                    ),
+                    "upstream_resource": resource_word,
+                    "resource_pending": false,
+                    "derived_from": "registry_state",
+                    "token_lineage_id": token_lineage_id.map(|id| id.to_string()),
+                    "current_token_id":token_id,
+                    "status":"registered",
+                    "registry_contract_instance_id":selected.contract_instance_id.to_string(),
+                }),
+            );
             output.events.push(EventDraft {
                 event_kind: "RegistrationGranted".to_owned(),
                 logical_name_id: logical_name_id.clone(),
                 resource_id: Some(resource_id),
                 identity_suffix: format!("RegistrationGranted:linked:{token_id}"),
                 explicit_before: None,
-                after_state: linked_registration,
+                after_state: linked_registration.clone(),
                 state_scope: String::new(),
             });
+            state.set_v2_registration(&raw.emitting_address, &token_id, linked_registration);
             if let Some(owner) = registration
                 .get("registrant")
                 .or_else(|| registration.get("owner"))
@@ -280,7 +284,10 @@ pub(super) fn transfer_batch(
         "TransferBatch log is malformed",
     )?;
     if event.ids.len() != event.values.len() {
-        bail!("TransferBatch ids and values differ in length");
+        return Err(inconsistent_event_log(
+            "transfer_batch_length_mismatch",
+            "TransferBatch ids and values differ in length",
+        ));
     }
     ensure_declared(selected, &["TokenControlTransferred"])?;
     let mut output = Interpreted::new();
@@ -379,8 +386,11 @@ pub(super) fn permission(
     ensure_declared(selected, &[kind])?;
     let (resource_id, token_lineage_id) = upstream_identity(raw, selected, event.resource);
     let upstream_resource = u256_word_hex(event.resource);
-    let linked = state.v2_token_by_upstream_resource(&raw.emitting_address, &upstream_resource)?;
-    let (before, after) = v2_states(
+    // Two `TokenResource` logs can link two tokens of one emitter to one resource.
+    let linked = state
+        .v2_token_by_upstream_resource(&raw.emitting_address, &upstream_resource)
+        .map_err(|error| inconsistent_event_log("token_resource_ambiguous", error))?;
+    let (before, mut after) = v2_states(
         selected,
         raw,
         V2Vocabulary::Registry,
@@ -399,6 +409,8 @@ pub(super) fn permission(
             }),
         },
     );
+    // A restore learns which lineages earlier batches drafted only from this key.
+    after[TOKEN_LINEAGE_ID_KEY] = json!(token_lineage_id.map(|id| id.to_string()));
     let mut output = single_event(
         kind,
         linked
@@ -431,8 +443,11 @@ pub(super) fn token_regenerated(
     let new_token = u256_word_hex(event.newTokenId);
     let (linked, displaced) = state
         .regenerate_v2_token(&raw.emitting_address, &old_token, &new_token)
-        .with_context(|| {
-            format!("TokenRegenerated {old_token} has no retained TokenResource predecessor")
+        .ok_or_else(|| {
+            inconsistent_event_log(
+                "token_regenerated_without_predecessor",
+                format!("TokenRegenerated {old_token} has no retained TokenResource predecessor"),
+            )
         })?;
     let mut output = single_event(
         "TokenRegenerated",

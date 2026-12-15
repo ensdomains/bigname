@@ -475,15 +475,16 @@ field requires no schema migration or replay.
 | `project_lookup_name`, `project_lookup_relation`, `project_lookup_inventory`, `project_lookup_record`, `project_lookup_dependency` | Project | Journalled current lookup facts, exact relations and per-resource selected records/dependencies; published with the family marker. |
 | `name_search_documents`, `name_search_postings` | Interpret and the verified label-preimage importer | Atomic current spelling and lexical indexes; rebuilt from surface and retained verified label evidence. |
 | `label_preimages` | Interpret and `phase-runner label-preimages import-ens-rainbow` | Verified labelhash-to-label observations from chain events and the proof-checked rainbow import. |
-| `ens_names` | operator rainbow load | Unverified rainbow-table candidates consumed by the import command. |
+| `ens_names` | operator rainbow load, and the API's [label candidates](deployment.md#api-label-candidates) | Unverified rainbow-table candidates consumed by the import command. No serving path reads them. |
 | `normalized_events` | Interpret; manifest synchronization for `SourceManifestUpdated` only | Protocol events normalized transactionally with identity output, plus retained manifest-authority history. Manifest synchronization's rows must not be deleted or rebuilt as Interpret output: [discovery-rule widening checks](glossary.md#discovery-rule-widening-and-narrowing) reconstruct historical declaration floors from them. |
 | `discovery_watch_admissions` | Interpret | The last acknowledged [discovery-watch admission snapshot](glossary.md#discovery-watch-admission-snapshot) for each active manifest-authority fingerprint and lineage-orphaning epoch. This is replay coordination state, never fetched-fact evidence, redo authority, projection, or serving data. |
-| `interpret_decode_skips` | Interpret | Append-only operator diagnostics for selected event logs from undeclared emitters skipped after malformed ABI decoding, and for logs that preceded their emitter's same-batch discovery admission; never identity, normalized-event, projection, or serving data. |
+| `interpret_decode_skips` | Interpret | Append-only operator diagnostics for selected event logs from undeclared emitters skipped after malformed ABI decoding or because they contradict themselves or their emitter's earlier logs, and for logs that preceded their emitter's same-batch discovery admission; never identity, normalized-event, projection, or serving data. |
 | `migration_event_associations`, `migration_discovery_associations`, `migration_candidate_identity_effects`, `migration_candidate_discovery_effects` | Interpret | Correlation-versioned diagnostic associations and effects that slice 1 must not use to alter independently admitted normalized events, identity rows, or [discovery edges](glossary.md#discovery-graph--discovery-edge). The ordinary `registry_announcement` indexability edge remains a watch-plan input. |
 | `child_registration_events` | Project | Historical membership of each name's [direct child registration](glossary.md#direct-child-registration) events, rebuildable from canonical interpreted input; name history selects rows through it and reads the events themselves from `normalized_events`. |
-| `project_family_marker`, `project_family_undo`, `project_repair_record` and [owned key family tables](glossary.md#per-block-publication) | Project | Permanent current serving state, publication generation, undo journal and repair progress. Readers compose names, records, control, permissions, resolver collections, reverse claims and address relations from one family snapshot. Child lists and counts use `project_child_edge_candidate`, `project_parent_subregistry` and `project_name_summary`; the `GET /v1/names` expiry walk reads `project_name_summary.authority_arm` to skip names an `authority` filter cannot list. An unavailable marker or overlapping redo refuses composed reads. Family data is rebuildable from canonical interpreted input; hash-pinned hydration overlays follow the documented replay policy. |
+| `project_family_marker`, `project_family_undo`, `project_repair_record` and [owned key family tables](glossary.md#per-block-publication) | Project | Permanent current serving state, publication generation, undo journal and repair progress. Readers compose names, records, control, permissions, resolver collections, reverse claims and address relations from one family snapshot. Child lists and counts read `project_child_listing` and `project_child_listing_count`, which the family step composes from `project_child_edge_candidate`, `project_parent_subregistry` and `project_name_summary`; the `GET /v1/names` expiry walk reads `project_name_summary.authority_arm` to skip names an `authority` filter cannot list. An unavailable marker or overlapping redo refuses composed reads. Family data is rebuildable from canonical interpreted input; hash-pinned hydration overlays follow the documented replay policy. |
 | `project_compose_name_work` | Project | The work list of a rebuild's [composition pass](glossary.md#composition-pass): every name id the pass composes or indexes, with what it composes for each, numbered in `COLLATE "C"` order once when the pass begins. The names stream's workers claim the rows not yet composed, in number order, skipping those another worker's open chunk holds, and mark each row composed in the chunk that composed it, with a composed name's current address relations, which the catalogue build reads. It holds rows only during a pass: the pass end and a family reset clear the chain's rows. Not journalled, not served. |
 | `project_compose_history_work` | Project | The work table of the pass's history catalogue build: every catalogue source key the pass reaches, with its partial aggregates per block span, its key partition and whether a resource also gets edges and memberships. The build merges it into the catalogue. It holds rows only during a pass: the pass end and a family reset clear the chain's rows. Not journalled, not served. |
+| `project_compose_event_count_work` | Project | The work table of the pass's event count stream: the per-key event counts of each block span at or below the pass block, with the key partition of the anchor. The stream sums them into `project_event_count`. It holds rows only during the stream: the pass's beginning, the stream's last partition, the pass end and a family reset clear the chain's rows. Not journalled, not served. |
 | `project_text_hydration_work`, `project_reverse_hydration_work` | Project | Derived indexes of pending text hydration and continuously refreshed reverse tuples. Keyed like their source rows, with indexed attempt order. The order is scheduling state only: `project_reverse_tuple.attempt_ordinal` can advance while the tuple's name and the block it was observed at (`hydrated_name`, `attempt_block`, `attempt_hash`, `baseline`) stay. The source rows also carry the largest Multicall3 aggregate a selector may next be sent in after its aggregate failed (`attempt_limit`, `hydration_limit`) and the count of reads in a row that observed nothing (`attempt_failures`, `hydration_failures`, copied into the work indexes). Selection uses a positive failure count, a null aggregate limit and the attempt height to delay an individually failed child's retry by 7,200 blocks; outer failures retain their split scheduling. Fresh selector evidence clears obsolete limits and counts. They are journalled and undone with their row. Publication and undo refresh affected keys transactionally; reset clears them and rebuild repopulates them. No provider payloads or separate history. |
 | `chain_phase_state`, redo/invalidation state, `service_heartbeats` | phase runner; manifest synchronization may stamp or widen required Ingest redo work recorded by the [manifest-authority marker](glossary.md#manifest-authority-marker), and Interpret may stamp discovery-owned required Ingest work in the transaction that finalizes a completed pass | Phase progress, repair work, and runtime liveness. Both coordination writers use the shared required-Ingest installer under the existing synchronization and runner phase-exclusion rules. They preserve lifecycle backup fields, clear resumable evidence for genuinely new demand, and never execute the redo. The phase runner remains the sole executor and redo authority. |
 | `resolution_divergences` | guarded non-API lookup functions; Project publication may only clear outdated direct observations | Active live/indexed resolver disagreements and retained observations retired after the exact resolver becomes null; diagnostic only. |
@@ -579,19 +580,21 @@ order. `registry_support_announcements` uses
 `RegistryCreated` facts by chain/emitter and block/log/identity order. Its literal
 family, event-kind, activated-visibility and readable-canonicality predicate
 avoids scanning unrelated registry history, including when no announcement exists.
-`registry_support_departure` uses
-`normalized_events_wrapper_departure_idx` or
-`normalized_events_user_registry_departure_idx` for a `NOT EXISTS`-equivalent
-probe of canonical upgrades away from the exact supported Sepolia implementation.
-Schema-migration `20261019120000_registry_permission_mainnet_departure_indexes.sql`
-and the phase baseline add `normalized_events_mainnet_wrapper_departure_idx` and
-`normalized_events_mainnet_user_registry_departure_idx`, the same probe for the
-mainnet deployment's two implementations. The probe names the implementation of the
-registry's own deployment row as its literal.
-Their literal partial predicates match the production queries under generic
-plans, include malformed/null targets, and deliberately do not filter consumer
-visibility. They change no Interpret row. A same-code upgrade contributes to
-every other implementation's sparse index only. Other upgrades contribute to all four.
+`registry_support_departure` probes canonical upgrades of the registry's proxy away from the
+implementation of its factory origin. Schema-migration
+`20261027150000_registry_permission_departure_index.sql` and the phase baseline add
+`normalized_events_registry_departure_idx`, keyed by chain, proxy, implementation and block,
+for every declared implementation of every deployment. The probe reads the proxy's rows
+either side of the origin's implementation and its rows with no implementation, so it never
+visits a same-code upgrade and stops at the first departure.
+The four per-implementation sparse indexes the earlier migrations added,
+`normalized_events_wrapper_departure_idx`, `normalized_events_user_registry_departure_idx`,
+`normalized_events_mainnet_wrapper_departure_idx` and
+`normalized_events_mainnet_user_registry_departure_idx`, stay installed and no query reads
+them.
+The partial predicates match the production queries under generic plans, include
+malformed/null targets, and deliberately do not filter consumer visibility. They change no
+Interpret row.
 The F16 reverse parent-entry index finds only registries associated with an
 ownership/approval candidate. The same schema-migration adds
 `project_grant_registry_parent_idx` on Project-owned `project_grant`: chain,
@@ -634,15 +637,19 @@ Family indexes serve these concrete readers:
   names are composed, and the listing rules run again over them. The page shows each name as
   served, imported preimages included. The capability gate is never stored, because a
   classification can change while no name is composed again. `include=total_count` counts
-  the same names on the same snapshot, with the surface fences as one semi-join, so it reads
-  every listed name of the resolver. The count is sent unprepared, inside a savepoint that sets
-  `plan_cache_mode = force_custom_plan`, so PostgreSQL plans each count with the resolver's own
-  values even on a session set to `force_generic_plan`. A cached generic plan guesses a few hundred names and
-  probes every name's surfaces in a nested loop. On the plan test's 1.1 million names the
-  unprepared count takes about 0.4 s and that generic plan about 3.7 s. The unprepared count
-  hashes the surfaces in a parallel semi-join. On those 1.1 million names, with the default
-  `work_mem` and 2 parallel workers, it writes about 243 MB of temp files per count, an amount
-  that grows with the chain's surfaces. Interpret writes a surface's raw bytes and its shadow
+  the same names on the same snapshot with the page's statement under a limit: the same index
+  range in page order, the surface fences as the same scalar subquery, and no cursor. It stops
+  after 100,001 names pass the fences, and the API serves `null` above 100,000. So a count
+  reads index rows in page order until 100,001 pass, whatever the resolver's size. The
+  fences are not written as `EXISTS`, which the planner can run as a semi-join that hashes
+  every surface before the first row, past any limit. The count is sent unprepared, inside a
+  savepoint that sets `plan_cache_mode = force_custom_plan`, so PostgreSQL plans each count
+  with the resolver's own values and limit even on a session set to `force_generic_plan`.
+  The savepoint also sets `enable_sort = off`. A resolver whose size the planner estimates
+  below the limit would otherwise be read by a bitmap scan of every listed row, each probed
+  by the fences, and then sorted. Without a sort only the index range in page order meets the
+  count's order.
+  Interpret writes a surface's raw bytes and its shadow
   state in place when it observes a preimage for it, and keeps the surface's block. The summary
   writer reads them as the composed block does (`loaders::surfaces_at`): only when the surface's
   preimage witness is a readable `PreimageObserved` at or below the block. Otherwise the surface
@@ -668,9 +675,29 @@ Family indexes serve these concrete readers:
   its captured manifest set changes or a current proxy declaration starts. These changes
   use the same undo journal. Retired addresses keep their latest upgrade without retaining
   the current client-facing role.
-- Child pages and counts check that an ENSv1 or Basenames edge is its child's latest across
+- The subnames page, the registry labels page and the child counts read the child listing
+  family F17 ([projections](projections.md#child-listing)). A page is one range of the sort's
+  index from the cursor, ascending forwards and descending backwards, with no sort step:
+  `project_child_listing_name_idx` for the name sort,
+  `project_child_listing_expires_idx` and `project_child_listing_registered_idx` for the
+  timestamp sorts, `project_child_listing_labels_idx` for a registry's labels and
+  `project_child_listing_label_owners_idx` for an `owner` filter. Each leads with `(chain_id,
+  parent_logical_name_id)` and ends with `display_key` and `child_logical_name_id`.
+  `display_key` is `COLLATE "C"`, so a `q` prefix is a range of it under any database
+  collation, rechecked against the stored name. The name index carries the expiry filter's
+  columns, so a total filtered by `include_expired=false` alone can be counted from the index
+  alone. An unfiltered total is a primary-key read
+  of `project_child_listing_count`. The family step reads
+  `project_child_listing_recompose_idx` for the rows the migration gate drops at a block's time,
+  `project_parent_subregistry_address_idx` for the names whose subregistry an address window
+  moves, and the partial GIN index `project_child_listing_unhealed_idx` on
+  `unhealed_labelhashes` for the rows whose stored name still spells an observed label as
+  `[labelhash]`. All are installed by the phase baseline and
+  `20261103120000_project_child_listing.sql`.
+- The children relation, which composes the listing rows and spells a page row's label
+  placeholders again at read, checks that an ENSv1 or Basenames edge is its child's latest across
   parents through `project_child_edge_candidate_child_idx`, by chain, namespace and child
-  node, and find a registry instance's ENSv2 registrations through
+  node, and finds a registry instance's ENSv2 registrations through
   `project_child_registration_state_registry_idx`; both primary keys lead with a column
   those lookups do not bind. The registry children an address owns read their edges through
   the same index by their candidate nodes rather than by parent.
@@ -699,6 +726,23 @@ Family indexes serve these concrete readers:
   can reach its rows through the same index when the statement names the namespace. With no
   such surface the cost is those probes. The cost of rendering before `LIMIT` with a large
   population of such surfaces has not been measured.
+- A prefix search over a class of [search documents](#durable-search-data) with more than
+  1,024 postings for every term of the prefix reads `name_search_documents`, one statement
+  per bucket length (`storage:families.name.search_candidates.prefix1` to `prefix3`). Each
+  walks `name_search_documents_prefix{k}_idx`, `(spelling_class, left(name, k), name,
+  namespace, namehash)` over the raw-backed and short structural classes. Equality on the
+  class and on the first `k` characters of the prefix leaves the entries in page order under
+  the database collation, so the keyset cursor is the start key and the page limit stops the
+  walk. Every index condition is a plain equality or the cursor, so a generic plan can take
+  the same path. That bounds what a short prefix reads by the page, not by the names that
+  sort before it. A prefix of four or more characters reads the three-character bucket and
+  filters it by the prefix. A class with at most 1,024 postings for some term reads its
+  matching documents by id instead. A contains or exact search over a raw-backed or short
+  structural class with more than 1,024 postings for every term walks
+  `name_surfaces_name_order_idx` (raw-backed) or `name_search_documents_structural_order_idx`
+  (short structural) in name order, as before. The long structural class, names over 2000
+  bytes, reads every posting id of its first term in that state, in any match mode, and then
+  those documents by id.
 - The address-names walk (`storage:families.records.address_name_walk`) orders one address's
   candidate names, read from `project_address_name_index` by its primary key, by their sort
   key: the `name_surfaces` and `project_name_summary` primary keys, one probe per candidate,
@@ -714,8 +758,33 @@ Family indexes serve these concrete readers:
   `project_registry_binding_observation_target_idx`, the
   `project_registry_binding_observation` primary key and
   `project_binding_candidate_resource_idx`.
+- The resolver links page (`storage:families.topology.resolver_links`, for
+  `GET /v1/resolvers/{chain_id}/{address}/links`) walks `project_resolver_link_order_idx`,
+  `(chain_id, resolver_address, lpad(record_id, 78, '0'), node)` over the links with a
+  non-zero record, in page order from the keyset cursor, and stops at the page size. Only the
+  page's links are rendered with their names and link events. The total counts the resolver's
+  links on the same snapshot, so it reads all of them. Schema-migration
+  `20261103130000_project_resolver_link_order_index.sql` adds the index.
+  `crates/storage/src/families/topology/collections_tests.rs` checks the plan under both plan
+  modes and compares every page with the statement it replaced.
+- The role-holder page (`storage:families.topology.resolvers_by_role_holder`, for
+  `GET /v1/resolvers?role_holder=`) reads `project_grant_resolver_role_holder_idx`,
+  `(subject COLLATE "C", scope COLLATE "C")` over the grants with scope kind `resolver`, not
+  revoked, whose grant source is an `EACRolesChanged` log. Its index condition carries the
+  holder and the page's scope range, so the page reads only the holder's live ENSv2 EAC
+  resolver grants from the cursor. It never reads the derived ENSv1 and Basenames resolver
+  authority rows, which share the scope kind and far outnumber them. The statement carries the
+  index predicate as literals, so the index qualifies under generic plans too. Schema-migration
+  `20261112140000_project_grant_resolver_role_holder_index.sql` adopts the index. It is
+  advisory: an operator prebuilds it with
+  [`ops/resolver-role-holder-index/install.sql`](../ops/resolver-role-holder-index/README.md),
+  the phase runner never builds it, and the API starts and serves without it, with a WARN at
+  startup. Without it the page returns the same rows and reads every grant of the holder
+  through `project_grant_subject_resource_idx`.
+  `crates/storage/src/families/topology/role_holder_tests.rs` checks the plan under both plan
+  modes.
 - The [ENSv2 registry entry](projections.md#ensv2-registry-entries) tables carry the indexes
-  the registry operator read will use and no reader uses yet:
+  the registry operator read will use, two of which no reader uses yet:
   `project_ens_v2_entry_owner_owner_idx` `(chain_id, owner, registry, entry_key)` over rows
   with an owner, from an approval's owner to the entries it owns in the approving registry;
   `project_ens_v2_entry_owner_resource_idx` `(chain_id, resource_id)` over rows with a
@@ -723,6 +792,8 @@ Family indexes serve these concrete readers:
   `project_ens_v2_registry_parent_entry_idx` `(chain_id, parent, parent_entry_key)` over rows
   with a parent, from a parent entry to the registries that name it. Schema-migration
   `20261005140000_project_ens_v2_registry_entries.sql` adds the two tables and these indexes.
+  One of the three now has a reader: `project:families.resolution_paths.prepare` reads
+  `project_ens_v2_entry_owner_resource_idx` in its `slots` and `chains` steps, listed below.
 - The composed name reader's resource pointer lookup
   (`storage:families.name.resource_pointers`) can probe `project_resource_pointer_pkey` by
   resource and the partial `project_resource_pointer_root_node_idx` (ENSv2 root registry
@@ -746,6 +817,18 @@ Family indexes serve these concrete readers:
   family marker. No index is added.
 
 
+Three read-only indexes serve other API reads. The baselines and
+`20261028120000_serving_read_indexes.sql` install them. They change no row:
+
+| Index | Table and writer | Serves |
+| --- | --- | --- |
+| `chain_lineage_timestamp_idx` | `chain_lineage`, Ingest | the history timestamp window (`resolve_chain_block_ranges`): the first readable block at or after a `from_timestamp` bound and the last at or before a `to_timestamp` bound, one ordered probe for each |
+| `project_resource_pointer_namehash_resolver_idx` | `project_resource_pointer`, Project | the `resolves_to` candidates (`candidates.rs` under `crates/storage/src/families/records`): the resource pointers at an inverse-index row's node or name and resolver |
+| `project_registry_pointer_resource_idx` | `project_registry_pointer`, Project | `storage:families.records.names_reaching_resources`: the registry pointers on each candidate resource |
+
+The timestamp index has no canonicality column. The window statement filters each probed
+row's state, and readable blocks are almost every row of the table.
+
 Interpret writes `discovery_edges` and `contract_instance_addresses`. A phase
 that reads them may add read-only indexes through its own schema-migration, never
 changing a row, when it records each index here with the statement it serves.
@@ -760,13 +843,41 @@ The owned key families add six, named for their reader:
 | `project_families_discovery_edges_resolver_destination_idx` | `project:families.classification.activated`: whether an address that starts or stops at the block is any resolver edge's destination, deactivated edges included. `project:families.input.work_blocks`: the same test for each address at a block an address walk reaches, as one ordered step per address to the lowest resolver edge destination at or above its instance |
 | `project_families_discovery_edges_resolver_admission_idx` | `project:families.classification.classify`: one active resolver edge per active manifest to each touched resolver's contract instance |
 
-Interpret also writes `name_surfaces`. The API's name-ordered readers add one read-only
-index on it, installed by the identity baseline and its own schema-migration and changing no
-row:
+Interpret also writes `name_surfaces`. The API's name-ordered reader adds a read-only index on
+it, installed by the identity baseline and its own schema-migration and changing no row:
 
 | Index | Serves |
 | --- | --- |
 | `name_surfaces_name_order_idx` | `storage:families.name.search_candidates`: readable surfaces in name order after the keyset cursor |
+
+The expiring listing of `GET /v1/names` with `parent` adds one more, installed by the identity
+baseline and `20261104120000_name_surfaces_project_parent_key_index.sql` and changing no row:
+
+| Index | Serves |
+| --- | --- |
+| `name_surfaces_project_parent_key_idx` | `storage:families.name.expiring_names` and `storage:families.name.expiring_union`: the surfaces one label below a parent, by namespace and the hash of their labelhashes after the first |
+
+It is a btree on `(namespace, hash_array_extended(entry_key_hashes(labelhashes[2:]), 0))` over
+every surface. It is not partial, because PostgreSQL estimates an expression from an index's
+statistics only when the index has no predicate. The statement keeps its visibility and
+root-name terms as filters. The statement also compares
+the labelhashes after the first with the parent's path, so a hash collision never lists a name.
+A parent with few names below it is read from this index. A parent above most names, such as
+`eth`, is read from `project_name_summary_expiry_idx`, with the key compared on each row. With a
+parent, both statements run unprepared, so each is planned with its own parent and the index statistics
+choose between the two. `crates/storage/src/families/name/list/expiring/parent_tests.rs` checks
+the rows of every parent class and the rows each plan examines. Interpret pays one btree entry
+when it inserts a surface.
+
+Interpret and the verified label-preimage importer write `name_search_documents`. The
+API's prefix search adds three read-only indexes on it, installed by the identity baseline
+and `20261029120000_search_prefix_bucket_indexes.sql` and changing no row:
+
+| Index | Serves |
+| --- | --- |
+| `name_search_documents_prefix1_idx` | `storage:families.name.search_candidates.prefix1`: a dense class's one-character prefix bucket in name order after the keyset cursor |
+| `name_search_documents_prefix2_idx` | `storage:families.name.search_candidates.prefix2`: the same for a two-character prefix |
+| `name_search_documents_prefix3_idx` | `storage:families.name.search_candidates.prefix3`: the same for a prefix of three or more characters, filtered by the whole prefix |
 
 The same reader and Project's raw-name sweep
 (`project:families.derived.summary_raw_name_sweep`) also read
@@ -800,7 +911,27 @@ Project's selection of the names under a changed ENSv2 path
 | Index | Serves |
 | --- | --- |
 | `name_surfaces_project_path_hash_idx` | `project:families.resolution_paths.prepare`, step `source_ancestors`: the ancestors of a touched name, one probe for each suffix of its label hash path |
-| `name_surfaces_project_entry_keys_idx` | `project:families.resolution_paths.prepare`, steps `candidates` and `affected`: the surfaces that hold a label of a changed ENSv2 entry, and the names under a changed path, found by its first label |
+| `name_surfaces_project_entry_keys_idx` | `project:families.resolution_paths.prepare`, steps `candidates` and `affected`: the surfaces that hold the key of an entry that points at a changed registry, one key per probe. The surfaces that hold a changed root registry entry's label, one key per probe. The surfaces that hold a changed ENSv2 entry's label and the key of an entry that points at its registry, two or three key hashes in one probe (the third from step `chains`). The names under a changed path, found by its first label |
+
+The same statement finds the entries that point at a registry changed in the
+publication or holding a changed entry, and the ENSv1→ENSv2 migration evidence
+of a touched name's ancestors, through
+four indexes that already exist. It adds none:
+
+| Index | Serves |
+| --- | --- |
+| `normalized_events_v2_key_probe_idx` | `project:families.resolution_paths.prepare`, step `slots`: the `SubregistryChanged` events that name a changed registry or the registry of a changed entry, one probe for each registry. Step `chains`: the same events for each registry above, when a changed entry has the key of an entry that points at its registry, one probe for each registry it climbs to |
+| `project_ens_v2_entry_owner_resource_idx` | the same step: the entry of each such event's resource |
+| `normalized_events_resource_history_idx` | the same step: the events of that resource, for an entry row that holds no resource yet and is tied to its pointer by the event that last wrote it. The `reached` step reads each entry's latest pointer through the same index |
+| `normalized_events_name_history_idx` | `project:families.resolution_paths.prepare`, step `changed_registries`: the `MigrationApplied` events of each ancestor of a touched name |
+
+`normalized_events_v2_key_probe_idx` is an index of Interpret's lookahead loader
+(see [walk index set](#walk-index-set)). The `slots` and `chains` steps repeat
+the index's array expression and its two predicates, so a change to that index
+must change the steps with it. The plan tests
+`the_registry_route_probes_read_their_indexes` and
+`the_changed_entry_probes_read_their_indexes` fail when a step stops reading
+the index.
 
 - `name_surfaces_project_path_hash_idx` is a btree on
   `(namespace, hash_array_extended(labelhashes, 0))`.
@@ -883,6 +1014,25 @@ populated upgrades must first use the [concurrent installer](../ops/history-regi
 No facts, memberships, markers or hash inputs change, so this addition requires no Interpret
 or Project reset and an existing rebuild can continue from its recorded progress.
 
+The historical address membership statement (`push_historical_address_matches_query` in
+`crates/storage/src/history/address_evidence.rs`), which `/v1/events?address=`,
+`/v1/diagnostics/events?address=` and the address history walker send, reads three read-only
+indexes on `normalized_events`. The normalized-events baseline and
+`20261112150000_normalized_events_address_key_indexes.sql` install them, and populated upgrades
+require the [concurrent prebuild](../ops/address-key-indexes/README.md):
+
+| Index | Serves |
+| --- | --- |
+| `normalized_events_address_registrant_idx` | the `registrant` probe: rows whose `registrant` value is 42 characters long, by the lowercased value |
+| `normalized_events_address_to_idx` | the `to` probe, which the token holder and ENSv2 controller arms share: rows whose `to` value is 42 characters long, by the lowercased value |
+| `normalized_events_address_owner_idx` | the `owner` probe of the registry owner arm: rows whose `owner` value is 42 characters long, by the lowercased value |
+
+Their predicates name no event kind, visibility or canonicality state, so one probe text serves
+every flag combination, diagnostics included, and the statement applies those filters after the
+probes. They change no rows, hash inputs, catalogue encoding or phase markers and require no
+replay. The earlier kind-partial `normalized_events_address_*_match_idx` indexes stay installed
+and no statement reads them.
+
 Address history (`crates/storage/src/history/filters.rs`) adds one read-only index on
 `normalized_events` for its registry root role branch, installed by the normalized-events
 baseline and `20261005120000_normalized_events_address_root_permission_idx.sql` and changing no
@@ -909,24 +1059,120 @@ populated upgrades require the [concurrent prebuild and verifier](../ops/history
 They change no rows, hash inputs, catalogue encoding or phase markers and require no replay.
 
 History's registry handoff read (`load_history_registry_handoffs` in
-`crates/storage/src/history/registry_handoffs.rs`) reads two indexes on `normalized_events`.
-The normalized-events baseline and `20260917131000_project_scoped_history_indexes.sql`
-install them:
+`crates/storage/src/history/registry_handoffs.rs`) reads two indexes on `normalized_events`
+for its owner arms. The normalized-events baseline installs both.
+`20260917131000_project_scoped_history_indexes.sql` installs the first, and
+`20261102130000_normalized_events_v1_transfer_node_index.sql` the second:
 
 | Index | Serves |
 | --- | --- |
 | `normalized_events_project_name_child_idx` | the `SubregistryChanged` arm of `owner_probe`: the `SubregistryChanged` events of one name in source family `ens_v1_registry_l1`, by chain and name key, the namespace joined by `:` to `lower(after_state ->> 'child_node')` |
-| `normalized_events_project_name_node_idx` | the `AuthorityTransferred` arm of `owner_probe`: the `AuthorityTransferred` events of one name in source family `ens_v1_registry_l1`, by chain and name key, the namespace joined by `:` to `lower(after_state ->> 'node')` |
+| `normalized_events_v1_transfer_node_idx` | the `AuthorityTransferred` arm of `owner_probe`: the `AuthorityTransferred` events with source event `Transfer` of one name in source family `ens_v1_registry_l1`, by chain and name key, the namespace joined by `:` to `lower(after_state ->> 'node')` |
 
 Neither index restricts `consumer_visibility`. The statement filters it.
-`history/registry_handoffs_tests.rs` checks that each arm reads its index.
+
+The Transfer arm needs its own partial index. A registry `NewOwner(node, label, owner)` log is
+stored as a `SubregistryChanged` and an `AuthorityTransferred` event, and both carry the parent
+in `after_state ->> 'node'`. `normalized_events_project_name_node_idx` has the same key and
+admits both, so under a top-level node such as `eth` it holds every second-level name's
+`NewOwner` events, and none of them is a `Transfer`. The Transfer arm read through it visits
+every one of them and keeps none, and it cannot stop early, because an arm that finds nothing
+reads its whole key range before the `LIMIT 1` above it is decided.
+`normalized_events_v1_transfer_node_idx` admits `Transfer` events only, so the same arm reads
+the parent's own transfers and nothing else. The handoff read no longer uses
+`normalized_events_project_name_node_idx`.
+
+`history/registry_handoffs_tests.rs` checks that each arm reads its index, and that the
+Transfer arms under a parent with many children read none of the children's rows.
+
+A registry's role counts (`registry_role_count` and `label_role_counts` in
+`apps/api/src/v2/registries/role_counts.rs`) read one index on `normalized_events`. The
+registry detail route and its labels route run them with `include=counts`. The
+normalized-events baseline and `20261102140000_normalized_events_registry_roles_index.sql`
+install it:
+
+| Index | Serves |
+| --- | --- |
+| `normalized_events_registry_roles_idx` | the `latest` step of `CURRENT_ROLES`: activated, readable `PermissionChanged` and `RootPermissionChanged` rows from `EACRolesChanged` in source families `ens_v2_root_l1` and `ens_v2_registry_l1` with a resource and a subject, by chain and lowercased emitting registry, then in the statement's `DISTINCT ON` order |
+
+Its predicate is the statement's constant terms on `normalized_events`, so it holds only the
+rows the statement reads. The lineage join, the block bound and `DISTINCT ON` still drop some
+of them. Its key order lets `DISTINCT ON` read it without a sort. Without it the statement reads
+`normalized_events_emitter_history_idx`, which holds every event the registry emitted, and
+drops every row that is not a role change.
+`apps/api/src/tests/v2_registry_role_counts_index.rs` checks that both statements read the
+index under custom and generic plans and return what the unindexed read returns.
+
+History pages filtered by one record key (`/v1/events`, name history and address history with
+`record_key`) that no name, registration or address anchors read two arms per chain of their
+window (`crates/storage/src/history/record_key_source.rs`): the key's `RecordChanged` rows and
+the chain's `RecordVersionChanged` rows, each in page order and each stopped after one page.
+A `resolver` or `contract_address` scope is the emitter equality inside both arms. Two indexes
+on `normalized_events` serve the `RecordChanged` arm. The normalized-events baseline and
+`20261111120000_normalized_events_record_history_indexes.sql` install them:
+
+| Index | Serves |
+| --- | --- |
+| `normalized_events_record_key_history_idx` | the `RecordChanged` arm of an unscoped page: activated, canonical `RecordChanged` rows by chain and the first 256 characters of `after_state ->> 'record_key'`, newest block first |
+| `normalized_events_record_emitter_key_history_idx` | the `RecordChanged` arm of a page scoped by an emitter: the same rows by chain, lowercased emitting address and key prefix, newest block first |
+
+Both indexes key on `left(after_state ->> 'record_key', 256)`, at most 1,024 bytes, because a
+whole key could pass the largest entry a btree index holds and the chain permits such keys:
+`setText` takes the key as a `string` with no length check and emits it whole in `TextChanged`
+(upstream: .refs/ens_v1/contracts/resolvers/profiles/TextResolver.sol:L15-L22 @ ens_v1@91c966f).
+Stored keys longer than the indexed prefix exist. The arm matches the prefix in its index
+condition and the whole key on the row, so two keys that share their first 256 characters are
+told apart. The arm has every equality the read carries
+in its index condition, so it reads at most one page of entries, and one probe for a key with
+no write on the chain. The lineage, namespace, window and duplicate conditions still drop some
+rows inside the arm, before its limit. A scoped read needs the emitter-led index. The key index
+would walk every write of a common key looking for one emitter, and
+`normalized_events_emitter_history_idx` would walk every event of a large resolver looking for
+one key.
+
+The `RecordVersionChanged` arm reads `normalized_events_projection_idx` with the kind, the
+canonical states and the chain in its index condition, and sorts the chain's record-version
+resets. It reads at most the chain's `RecordVersionChanged` events and no `RecordChanged` row,
+scoped or not, so its cost grows with the chain's record-version resets.
+
+Pages on the record arms are sent unprepared, scoped or not, so each is planned with its own
+values, and anchored pages keep their prepared statements. The planner's choice of the
+emitter-led index for a scoped arm does not rest on the values: PostgreSQL uses no statistics
+from the expressions of a partial index, so each expression equality gets the same default
+selectivity whatever the key or emitter, and the emitter-led index matches three equalities
+where the key index matches two. Extended statistics on either expression, or a change to the
+indexes' predicates, would change that estimate. Either one means reading the scoped plans
+again. On a table with no statistics at all the two can tie, which the tests record.
+
+The `include=total_count` count of a `record_key` read scoped by an emitter reads the same
+arms. Each arm is an ordered scan of its index that returns at most the count's cap plus one
+row, and the count is the capped sum. The arm's limit applies after its own namespace, lineage
+and duplicate conditions, so the scan also reads the rows those conditions drop. Rows read per
+arm are bounded by the cap plus one plus those dropped rows, for any key and any emitter, and
+`history/record_key_plan_tests.rs` pins the cap plus 17 on its fixture. A bitmap over the
+plain statement could not stop at the cap, and the emitter's own index read in order walks
+every event of a large emitter looking for a rare key. Without
+a key the count keeps the plain statement, which for `kind=RecordChanged` can read the
+emitter's `RecordChanged` rows through the emitter-led index in order and stop at the cap.
+
+Without the indexes the arms return the same rows and walk the chain's events in page order.
+`history/record_key_plan_tests.rs` checks each arm's driver and bound in unprepared and custom
+plans, and the rows against the plain statement with and without the indexes. It records the
+generic plans and the plans before `ANALYZE` as evidence only, since these pages are never
+prepared and served tables are analyzed. The
+indexes are advisory ([walk index set](#walk-index-set)). The prebuild is in
+[`ops/record-history-indexes/README.md`](../ops/record-history-indexes/README.md).
 
 When an ENSv1 BaseRegistrar manifest admits ordinary numeric registration and renewal,
 Interpret retains the registrar resource, token lineage, owner and expiry independently of
-registrar-controller logs. Before an admitted plaintext label is known, these lifecycle rows
-have no `logical_name_id` unless a proven registry path already establishes the name
-identity or does so in the same registration transaction. The numeric event alone creates
-no name surface. A previously admitted,
+registrar-controller logs. A numeric event followed in its transaction by an admitted
+controller event of the same kind for the same node that declares `RegistrationGranted`, with no
+other numeric event of that kind for the node between them, is the controller's registration or
+renewal, which the controller event interprets, so the numeric event derives no lifecycle row.
+Only the Mainnet profile admits such controller events. Before an admitted plaintext label is
+known, these lifecycle rows have no `logical_name_id` unless a proven registry path already
+establishes the name identity or does so in the same registration transaction. The numeric
+event alone creates no name surface. A previously admitted,
 non-shadow preimage in the same namespace can make the name known before numeric registration;
 with matching current-registry ownership setup, that registration binds the registrar resource.
 A later admitted controller preimage binds the current retained ENSv1 authority, while a preimage
@@ -1015,11 +1261,19 @@ moves the citation without changing the holder; the earliest transfer in the ran
 address as its sender, which proves the address held the name at the bound. The three
 kinds of historical events are: a `RegistrationGranted` whose `registrant` is the address, a
 `TokenControlTransferred` whose `to` is the address, and an `AuthorityTransferred` whose `owner`
-is the address, each compared lowercased. One partial expression index per kind keys those rows
-by the lowercased value: `normalized_events_address_registrant_match_idx`,
-`normalized_events_address_token_holder_match_idx`, and
-`normalized_events_address_registry_owner_match_idx`. Their expressions and predicates must stay
-identical to the query text. Each candidate arm probes the name, resource, node, resolver/record
+is the address, each compared lowercased. The membership statement
+(`push_historical_address_matches_query` in `crates/storage/src/history/address_evidence.rs`)
+reads them through one subquery per key, `registrant`, `to` and `owner`. Each subquery holds only
+the key's lowercased match and the address length of its value, ends in `OFFSET 0`, and reads
+one partial expression index over every row whose value under the key is 42 characters long: `normalized_events_address_registrant_idx`,
+`normalized_events_address_to_idx`, and `normalized_events_address_owner_idx`. The event kind,
+visibility, canonicality, namespace, publication bound and arm filters all apply after the
+subqueries. PostgreSQL keeps no statistics on a partial index's expression and estimates every
+address alike, so a merged statement combined the address probes with
+`normalized_events_projection_idx` over every grant and transfer of the chain. The fence leaves
+the planner no such clause to combine. A row that holds the address under two keys comes from two
+subqueries and yields one anchor. The indexes' expressions and predicates must stay identical to
+the subqueries' text. Each candidate arm probes the name, resource, node, resolver/record
 key, or selected link through the corresponding index. A lateral planning boundary keeps event
 probes keyed by that address's evidence even at large cardinalities. The database may sort and
 spill all address-specific candidates before returning the first batch; this bounds API memory,
@@ -1043,8 +1297,28 @@ is no full-address application-side anchor, payload, or attribution collection. 
 can still require many retained facts during composition; the fixed name batch does not impose
 a new bound on that name's lifecycle evidence.
 
-The legacy full-selector reader remains in use for unpaged/diagnostic storage calls and
-`GET /v1/events?address=...`; this bounded route does not change those contracts.
+The legacy full-selector reader remains in use for unpaged/diagnostic storage calls and for a
+`GET /v1/events` read that combines `address` with a `name`, `registration_id` or `resolver`
+anchor. A `GET /v1/events` read that `address` alone anchors uses this bounded reader, with its
+`namespace`, `contract_address`, `from_block` and `to_block` applied to every event inside the
+walk.
+
+That bounded reader and the full-selector page must admit the same events. Membership comes from
+the address's anchors, and then every event must also pass the same event-level filters on both
+paths, before paging and before counting. A change to either path is checked against this list:
+
+- the requested namespace of the event itself, not only of the anchor that reached it;
+- activated rows only;
+- readable canonicality, including the block's lineage;
+- `contract_address`, as the event's emitting contract;
+- the block window: `from_block`, `to_block`, the timestamp window and the publication bound;
+- the event kinds: `type`, `exclude_type`, `kind`, or the default product kinds;
+- `record_key`, with its record-version resets;
+- account kinds reached only through their own account arms, never through a name or resource;
+- the product duplicate rules for retained snapshots, token-state-only rows and ENSv2 pointers restated at a `TokenResource`. A registration-keyed read (`registration_id`, a `Resources` selector, or the address walk's `scope=registration`) keeps the restated pointer, because it cannot admit the pointer log's own row, which has no resource. A read of a name or its resources (a `LogicalNamesOrResources` selector, also as an address read's anchors) leaves a restated pointer out only when the selector reads its name, so it keeps one with no name and one read under a later name. The address walk's `scope=both` lists a pointer log row only by the address's names under the read's relations: a name the address held or a current name whose binding is open at the publication, as the composer judges it, or in the catalogue a name anchor of the address. It keeps a restated pointer whose name is none of these, or that has no name. The exact `total_count` of a catalogue page is recounted by the authoritative walk with the catalogue's names, so it leaves out the restatements the page leaves out;
+- one winner among registry handoff copies, chosen over the same filters;
+- the cursor position in the shared history order;
+- `at` and `finality`, refused before either path reads.
 The three indexes cover only activated rows in readable canonicality states, so an anchor read
 that drops either condition cannot use them and falls back to a broad scan, such as
 `normalized_events_projection_idx` without the address as a key: a read with `canonical_only=false` (possible only through the
@@ -1135,7 +1409,10 @@ the five indexes above, that the plan reads `normalized_events_project_node_hist
 `normalized_events_record_id_write_idx` and `normalized_events_record_id_link_idx`, each probe
 keyed by the pointer (its node, its resolver and record id, or its resolver and node), and that
 the mirror lookup, run over a non-empty walk, reads registry pointers
-through `normalized_events_project_v1_pointer_addressed_node_idx`.
+through `normalized_events_project_v1_pointer_addressed_node_idx`. That lookup reads the index
+key behind an `OFFSET 0` fence, with the readable filter, the order and the `LIMIT` outside it.
+`history/attribution/mirror_plan_tests.rs` checks it on a fixture where the unfenced lookup walks
+`normalized_events_chain_block_number_desc_idx`, and checks its rows against the unfenced lookup.
 
 History loaders called with `canonical_only=false` also return rows of activated losing
 branches. For those reads every binding, grant and wrapper-link witness must lie on the event's
@@ -1217,15 +1494,51 @@ ignore, so replaying or redoing the same log under one interpreter build does
 not duplicate the diagnostic. The rows remain append-only across canonicality
 changes and derived-state rebuilds; they are not replay input.
 
+The table also records a well-formed log from an undeclared emitter that
+decodes cleanly but contradicts itself or the emitter's own earlier logs.
+Any contract can emit the ENSv2 registry event signatures, and Interpret admits
+an emitter that announces itself with `RegistryCreated()` as a registry
+([manifests.md](manifests.md#discovery-admission)). Five checks make such a
+log inconsistent. Each is named in the row's `decode_context`, which reads
+`inconsistent <check>: <reason>`:
+
+- `label_hash_mismatch`: a `LabelRegistered` or `LabelReserved` whose `label`
+  does not hash to its `labelHash`.
+- `transfer_batch_length_mismatch`: a `TransferBatch` whose `ids` and `values`
+  differ in length.
+- `token_resource_conflict`: a `TokenResource` that links a token to a
+  different resource from the one the token already holds, whether an earlier
+  `TokenResource` linked it or a `LabelReserved` assigned it.
+- `token_resource_ambiguous`: an `EACRolesChanged` for a resource that the
+  emitter's earlier logs linked to two different tokens.
+  Every later role change on that resource from that emitter is skipped too.
+- `token_regenerated_without_predecessor`: a `TokenRegenerated` whose
+  `oldTokenId` names a token the emitter holds no earlier state for, or one
+  since released, regenerated away, or displaced by a later registration or
+  reservation of its label. Earlier state is a registration, reservation or
+  `TokenResource` link of the token, a `SubregistryUpdated` or
+  `ResolverUpdated` for it, or an earlier `TokenRegenerated` to it.
+
+The decision reads only the log and the state the emitter's earlier logs left,
+so a redo reproduces it. Interpret treats the log as absent: the batch's other
+logs, including earlier and later logs of the same transaction, are interpreted
+exactly as they would be without it. The same log from a manifest-declared
+emitter is fatal, and every other interpretation error stays fatal for every
+emitter. A committed batch also logs one warning for each such row and counts
+it in `phase_runner_interpret_inconsistent_log_skips_total`
+([pipeline monitoring](runbooks/pipeline-monitoring.md#interpret-inconsistent-log-skips)).
+The table's column comments still describe only malformed logs.
+
 The same table also records a well-formed log that Interpret could not select
 because its emitter was admitted by discovery only in a later block of the
 same batch: discovery is forward-only from the admitting observation, so the
 earlier log stays uninterpreted. Such a row carries the source family the
 emitter interprets under, the log's `topic0` as its selection signature,
 `match_all = false`, and a `decode_context` naming the admitting block. A log
-from the admitting block itself is interpreted by the same-block second pass
+from the admitting block itself is interpreted in log order in a later pass of the block
 ([manifests.md](manifests.md#resolver-admission-by-implementation-announcement))
-and produces no row.
+and produces no pre-admission row. It can still produce a malformed-log or
+inconsistent-log row.
 
 For a manifest-declared address, an omitted `start_block` is initially stored
 as `contract_instance_addresses.active_from_block_number = NULL`; interval
@@ -1273,6 +1586,9 @@ the observation block and the greatest preceding address range's close plus
 one. Retired ranges remain unchanged. This preservation does not change raw
 facts, normalized-event identity, or projection ownership.
 
+[Phase state](phase-state.md) names each state a `chain_phase_state` row can
+be in and lists every statement that moves a row, with the code line of each.
+
 A non-retryable validation failure on an already-completed Ingest or Verify
 row changes its lifecycle status from `completed` to `failed` without clearing
 the retained range markers, source provenance, verification level, or content
@@ -1303,7 +1619,8 @@ earlier checkpoint is recorded as `failed` so ordinary phase execution can
 resume it. A saved Verify final checkpoint stays `failed` until current
 configuration and retained verification evidence pass the completed-Verify
 checks. A lock still held by another runner, or a lost lock connection during
-the state update, stops the new runner or refuses the redo. The update and lock use one database
+the state update, refuses the redo. A supervised runner runs that chain again
+with backoff until the lock is free. The update and lock use one database
 connection. If the client cannot tell whether PostgreSQL committed the update
 before that connection failed, the next start reads the durable phase state
 again. An unlock or connection-close error after an acknowledged update is also
@@ -1350,8 +1667,8 @@ backoff. Until the retry takes the lock again, the lock is free.
 A redo that starts in that gap wins. It settles the row and runs. While it
 runs, the supervisor's Live retry fails with `InvalidTransition`, which is not
 retried, so that chain's supervisor stops. Other chains keep running, and the
-process exits nonzero once every chain has stopped. Restart the supervisor
-after the redo finishes.
+runner stays up until it is stopped. Restart the runner after the redo
+finishes.
 
 The lost attempt's head publication can still commit while that redo runs.
 When it replaces readable blocks, it stamps a required redo on Interpret,
@@ -1382,8 +1699,7 @@ depends on the redo:
   have completed. Until then it is refused because Project is not completed.
   The completion error says so.
 - A supervisor's own required redo refused at completion stops that chain.
-  The next supervisor start reruns the required redo. No operator action is
-  needed.
+  Restart the runner. That start reruns the required redo.
 
 Project is treated differently at completion. A Project redo that a stamp
 overtook after its last progress write still completes on one condition.
@@ -1706,6 +2022,100 @@ therefore byte-for-byte unchanged by candidate evidence. Candidate interpretatio
 ENSv1→ENSv2 migration-driven predecessor close or successor open to
 `surface_bindings`.
 
+One `migration_candidate_identity_effects` row proposes no effect. An
+[activation refusal](glossary.md#activation-refusal) has `effect_kind`
+`activation_refusal` and records why an unwrapped or unlocked wrapped
+ENSv1→ENSv2 migration boundary stays a candidate:
+
+- `effect_identity` is `migration-activation-refusal:<correlation id>:<clause>`.
+- `migration_correlation_ids` holds the boundary's one correlation ID, and
+  `correlation_kind` is `authority_transition`.
+- `proposed_effect` holds `logical_name_id`, `boundary_event_identity`,
+  `migration_path` (`unwrapped` or `unlocked_wrapped`), `refusal` and `clause`.
+  `refusal` is `unlocked_registration_unmatched` when the boundary does not name
+  the `.eth` name of its token's label with a recorded cleanup, and
+  `unwrapped_cleanup_unproven` when the unwrapped cleanup proof below refused.
+  `clause` names the check that refused.
+- `evidence_refs` is the boundary's evidence. Position, block hash and
+  canonicality are the boundary's.
+
+`clause` takes exactly these values. The metric
+`phase_runner_interpret_migration_activation_refusals_total` carries the same
+value as its `clause` label.
+
+- `registration of the label's .eth name with a recorded cleanup`: refusal
+  `unlocked_registration_unmatched`, on an `unwrapped` or `unlocked_wrapped`
+  boundary.
+- `cleanup proof evaluated for the boundary`: refusal
+  `unwrapped_cleanup_unproven`. No proof ran for the `unwrapped` boundary.
+- The clauses of the unwrapped cleanup proof, each with refusal
+  `unwrapped_cleanup_unproven`:
+  - `unlocked migration controller declared at the block`
+  - `one boundary for the name in the transaction`
+  - `registrar observations in the boundary transaction`
+  - `incoming and cleanup registrar transfers of the label`
+  - `terminal transfer pair ending at the selected cleanup`
+  - `ENSv1 predecessor and registrar lease of the name`
+  - `lease live at the migration`
+  - `boundary selector names this BaseRegistrar lease and cleanup`
+  - `registrar transfers on the lease token in the boundary transaction`
+  - `registrar transfers of the lease carry the name and token id`
+  - `incoming transfer from the registrar owner`
+  - `registrar transfers into the controller and from it to the Graveyard, in order`
+  - `complete ENSv2 successor`
+  - `ENSv1 registry reclaim, transfer to the Graveyard and record clears`
+
+`locked_wrapped`, `locked_child` and `emancipated_child` boundaries are not
+checked before activation and never get a refusal row.
+
+Activation runs over the same batch output and emits no transition for a
+correlation ID that a refusal row in it names. It does not read stored rows.
+The clause is part of the identity, so a later derivation that refuses with
+another clause writes a second row instead of conflicting with the first. Redo
+clears these rows with the other candidate-effect rows of its range.
+
+Only a registration the manifest-declared ENSv2 `.eth` registry emitted starts a
+`.eth` second-level boundary: an admission of its address with no discovery edge,
+under the `registry` role of `ens_v2_registry_l1`, holding at the registration's
+block. Both migration controllers register only into their `ETH_REGISTRY`.
+Each deployment sets it to the declared address through the `ethRegistry`
+constructor argument, the third word of the deployment's `argsData`.
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/migration/UnlockedMigrationController.sol:L153-L166 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/migration/LockedMigrationController.sol:L102-L110 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/UnlockedMigrationController.json:L16-L19 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/UnlockedMigrationController.json:L624 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/LockedMigrationController_Implementation.json:L16-L19 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/LockedMigrationController_Implementation.json:L744 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UnlockedMigrationController.json:L16-L19 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/UnlockedMigrationController.json:L624 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/LockedMigrationController_Implementation.json:L16-L19 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/LockedMigrationController_Implementation.json:L724 @ ens_v2_sepolia_20261207@2d1a5f27)
+The declared addresses are in
+`manifests/mainnet/ethereum/ens/ens_v2_registry_l1/v1.toml` and
+`manifests/sepolia/ethereum/ens/ens_v2_registry_l1/v3.toml`.
+
+A redeploy of the ENSv2 `.eth` registry keeps the earlier ENSv1→ENSv2 migrations
+only while the old address stays declared as a closed range in the manifest. A
+full redo checks each registration against the declarations at its own block,
+so an address no longer declared starts no boundary for any earlier
+ENSv1→ENSv2 migration. The
+[2026-12-07 Sepolia redeploy](deployment.md#sepolia-ensv2-redeploy-of-2026-12-07)
+drops the previous set whole, so no ENSv1→ENSv2 migration made on that set
+starts a boundary.
+
+A `.eth` second-level registration that no declared ENSv2 `.eth` registry
+emitted starts no `.eth` second-level boundary. It stays ordinary ENSv2 state
+under its registry's name.
+
+A `locked_child` or `emancipated_child` boundary is matched separately. It starts
+only from a registry an ENSv1→ENSv2 migration created. Bigname proves that
+registry by the declared VerifiableFactory's `ProxyDeployed`, whose `sender` is
+the declared locked migration controller or a registry an earlier
+ENSv1→ENSv2 migration created. A registration such a registry emits can start a
+child boundary and join its correlation group. A registration from any other
+registry starts no boundary, joins no correlation group, and writes no refusal
+row.
+
 Consumer activation is a re-derivation semantic, not an in-place serving flag.
 Slice 2A rotated the interpreter content hash for arm-scoped ordinary writes and
 added an explicit transition value. The final activation slice now runs the
@@ -1742,16 +2152,15 @@ settle as a `RegistrationReleased` no later than the grant's block, so the
 release guard leaves exactly one live lease. Token evidence positioned at the
 cleanup itself must also satisfy one of the two evidence conditions below.
 Which of the four kinds carries the token id depends on the deployment profile:
-the Sepolia profile indexes the BaseRegistrar's numeric `NameRegistered` and
-`NameRenewed` as lifecycle events with the token id, while the Mainnet profile
-declares `NameRegistered` for `RegistrationReleased` and `NameRenewed` for
-`RegistrationRenewed` and `ExpiryChanged` (`manifests/mainnet/ethereum/ens/ens_v1_registrar_l1/v1.toml`);
-neither declaration names `RegistrationGranted`, which is what the registrar
-adapter requires before it interprets the numeric events as lifecycle events
-(`crates/adapters/src/schema_v2/protocol/v1/registrar.rs`), and the
-controller-derived `RegistrationGranted`/`RegistrationRenewed` after-state
-carries no token id, so on Mainnet only `TokenControlTransferred` is lease
-evidence, and which transfer that is depends on the path. A retained lease
+the Sepolia profile indexes every BaseRegistrar numeric `NameRegistered` and
+`NameRenewed` as a lifecycle event with the token id, while the Mainnet profile
+indexes only those no admitted controller event covers
+(`manifests/mainnet/ethereum/ens/ens_v1_registrar_l1/v1.toml`,
+`crates/adapters/src/schema_v2/session_transaction.rs`). A controller registration
+or renewal is interpreted from the controller's event, whose
+`RegistrationGranted`/`RegistrationRenewed` after-state carries no token id, so on
+Mainnet a lease a controller granted and renewed has only `TokenControlTransferred`
+as lease evidence, and which transfer that is depends on the path. A retained lease
 never transferred before its direct unwrapped migration is handed to the
 controller first, so the migration transaction's own holder-to-controller
 transfer precedes the cleanup. On the unlocked-wrapped path `unwrapETH2LD`
@@ -1769,6 +2178,9 @@ still apply: the cleanup transfer alone cannot establish a predecessor.
 Predecessor resolution therefore relies on those
 transfers being activated with the name's `logical_name_id`, which the
 ordinary registrar adapter gives them whenever the surface is known.
+For the registrar-token `unwrapped` path the cleanup proof below checks this
+before activation. It refuses a boundary whose incoming or cleanup transfer row
+lacks the name or the token id the boundary records.
 (upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L118-L152 @ ens_v1@91c966f)
 (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L382-L395 @ ens_v1@91c966f)
 (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L128-L150 @ ens_v2@a971bd6) The writer closes whatever `ens_v1` binding of the
@@ -1791,6 +2203,15 @@ proof requires the admitted BaseRegistrar holder-to-controller transfer,
 registry reclaim to that controller, registry transfer to Graveyard, any
 emitted resolver/TTL clears, the matching registrar transfer to Graveyard,
 and exactly one complete ENSv2 successor for the same name and transaction.
+A complete successor is the registry's registration with one mint to the
+registrant by the controller, one link of the token to its resource, and the
+first role grant on that resource, to the registrant. The proof counts the
+resource's links from the registration to the end of the transaction and
+requires exactly one. The link precedes the grant. The mint precedes the
+link, or follows the grant with no other role change on the token between
+them. These are the two orders the declared registries emit.
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L501-L506 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L503-L516 @ ens_v2_sepolia_20261207@2d1a5f27)
 The controller entry and selected cleanup must be the unique terminal pair
 of same-label registrar transfers, in strict log order. Earlier ordinary
 transfers remain outside the reconciliation window: their token control,
@@ -1801,8 +2222,11 @@ the token before transferring it into the controller in the same transaction.
 The name may enter the transaction bound to its lease or, after a registrar
 transfer without `reclaim`, to the registry-only resource the lease goes on
 under; the registrar state is the lease either way.
-The successor proof ends at its initial mint/resource-link/role-grant sequence;
-subsequent same-transaction token transfers and role changes remain ordinary.
+The successor proof's mint and role checks stop once its registration's mint
+and role grant have both occurred. Subsequent same-transaction token transfers
+and role changes remain ordinary. The resource-link count does not stop there.
+It runs from the registration to the end of the transaction, requires exactly
+one link, and checks that link's position.
 (upstream: .refs/ens_v2/contracts/deployments/sepolia-20260629-r1/ETHRegistry.json:L2347 @ ens_v2@a971bd64)
 Reconciliation retains raw facts and normalized ownership/cleanup observations,
 but removes intervening ENSv1 authority bindings and the permission grants
@@ -1823,16 +2247,57 @@ to the existing registrar resource without fields that would restore temporary
 registry-only authority. Thus the actual registrar lease stays the predecessor
 at cleanup, and no replacement ENSv1 binding survives the strict cross-arm
 transition. Missing,
-ambiguous, or mismatched proof leaves ordinary interpretation unchanged; zero
-or multiple eligible predecessors remain integrity errors in the writer.
+ambiguous, or mismatched proof leaves ordinary interpretation unchanged. The
+boundary then stays a candidate: Interpret stores one
+[activation refusal](glossary.md#activation-refusal) naming the refusing clause,
+emits no migration authority transition and commits the batch. The writer still
+treats zero or multiple eligible predecessors of an activated boundary as
+integrity errors.
 (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L111-L119 @ ens_v2@a971bd64)
 (upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L146-L148 @ ens_v2@a971bd64)
 (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L382-L395 @ ens_v1@91c966f)
 (upstream: .refs/ens_v1/contracts/wrapper/NameWrapper.sol:L1022-L1031 @ ens_v1@91c966f)
 
-For the `.eth` second-level names covered by slice 2A, zero matching ENSv1
+A lease that bigname first learns of from a legacy-controller `NameRenewed`, with
+no registration observed, records the zero address as its holder until a
+BaseRegistrar transfer names one. For such a lease the proof does not compare the sender of the
+holder-to-controller transfer with the recorded holder, since the controller
+takes the token from whoever holds it. Every other clause above still applies,
+so a transfer of that lease to anyone but the controller is not reconciled.
+(upstream: .refs/ens_v2/contracts/src/migration/UnlockedMigrationController.sol:L92-L121 @ ens_v2@a971bd64)
+
+The proof requires a `NewResolver` clear to the zero address when the name has
+an ENSv1 resolver, except when that resolver link came from the 2017 registry.
+A lease can exist with no write to the current registry. The current registry
+reads its fallback to the 2017 registry only while it holds no record of the
+name. Its `setRecord` emits `NewResolver` only when its own stored resolver
+changes. So a name whose resolver only the 2017 registry holds is not refused
+for a missing resolver clear.
+(upstream: .refs/ens_v1/contracts/ethregistrar/BaseRegistrarImplementation.sol:L118-L128 @ ens_v1@91c966f)
+(upstream: .refs/ens_v1/contracts/registry/ENSRegistryWithFallback.sol:L18-L24 @ ens_v1@91c966f)
+(upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L33-L41 @ ens_v1@91c966f)
+(upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L174-L188 @ ens_v1@91c966f)
+
+The proof refuses some ordinary chain shapes. Each such boundary stays a
+candidate with its activation refusal:
+
+- A name whose current-registry owner was set to the zero address before the
+  ENSv1→ENSv2 migration, while its lease has no recorded holder.
+- A lease bigname never named by its label, known only from a numeric
+  BaseRegistrar history.
+
+Each unwrapped boundary that stays a candidate without the proof logs a warning,
+`unwrapped ENSv1→ENSv2 migration boundary stays a candidate without its cleanup
+proof`, naming the clause that refused it, with the chain, block, transaction
+and name.
+
+For an activated `.eth` second-level boundary, zero matching ENSv1
 predecessors and multiple matching ENSv1 predecessors are both integrity
-errors. The unlocked ERC-721 entry accepts transfers only from BaseRegistrar,
+errors in the identity writer. Only `unwrapped` and `unlocked_wrapped`
+boundaries are checked before activation. For `unlocked_wrapped`,
+`locked_wrapped` and child boundaries the writer's predecessor check is the
+only predecessor check: they are not checked against their predecessor before
+activation. The unlocked ERC-721 entry accepts transfers only from BaseRegistrar,
 whose `ownerOf` rejects a token after its expiry, and both wrapper entry points
 accept transfers only from NameWrapper. NameWrapper treats a `.eth` second-level
 name as expired for transfer at the start of registrar grace.
@@ -1916,7 +2381,10 @@ candidate, where the generator records `hash =
 keccak256(name)`.[^graph-ens-rainbow-table][^graph-ens-rainbow-hash]
 
 Authority stays split between the two tables. `ens_names` is an unverified
-staging store: every operator-loaded row is only a claim. `label_preimages`
+staging store: every operator-loaded row is only a claim. The API also stages
+there each label a name request proves
+([name inputs](api-v1.md#name-inputs)), and the import checks those rows like
+any other. `label_preimages`
 remains the verified store: a candidate becomes a preimage row only when it is
 exactly one DNS label and re-hashes — keccak256 of the raw label bytes — to the
 row's recorded hash. A rejected candidate leaves no trace beyond the import's
@@ -1937,7 +2405,13 @@ fills a table the importer never reads, and the run reports zero scanned rows
 rather than failing — the phase table exists, it is just empty. Load the dump's
 rows into `bigname_phase.ens_names` without letting the rest of the dump run
 against that table: `\copy` the data section, or extract the dump's `COPY`
-statement and retarget only that. Do not rewrite the dump's schema
+statement and retarget only that. A `COPY` into the table fails on the first
+hash it already holds, and API hosts may already have staged label candidates
+there. Setting `BIGNAME_API_LABEL_STAGING_PER_SECOND=0` stops new candidates
+but keeps those already staged. So whenever the table may hold candidates, copy
+into a temporary table and insert from it with `ON CONFLICT DO NOTHING`. Copy
+directly only when staging is `0` on every API host and the table is still empty
+after that. Do not rewrite the dump's schema
 qualification globally, because the same rewrite also redirects the dump's
 `DROP TABLE`
 (upstream: .refs/ens_rainbow/src/main.rs:L33 @ ens_rainbow@bc44492)
@@ -2400,6 +2874,15 @@ or the latest persisted state per key. A smaller capacity may cause more
 database reads, but it has no interpretation meaning and is not part of the
 [interpreter content hash](glossary.md#interpreter-content-hash).
 
+The [lookahead loader](glossary.md#lookahead-loader) holds at most 1,024 decoded
+prior events at a time. Its rounds read events in chunks of that size and keep
+only the references they follow. Its restore applies the final set's events in
+chunks of that size, in restore order, and drops each chunk once applied. The
+adapter state the restore builds is not bounded this way: it keeps every loaded
+name, resource and [ENSv2 state key](glossary.md#ensv2-state-key) until the batch
+ends. A batch whose time span makes many registrations fall due still needs
+memory in proportion to them.
+
 ENSv1 [registry fallback handoff](glossary.md#registry-fallback-handoff)
 tracking is populated only by pointers selected through the old registry. Its
 per-name fan-out contains at most one entry for each distinct registry, registrar, or wrapper resource given an old-registry pointer since the preceding handoff. Repeated authority epochs and wrap/unwrap cycles can therefore grow this set without a fixed per-name ceiling until handoff.
@@ -2471,6 +2954,13 @@ Interpret's adapter handles the Basenames Base families with its ENSv1 protocol
 code, so the loader applies the same name model and dependency rules to them. Before
 interpreting, the adapter decodes the batch's logs without interpreting them
 and lists every name (by namehash) and resource the logs can touch.
+For a name a log carries, that is the name and each of its parents, hashed in
+one pass from the root, so listing costs time linear in the log's bytes. A
+dot-separated name of more than 128 labels is observed as no name
+([architecture](architecture.md#normalization-and-preimage-observation)), so it
+lists none of its nodes. An ENSv2 resolver's DNS-encoded name of more than 128
+labels lists only its own node, the one interpreting it can read. The name a
+declared NameWrapper's `NameWrapped` carries has no such limit.
 Interpret adds the names whose registrar expiry plus the 90-day grace period
 falls inside the batch's time span (the Basenames Base registrar has the same
 grace period (upstream: .refs/basenames/src/util/Constants.sol:L15 @ basenames@1809bbc)
@@ -2488,9 +2978,11 @@ of those names and resources, adds the names and resources those events
 reference, and repeats until a round adds nothing. Each round reads only the
 names, resources and ENSv2 state keys the previous round added, and a retried
 attempt (below) only the names and keys it adds and what those link to, so
-Interpret reads each name, resource and key once per batch: in one snapshot the
-latest event of a key does not depend on which names, resources or keys asked
-for it. To find the state keys of the
+the rounds read each name, resource and key once per batch. They read events
+only to follow their references. The restore then reads the latest events of the
+final set again in one query, which returns exactly the rounds' events: in one
+snapshot the latest event of a key does not depend on which names, resources or
+keys asked for it. To find the state keys of the
 requested names and resources it reads every stored event of theirs marked
 canonical, safe or finalized, whether or not the event's block is still on the
 canonical lineage, and the restore then takes, for each key, the latest event on
@@ -2989,29 +3481,30 @@ silently narrowing the fingerprint.
 
 ### Walk index set
 
-An operator may drop the `normalized_events` indexes Interpret does not read for the length
-of a from-zero walk or a full-history Interpret redo, and rebuild them before Project runs,
-with [`ops/walk-index-set`](../ops/walk-index-set/README.md). The indexes Interpret keeps are
-the [walk index set](glossary.md#walk-index-set). Indexes are access paths, not hash inputs:
-dropping or rebuilding one changes no stored row and leaves the primary key, the
-`event_identity` unique key and every foreign key in place, so database constraints stay
-authoritative. The rule that splits the indexes:
+An operator may drop the `normalized_events` indexes Interpret does not read for the length of a
+from-zero walk or a full-history Interpret redo with
+[`ops/walk-index-set`](../ops/walk-index-set/README.md). The phase runner rebuilds any that is
+missing or invalid before Project's first batch, and `install.sql` rebuilds them by hand. The
+indexes Interpret keeps are the [walk index set](glossary.md#walk-index-set). Indexes are access
+paths, not hash inputs: dropping or rebuilding one changes no stored row and leaves the primary
+key, the `event_identity` unique key and every foreign key in place, so database constraints
+stay authoritative. The rule that splits the indexes:
 
 - An index is kept when a statement Interpret runs can read it: its loaders, its writer, the
   redo-range preparation, the flag recompute, or the manifest sync a runner start performs.
 - Every other index is a read path for Project, the API or an operator's
-  `phase-runner inspect` command. Project starts only after
-  Interpret completes, and the API refuses the routes that read them while an Interpret redo
-  is in progress (the public namespace snapshot and the composed name reads require each
-  served chain's Interpret not to be in a redo). The one exception is the event audit,
-  `GET /v1/diagnostics/events`, which stays available during a redo by design. Its record
-  attribution reads six of the dropped indexes (the ENSv1 and Basenames record node indexes,
-  the two record-ID indexes, `normalized_events_project_node_history_idx` and
-  `normalized_events_project_v1_pointer_addressed_node_idx`), so while they are dropped it
-  reads without them and, on a large database, may exceed the API's statement timeout
-  (`BIGNAME_API_DB_STATEMENT_TIMEOUT_MS`, [production settings](production.md)) until
-  `install.sql` has run. The `phase-runner inspect` block and raw-event windows, which an
-  operator runs by hand, count and list normalized events by block hash through
+  `phase-runner inspect` command. Project starts only after Interpret completes, and the API
+  refuses the routes that read them while an Interpret redo is in progress (the public namespace
+  snapshot and the composed name reads require each served chain's Interpret not to be in a
+  redo). The one exception is the event audit, `GET /v1/diagnostics/events`, which stays
+  available during a redo by design. Its record attribution reads six of the dropped indexes
+  (the ENSv1 and Basenames record node indexes, the two record-ID indexes,
+  `normalized_events_project_node_history_idx` and
+  `normalized_events_project_v1_pointer_addressed_node_idx`), so while they are dropped it reads
+  without them and, on a large database, may exceed the API's statement timeout
+  (`BIGNAME_API_DB_STATEMENT_TIMEOUT_MS`, [production settings](production.md)) until the runner
+  or `install.sql` rebuilds them. The `phase-runner inspect` block and raw-event windows, which
+  an operator runs by hand, count and list normalized events by block hash through
   `normalized_events_block_idx` and read more of the table while it is dropped.
 
 The 17 kept indexes and the statements that read them:
@@ -3026,9 +3519,9 @@ The 17 kept indexes and the statements that read them:
 | `normalized_events_chain_block_number_idx`, `normalized_events_chain_block_number_desc_idx` | the redo-range clear and preparation, the full-state restore, the loader-choice family probe and the due-names block-before-batch read; either twin serves each |
 | `normalized_events_projection_idx` | the manifest sync's retained admission history (`retained_admission_manifests` in `crates/manifests/src/schema_v2_persistence.rs`), which reads every `SourceManifestUpdated` row by kind |
 | `normalized_events_manifest_idx` | the manifest sync's latest `SourceManifestUpdated` per manifest at runner start (`lock_phase_writers` in `crates/manifests/src/schema_v2_sync_state.rs`, `load_manifest_states` in `schema_v2_event_history.rs`), one index probe per manifest |
-| `normalized_events_v1_direct_node_probe_idx`, `normalized_events_v1_due_probe_idx`, `normalized_events_basenames_direct_node_probe_idx`, `normalized_events_basenames_due_probe_idx`, `normalized_events_v2_direct_node_probe_idx`, `normalized_events_v2_key_probe_idx`, `normalized_events_v2_due_probe_idx`, `normalized_events_v2_lookahead_probe_idx` | the lookahead loader (`ops/v1-lookahead-indexes/README.md`); every lookahead chain runs every arm, so all eight stay even where some hold no rows |
+| `normalized_events_v1_direct_node_probe_idx`, `normalized_events_v1_due_probe_idx`, `normalized_events_basenames_direct_node_probe_idx`, `normalized_events_basenames_due_probe_idx`, `normalized_events_v2_direct_node_probe_idx`, `normalized_events_v2_key_probe_idx`, `normalized_events_v2_due_probe_idx`, `normalized_events_v2_lookahead_probe_idx` | the lookahead loader (`ops/v1-lookahead-indexes/README.md`); every lookahead chain runs every arm, so all eight stay even where some hold no rows. Project also reads `normalized_events_v2_key_probe_idx`, in the `slots` and `chains` steps of `project:families.resolution_paths.prepare` ([table ownership](#table-ownership)) |
 
-The other 32 serve only Project, the API and `phase-runner inspect`, and `ops/walk-index-set/drop.sql` drops exactly
+The other 38 serve only Project, the API and `phase-runner inspect`, and `ops/walk-index-set/drop.sql` drops exactly
 these: `normalized_events_history_account_owner_idx`,
 `normalized_events_history_account_subject_idx`, `normalized_events_history_reverse_address_idx`,
 `normalized_events_history_registrar_lease_idx`, `normalized_events_registry_token_idx`,
@@ -3042,23 +3535,61 @@ these: `normalized_events_history_account_owner_idx`,
 `normalized_events_registry_announcement_idx`, `normalized_events_wrapper_departure_idx`,
 `normalized_events_user_registry_departure_idx`, `normalized_events_mainnet_wrapper_departure_idx`,
 `normalized_events_mainnet_user_registry_departure_idx`,
+`normalized_events_registry_departure_idx`,
 `normalized_events_pointer_after_resolver_history_idx`,
 `normalized_events_pointer_before_resolver_history_idx`, `normalized_events_project_name_node_idx`,
-`normalized_events_project_name_child_idx`, `normalized_events_address_registrant_match_idx`,
+`normalized_events_project_name_child_idx`, `normalized_events_v1_transfer_node_idx`,
+`normalized_events_address_registrant_match_idx`,
 `normalized_events_address_token_holder_match_idx`,
 `normalized_events_address_registry_owner_match_idx`,
-`normalized_events_address_root_permission_idx`, `normalized_events_project_node_history_idx`
+`normalized_events_address_to_idx`, `normalized_events_address_registrant_idx`,
+`normalized_events_address_owner_idx`,
+`normalized_events_address_root_permission_idx`, `normalized_events_registry_roles_idx`,
+`normalized_events_project_node_history_idx`
 and `normalized_events_project_v1_pointer_addressed_node_idx`.
 
+Two indexes on `normalized_events` are advisory, outside both sets:
+`normalized_events_record_key_history_idx` and
+`normalized_events_record_emitter_key_history_idx`, which serve history pages filtered by one
+record key ([table ownership](#table-ownership)). `drop.sql` leaves them, so Interpret keeps
+them current through a walk. An operator builds them with
+[`ops/record-history-indexes/install.sql`](../ops/record-history-indexes/README.md) before the
+schema-migration that adopts them. The phase runner never builds them. The API starts and
+serves without them, whatever `BIGNAME_API_WALK_INDEX_SET_CHECK` says, with a WARN at startup
+naming each one that is not in place. The reads they serve return the same rows without them,
+more slowly.
+
 A new index on `normalized_events` joins one list in the change that adds it: the drop list
-when Interpret does not read it, the kept set when Interpret does.
-`crates/interpret/src/load/walk_index_set_tests.rs` fails until the two lists together are
+when Interpret does not read it, the kept set when Interpret does, or the advisory list when it
+is an API read path that the runner must not build and whose absence must not stop the API.
+The phase runner carries the lists, with the statements and reviewed definitions, in
+`crates/storage/src/walk_index_set/constants.rs`, and
+`crates/storage/src/walk_index_set/tests.rs` fails until they match the scripts.
+`crates/interpret/src/load/walk_index_set_tests.rs` fails until the three lists together are
 every index the baseline defines on the table, and proves that Interpret, over ENSv1,
 Basenames and ENSv2 histories through either loader, scans `normalized_events` sequentially
 nowhere without the drop list and stores the same rows. That test shows each statement keeps
 an index path, not that the path is keyed: a name-only read falls back to a range of
 `normalized_events_chain_block_number_idx`, which is why `normalized_events_name_history_idx`
 stays although a walk over ENSv1-only history never reads it.
+
+Before every Project entry the runner reads the drop list's state in the catalog
+(`crates/storage/src/walk_index_set.rs`). It builds each missing index with `install.sql`'s
+statement, concurrently and outside a transaction, and drops and rebuilds an index that is not
+valid and ready (`apps/phase-runner/src/walk_index_restore.rs`). It never drops a valid index,
+and a valid index whose definition differs from `install.sql`'s is kept and read as found,
+with a warning that prints both. A changed definition therefore takes a new name: a release
+that changes what one of these indexes holds adds an index under a new name and drops the old
+one, so a runner or API of the previous release still finds the names it expects. A name held
+by another relation stops Project instead. The
+[walk index set README](../ops/walk-index-set/README.md#the-phase-runners-rebuild) describes the
+rebuild, its log lines and its failures.
+
+The API reads the same state at startup and refuses to start while any of these indexes is
+missing, not valid and ready, or under a name another relation holds, unless
+`BIGNAME_API_WALK_INDEX_SET_CHECK=warn` (`apps/api/src/startup_preflight.rs`,
+[the API's startup check](../ops/walk-index-set/README.md#the-apis-startup-check)). It reads
+an index with another definition as found, as the runner does.
 
 ## Projection publication
 
@@ -3233,6 +3764,14 @@ instead of sorting every matching event; the remaining sort keys only order the
 events of one block. Anchored reads start from their anchor's own indexes. The
 older ascending `(chain_id, block_number)` index read backward puts events
 without a block first, so it cannot serve this order.
+
+A page with a `record_key` filter that no name, registration, or address
+anchors, scoped by `resolver` or `contract_address` or not, reads the key's
+writes through their own partial indexes instead, and the record-version resets
+through the kind index, one arm of each per chain of the window, each in the
+page order ([table ownership](#table-ownership)). So a rare or unknown key costs
+one index probe for its writes, and a window over several chains merges at most
+one page of writes per chain.
 
 A continued page built by the ordinary history page builder also bounds the
 scan at the cursor event's block, read in the same transaction that validates

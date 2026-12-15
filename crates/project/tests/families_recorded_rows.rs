@@ -13,10 +13,11 @@
 //! names, resolver changes and a created registry.
 //!
 //! The digest covers every family table. The test requires rows in the tables the path history
-//! is there to fill, and the lookup and summary rows of the subname. Eight tables are empty in
+//! is there to fill, and the lookup and summary rows of the subname. Nine tables are empty in
 //! this history and the digest says nothing about them: the two hydration work tables, the two
 //! address record indexes, the record values by record id, the resolver links, the account
-//! approvals and the Universal Resolver proxies.
+//! approvals, the Universal Resolver proxies and the child listing's preimage watermarks, which
+//! need a second chain.
 //!
 //! Project clears obsolete hydration retry scheduling while it applies each Ethereum Mainnet
 //! block, and only there (`docs/projections.md`, "Follow-only hydration"). So the same seed is
@@ -37,10 +38,10 @@ const TARGET: i64 = 300;
 /// family marker and the history catalogue marker are taken without their generation and
 /// without the content hash of the build that wrote them, which differs between builds by
 /// design.
-const RECORDED: &str = "ce61ff3fb2433f8e01537e63561ad5ebd3b8b0b042f71c434a475fd6fcad0bd1";
+const RECORDED: &str = "81c290461f6b18763ae6453fdcbcd1ae42d9f4d8dfdec3fb15359f8abfb02a66";
 const MAINNET: &str = "ethereum-mainnet";
 /// The same digest for the seed alone on `MAINNET`.
-const RECORDED_MAINNET: &str = "9344ccd591a578fc3d512489d2c0ebcecf30db75aaebc7303253a99275b7da0f";
+const RECORDED_MAINNET: &str = "cc635e68826880d4413cbbb9d2b7d4380ecc4615b49921d2884566b835d72f93";
 
 /// The tables the ENSv2 path history fills. The digest holds a selection change to account
 /// only where they have rows.

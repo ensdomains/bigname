@@ -295,6 +295,135 @@ async fn missing_hydration_rpc_fails_before_a_rebuild_publishes() -> Result<()> 
     db.cleanup().await
 }
 
+/// A resolver can return a string with a NUL byte, which PostgreSQL cannot store. It is a failed
+/// read, as a malformed return is: the head block publishes with no value, the failure is
+/// counted, and the next follow block does not read the selector again inside the retry delay. A
+/// reverse name and a text record each meet it, under either retry setting.
+#[tokio::test]
+async fn a_hydrated_nul_byte_is_a_failed_read_and_the_block_publishes() -> Result<()> {
+    let mut stopped = Vec::new();
+    for (label, text) in [
+        ("live_family_nul_failed_read_reverse", false),
+        ("live_family_nul_failed_read_text", true),
+    ] {
+        for retry_family_failures in [true, false] {
+            let db = setup(label, 2).await?;
+            if text {
+                seed_text(db.pool()).await?;
+            } else {
+                seed_reverse(db.pool(), ADDRESS).await?;
+            }
+            let rpc = HydrationRpc::spawn(BTreeMap::from([(block_hash(1, 1), "a\0b.eth".into())]))
+                .await?;
+            publish(db.pool(), ETHEREUM, 1, 1, 0, 0).await?;
+            let phase = ProjectPhase::with_hydration(db.pool().clone(), urls(&rpc.endpoint)?)
+                .with_family_settings(FamilySettings {
+                    retry_family_failures,
+                    ..FamilySettings::default()
+                });
+            let at_head = |current: i64, latest: i64| -> Result<PhaseContext> {
+                Ok(PhaseContext {
+                    chain_id: ETHEREUM.into(),
+                    phase: PhaseName::Project,
+                    mode: RunMode::Normal,
+                    redo_attempt: None,
+                    sources: Arc::from([]),
+                    available_heads: Some(HeadMarkers {
+                        latest: BlockMarker::new(latest, block_hash(1, latest))?,
+                        safe: None,
+                        finalized: None,
+                    }),
+                    live_handoff: None,
+                    resume: PhaseResume {
+                        current: Some(BlockMarker::new(current, block_hash(1, current))?),
+                        ..Default::default()
+                    },
+                })
+            };
+            let case = format!("{label} under retry {retry_family_failures}");
+            let outcome = match phase.run_batch(at_head(0, 1)?).await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    stopped.push(format!("{case}: the head block stopped: {error}"));
+                    rpc.server.abort();
+                    db.cleanup().await?;
+                    continue;
+                }
+            };
+            let PhaseBatchOutcome::Complete(progress) = outcome else {
+                anyhow::bail!("{case}: the head block did not finish")
+            };
+            assert_eq!(
+                progress.current,
+                Some(BlockMarker::new(1, block_hash(1, 1))?),
+                "{case}"
+            );
+            let marker: i64 = sqlx::query_scalar(
+                "SELECT current_block_number FROM project_family_marker WHERE chain_id=$1",
+            )
+            .bind(ETHEREUM)
+            .fetch_one(db.pool())
+            .await?;
+            assert_eq!(marker, 1, "{case}: the head block published");
+            assert_eq!(
+                nul_read_state(db.pool(), text).await?,
+                (true, Some(1)),
+                "{case}: no value, one failure"
+            );
+            // Block 2 is the next follow block and hydrates. Without the failed-read delay it would
+            // read the selector again.
+            let calls = rpc.calls.lock().unwrap().len();
+            publish(db.pool(), ETHEREUM, 1, 2, 0, 0).await?;
+            let PhaseBatchOutcome::Complete(progress) = phase.run_batch(at_head(1, 2)?).await?
+            else {
+                anyhow::bail!("{case}: the next block did not finish")
+            };
+            assert_eq!(
+                progress.current,
+                Some(BlockMarker::new(2, block_hash(1, 2))?),
+                "{case}"
+            );
+            assert_eq!(
+                rpc.calls.lock().unwrap().len(),
+                calls,
+                "{case}: the failed read waits out its retry delay"
+            );
+            assert_eq!(
+                nul_read_state(db.pool(), text).await?,
+                (true, Some(1)),
+                "{case}: the failed read is unchanged at the next block"
+            );
+            rpc.server.abort();
+            db.cleanup().await?;
+        }
+    }
+    assert!(
+        stopped.is_empty(),
+        "a NUL byte must be a failed read: {stopped:#?}"
+    );
+    Ok(())
+}
+
+/// Whether the seeded selector has no value, and its count of failed reads in a row.
+async fn nul_read_state(pool: &PgPool, text: bool) -> Result<(bool, Option<i32>)> {
+    Ok(if text {
+        sqlx::query_as(
+            "SELECT hydrated_value IS NULL, hydration_failures
+             FROM project_node_record_value WHERE record_key = 'text:url'",
+        )
+        .fetch_one(pool)
+        .await?
+    } else {
+        sqlx::query_as(
+            "SELECT hydrated_name IS NULL, attempt_failures
+             FROM project_reverse_tuple WHERE address = $1",
+        )
+        .bind(ADDRESS)
+        .fetch_one(pool)
+        .await?
+    })
+}
+
 #[tokio::test]
 async fn project_redo_behind_the_canonical_head_defers_hydration() -> Result<()> {
     let db = setup("live_family_redo_rpc_free", 2).await?;
@@ -599,4 +728,62 @@ async fn failed_text_hydration_retracts_the_previous_head_value() -> Result<()> 
 #[tokio::test]
 async fn text_hydration_rpc_failure_serves_no_value_for_the_new_write() -> Result<()> {
     text_failure(FAILED_MULTICALL_BATCH).await
+}
+
+// Publication lag, row 9: with block 2 loaded and a lag of one, block 1 is the readable head, so
+// Project hydrates there and pins its read to block 1's hash, never to the newest loaded block.
+#[tokio::test]
+async fn lagged_publication_hydrates_at_the_readable_head() -> Result<()> {
+    let db = setup("live_family_reverse_lagged", 2).await?;
+    seed_reverse(db.pool(), ADDRESS).await?;
+    let rpc = HydrationRpc::spawn(BTreeMap::from([
+        (block_hash(1, 1), "alice.eth".into()),
+        (block_hash(1, 2), "bob.eth".into()),
+    ]))
+    .await?;
+    let genesis = BlockMarker::new(0, block_hash(1, 0))?;
+    publish_lagged_heads(
+        db.pool(),
+        ETHEREUM,
+        &HeadMarkers {
+            latest: BlockMarker::new(2, block_hash(1, 2))?,
+            safe: Some(genesis.clone()),
+            finalized: Some(genesis),
+        },
+        1,
+    )
+    .await?;
+    let head: (i64, String) = sqlx::query_as(
+        "SELECT latest_block_number, latest_block_hash FROM chain_heads WHERE chain_id = $1",
+    )
+    .bind(ETHEREUM)
+    .fetch_one(db.pool())
+    .await?;
+    assert_eq!(head, (1, block_hash(1, 1)));
+    project(db.pool(), Some(urls(&rpc.endpoint)?), 1, 1, false).await?;
+    assert_primary(
+        db.pool(),
+        ADDRESS,
+        "success",
+        Some("alice.eth"),
+        Some(&block_hash(1, 1)),
+    )
+    .await?;
+    let attempt: (Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT attempt_block, attempt_hash FROM project_reverse_tuple WHERE address = $1",
+    )
+    .bind(ADDRESS)
+    .fetch_one(db.pool())
+    .await?;
+    assert_eq!(attempt, (Some(1), Some(block_hash(1, 1))));
+    let newest: String = sqlx::query_scalar(
+        "SELECT canonicality_state::text FROM chain_lineage
+         WHERE chain_id = $1 AND block_number = 2",
+    )
+    .bind(ETHEREUM)
+    .fetch_one(db.pool())
+    .await?;
+    assert_eq!(newest, "observed");
+    rpc.server.abort();
+    db.cleanup().await
 }

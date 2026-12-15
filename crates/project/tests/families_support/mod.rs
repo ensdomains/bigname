@@ -12,9 +12,12 @@ use bigname_test_support::{TestDatabase, TestDatabaseConfig};
 use serde_json::{Value, json};
 use sqlx::{PgPool, raw_sql};
 
+pub mod address_listing;
+mod child_listing;
 pub mod compose;
 pub mod ens_v2_path;
 mod expiry_policy;
+pub mod listing_cases;
 pub mod workers;
 pub use expiry_policy::expected_registration_expiry;
 
@@ -28,13 +31,16 @@ pub const FIXTURE_APPLICATION: &str = "families_fixture";
 pub const CONTENT_HASH: &str = bigname_test_support::PROJECTION_CONTENT_HASH;
 
 /// The tables a rebuild composes in its composition pass rather than in its ranges.
-pub const COMPOSED_TABLES: [&str; 13] = [
+pub const COMPOSED_TABLES: [&str; 17] = [
     "project_lookup_name",
     "project_lookup_relation",
     "project_lookup_inventory",
     "project_lookup_record",
     "project_lookup_dependency",
     "project_name_summary",
+    "project_child_listing",
+    "project_child_listing_count",
+    "project_address_listing",
     "project_address_history_anchor",
     "project_history_source",
     "project_history_source_edge",
@@ -42,6 +48,7 @@ pub const COMPOSED_TABLES: [&str; 13] = [
     "project_address_name_index",
     "project_address_record_node_index",
     "project_address_record_id_index",
+    "project_event_count",
 ];
 
 pub fn hash(block: i64) -> String {
@@ -103,6 +110,10 @@ pub const FAMILY_TABLES: &[&str] = &[
     "project_address_record_id_index",
     "project_name_history",
     "project_name_summary",
+    "project_child_listing",
+    "project_child_listing_count",
+    "project_child_preimage_watermark",
+    "project_address_listing",
     "project_lookup_name",
     "project_lookup_relation",
     "project_lookup_inventory",
@@ -113,6 +124,10 @@ pub const FAMILY_TABLES: &[&str] = &[
 pub struct Fixture {
     pub database: TestDatabase,
     pub pool: PgPool,
+    /// The child listing checks of this fixture's publications (`child_listing.rs`).
+    listing_checks: child_listing::Checks,
+    /// The address listing checks of this fixture's publications (`address_listing.rs`).
+    address_listing_checks: address_listing::Checks,
 }
 
 impl Fixture {
@@ -183,7 +198,12 @@ impl Fixture {
             held.push(connection);
         }
         drop(held);
-        let fixture = Self { database, pool };
+        let fixture = Self {
+            database,
+            pool,
+            listing_checks: child_listing::Checks::default(),
+            address_listing_checks: address_listing::Checks::default(),
+        };
         fixture.lineage(CHAIN, blocks).await?;
         Ok(fixture)
     }
@@ -205,6 +225,24 @@ impl Fixture {
         Ok(())
     }
 
+    /// The canonical block `block` of `CHAIN` after `lineage`'s last, at `timestamp` in Unix
+    /// seconds rather than 12 seconds after its parent: a clock past a deadline weeks away.
+    pub async fn block_at(&self, block: i64, timestamp: i64) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO chain_lineage (chain_id, block_hash, parent_hash, block_number,
+                 block_timestamp, canonicality_state)
+             VALUES ($1, $2, $3, $4, to_timestamp($5::bigint), 'canonical')",
+        )
+        .bind(CHAIN)
+        .bind(hash(block))
+        .bind(hash(block - 1))
+        .bind(block)
+        .bind(timestamp)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// One family run of `chain` to `target` in normal mode.
     pub async fn apply_on(
         &self,
@@ -221,20 +259,29 @@ impl Fixture {
             &FamilyOptions::new(CONTENT_HASH),
         )
         .await?;
-        self.check_expiry_selector(&outcome, target).await;
+        self.check_publication(chain, &outcome, target).await;
         Ok(outcome)
     }
 
-    /// Every publication a family test makes must leave an exact expiry selector.
-    async fn check_expiry_selector(&self, outcome: &FamilyOutcome, target: i64) {
+    /// Every publication a family test makes must leave an exact expiry selector, a child listing
+    /// equal to the children relation at the published block, and an address listing equal to
+    /// the address-names route's rows.
+    async fn check_publication(&self, chain: &str, outcome: &FamilyOutcome, target: i64) {
         if outcome.marker.is_some() {
             self.assert_expiry_selector()
                 .await
                 .unwrap_or_else(|error| panic!("expiry selector at {target}: {error:#}"));
+            self.assert_child_listing(chain)
+                .await
+                .unwrap_or_else(|error| panic!("child listing at {target}: {error:#}"));
+            self.assert_address_listing(chain)
+                .await
+                .unwrap_or_else(|error| panic!("address listing at {target}: {error:#}"));
         }
     }
 
     pub async fn cleanup(self) -> Result<()> {
+        self.listing_checks.require()?;
         self.database.cleanup().await
     }
 
@@ -257,7 +304,7 @@ impl Fixture {
         let token = families::input_token(&self.pool, CHAIN).await?;
         let outcome =
             families::apply(&self.pool, CHAIN, &marker(target), mode, &token, options).await?;
-        self.check_expiry_selector(&outcome, target).await;
+        self.check_publication(CHAIN, &outcome, target).await;
         Ok(outcome)
     }
 
@@ -735,10 +782,21 @@ impl Fixture {
     /// The Interpret row of `chain_phase_state` with its content hash and redo attempt, inside an
     /// open redo of blocks 0 to 1 when `in_redo`.
     pub async fn interpret_row(&self, hash: &str, attempt: i64, in_redo: bool) -> Result<()> {
+        self.interpret_row_on(CHAIN, hash, attempt, in_redo).await
+    }
+
+    /// The Interpret row of `chain`, as `interpret_row` writes `CHAIN`'s.
+    pub async fn interpret_row_on(
+        &self,
+        chain: &str,
+        hash: &str,
+        attempt: i64,
+        in_redo: bool,
+    ) -> Result<()> {
         sqlx::query(
             "DELETE FROM chain_phase_state WHERE chain_id = $1 AND phase_name = 'interpret'",
         )
-        .bind(CHAIN)
+        .bind(chain)
         .execute(&self.pool)
         .await?;
         sqlx::query(
@@ -751,7 +809,7 @@ impl Fixture {
                      CASE WHEN $4 THEN 0 END, CASE WHEN $4 THEN 1 END,
                      CASE WHEN $4 THEN now() END)",
         )
-        .bind(CHAIN)
+        .bind(chain)
         .bind(hash)
         .bind(attempt)
         .bind(in_redo)
@@ -883,7 +941,10 @@ impl Fixture {
             ("in ranges", RebuildRanges::Through(target)),
             ("block by block", RebuildRanges::Off),
         ] {
-            let options = FamilyOptions::new(CONTENT_HASH).with_rebuild_ranges(ranges);
+            // One run, whatever the composition pass's partition count.
+            let options = FamilyOptions::new(CONTENT_HASH)
+                .with_rebuild_ranges(ranges)
+                .with_max_blocks_per_run(u64::MAX);
             let rebuilt = self
                 .apply_with(target, FamilyMode::Rebuild, &options)
                 .await
@@ -906,6 +967,40 @@ impl Fixture {
             }
         }
         Ok(())
+    }
+
+    /// Apply through `target` and return the names the resolution path selection of those
+    /// publications chose, spelled as in `names` where one matches. The fixture's pool holds one
+    /// session, so a session table of the work table's name and shape, created here, is the one
+    /// the selection writes into (`CREATE TEMP TABLE IF NOT EXISTS`), and it outlives the
+    /// publication.
+    pub async fn selected_paths(
+        &self,
+        target: i64,
+        names: &[&str],
+    ) -> Result<std::collections::BTreeSet<String>> {
+        raw_sql(
+            "CREATE TEMP TABLE bigname_resolution_path_work (logical_name_id text PRIMARY KEY)",
+        )
+        .execute(&self.pool)
+        .await?;
+        self.apply(target, FamilyMode::Normal).await?;
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT logical_name_id FROM pg_temp.bigname_resolution_path_work")
+                .fetch_all(&self.pool)
+                .await?;
+        raw_sql("DROP TABLE pg_temp.bigname_resolution_path_work")
+            .execute(&self.pool)
+            .await?;
+        Ok(ids
+            .into_iter()
+            .map(|id| {
+                names
+                    .iter()
+                    .find(|name| ens_v2_path::logical_name_id(name) == id)
+                    .map_or(id, |name| (*name).to_owned())
+            })
+            .collect())
     }
 
     /// An event with its namespace, family and payloads set, at `block` and log `log` in

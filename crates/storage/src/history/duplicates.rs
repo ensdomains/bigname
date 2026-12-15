@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
+
 use sqlx::{Postgres, QueryBuilder};
 
 use super::{
-    EventHistoryReadFilter, paging::push_history_filters,
-    resolver_source::push_history_source_for_filter,
+    EventHistoryReadFilter, HistoryScope, count_contract, filters::push_publication_bound,
+    paging::push_history_filters, resolver_source::push_history_source_for_filter,
+    selectors::HistorySelector,
 };
 
 pub(super) fn push_product_history_duplicate_filter<'a>(
@@ -21,101 +24,276 @@ pub(super) fn push_product_history_duplicate_filter_for_alias<'a>(
     canonical_only: bool,
     row_alias: &str,
 ) {
-    push_fixed_product_history_duplicate_filter_for_alias(builder, row_alias);
-    // Handoffs have no separate original. Pick one matching copy, retaining the
-    // sole clear in a resource-scoped request and keeping selection before paging.
-    // NOT LIKE also exposes marker selectivity to the global lineage-join planner.
-    builder.push(aliased(
-        r#"
-        AND (@ROW@.event_identity NOT LIKE '%:ResolverChanged:registry-fallback-handoff:%'
-             OR @ROW@.event_identity = (
-                 WITH handoff AS (
-                     SELECT @ROW@.chain_id, @ROW@.block_number, @ROW@.block_hash,
-                            @ROW@.after_state ->> 'node' AS node,
-                            split_part(@ROW@.event_identity,
-                                ':ResolverChanged:registry-fallback-handoff:', 1) AS origin
-                 )
-                 SELECT min(ne.event_identity)
-        "#,
-        row_alias,
-    ));
-    // Handoffs come from RawLogInput, whose chain and block number are required.
-    // Equality bounds use the existing chain/block index before matching origin.
+    count_contract::push_fixed_duplicate_filter(builder, row_alias);
+    restatement_rule(filter).push(builder, row_alias);
+    // Retain the sole clear in a resource-scoped request and keep selection before paging.
+    count_contract::push_handoff_head(builder, row_alias, "");
     let resolver_source =
         push_history_source_for_filter(builder, filter, canonical_only, false, false);
-    builder.push(
-        r#"
-        AND ne.event_kind = 'ResolverChanged'
-        AND strpos(ne.event_identity, ':ResolverChanged:registry-fallback-handoff:') > 0
-        AND ne.chain_id = (SELECT chain_id FROM handoff)
-        AND ne.block_number = (SELECT block_number FROM handoff)
-        AND ne.block_hash IS NOT DISTINCT FROM (SELECT block_hash FROM handoff)
-        AND ne.after_state ->> 'node' IS NOT DISTINCT FROM (SELECT node FROM handoff)
-        AND split_part(ne.event_identity, ':ResolverChanged:registry-fallback-handoff:', 1)
-            = (SELECT origin FROM handoff)
-        "#,
-    );
+    count_contract::push_handoff_group(builder);
     push_history_filters(builder, filter, canonical_only, resolver_source);
     builder.push("))");
 }
 
 /// Duplicate rules independent of the selected anchor set. Handoff copies require exact
 /// address membership first, so the address walk applies that part after bounded matching.
-pub(super) fn push_fixed_product_history_duplicate_filter(
-    builder: &mut QueryBuilder<'_, Postgres>,
+/// The walk's `scope=registration` probes resources only, so, like a registration-keyed read, it
+/// keeps the pointer restatement. Its `scope=both` probes names and resources, and lists a
+/// pointer log row only by its name, so it keeps a restatement whose name is not one of `names`,
+/// as a name-or-resource read does with its selector's names.
+pub(super) fn push_fixed_product_history_duplicate_filter<'a>(
+    builder: &mut QueryBuilder<'a, Postgres>,
+    scope: HistoryScope,
+    names: WalkNames<'a>,
 ) {
-    push_fixed_product_history_duplicate_filter_for_alias(builder, "ne");
+    count_contract::push_fixed_duplicate_filter(builder, "ne");
+    let rule = match scope {
+        HistoryScope::Resource => RestatementRule::Keep,
+        HistoryScope::Both => RestatementRule::KeepUnlisted(names),
+        HistoryScope::Surface => RestatementRule::Strict,
+    };
+    rule.push(builder, "ne");
 }
 
-pub(super) fn push_fixed_product_history_duplicate_filter_for_alias(
-    builder: &mut QueryBuilder<'_, Postgres>,
-    row_alias: &str,
-) {
-    // A named registrar snapshot describes retained state, not another on-chain action.
-    // Filter before keyset pagination; diagnostics bypasses this product-only filter.
-    builder.push(aliased(" AND NOT (@ROW@.after_state @> '{\"state_derived\":true,\"registrar_surface_snapshot\":true}'::jsonb)", row_alias));
-    // An ENSv2 registry `ExpiryUpdated` whose token the adapter holds no state for is kept for
-    // the registry entry row only: it has no name and no resource to describe. Product reads
-    // neither list nor count it; diagnostics bypasses this filter.
-    builder.push(aliased(
-        " AND NOT (@ROW@.event_kind = 'ExpiryChanged' AND @ROW@.logical_name_id IS NULL \
-           AND @ROW@.resource_id IS NULL \
-           AND @ROW@.after_state @> '{\"token_state_absent\":true}'::jsonb)",
-        row_alias,
-    ));
-    // Wrapping has a canonical authority row, including a positively matched mint. Its
-    // derived transfer is an ownership effect only when both owners are retained, nonzero
-    // and different; independent ERC-1155 transfers keep their existing behavior.
-    builder.push(aliased(
-        r#" AND NOT (@ROW@.event_kind = 'TokenControlTransferred'
-        AND @ROW@.source_family = 'ens_v1_wrapper_l1'
-        AND (@ROW@.after_state @> '{"source_event":"NameWrapped"}'::jsonb
-             OR @ROW@.after_state @> '{"source_event":"TransferSingle","wrapper_mint":true,
-                "matched_wrapper_completion":{"source_event":"NameWrapped"}}'::jsonb)
-        AND NOT COALESCE(
-          @ROW@.before_state ->> 'from' ~ '^0x[0-9a-fA-F]{40}$'
-          AND @ROW@.after_state ->> 'to' ~ '^0x[0-9a-fA-F]{40}$'
-          AND lower(@ROW@.before_state ->> 'from') <> '0x0000000000000000000000000000000000000000'
-          AND lower(@ROW@.after_state ->> 'to') <> '0x0000000000000000000000000000000000000000'
-          AND lower(@ROW@.before_state ->> 'from') <> lower(@ROW@.after_state ->> 'to'), false))"#,
-        row_alias,
-    ));
-    super::address_pairs::push_address_pair_filter_for_alias(builder, row_alias);
-    // Registry read copies retain the original control-resource representation.
-    // NOT LIKE rather than strpos(...) = 0: PostgreSQL has no statistics for the strpos
-    // result and estimates the equality at 0.5% of rows, so a page read looked 200 times
-    // smaller than it is and the planner sorted every matching row instead of reading the
-    // order index up to the page limit. The marker has no LIKE wildcard or escape character.
-    builder.push(aliased(
-        " AND @ROW@.event_identity NOT LIKE '%:ResolverChanged:registry-read:%'",
-        row_alias,
+/// The names the address walk lists a pointer log row by, read where the statement being built
+/// holds them. Each set reads the address under the read's namespace and relations, and none
+/// reads the chain, as the walk's name probes do not.
+#[derive(Clone, Copy)]
+pub(super) enum WalkNames<'a> {
+    /// The authoritative statement's `address_historical` and `address_current_names` CTEs
+    /// (`address_walk/source.rs`). A current name counts only while a readable binding of it is
+    /// open at the publication. Both arms of the current names are hints, supersets of the
+    /// composed relations: an indexed name (Project lists every address the name's lifecycle
+    /// events, token fold, controller candidates or registry-node owners name, under both
+    /// `token_holder` and `effective_controller`), and a role holder's every binding candidate of
+    /// the granted resource, with any open binding of the name. So this set can hold a name the
+    /// composer gives the address no relation on, and the walk then lists no copy of that name's
+    /// restated change. A catalogue page's exact recount does not read this set: it reads
+    /// `Catalogue`, the page's own names (`AddressRead::exact_recount`).
+    ///
+    /// Open is judged as the composer judges it (`BindingCandidate::open_at`,
+    /// `families/control/rows.rs`), at a cutoff one second after the published block: the
+    /// binding starts before the cutoff and is not closed before it. Project owns the selected
+    /// binding, and Interpret can close a binding before the next publication, so the field
+    /// alone is not the publication's answer (`address_names.rs`, the current read filter). The
+    /// catalogue's current anchors are Project's composed relations, so they follow the same rule.
+    Ctes {
+        canonical_only: bool,
+        published: Option<&'a BTreeMap<String, i64>>,
+    },
+    /// The catalogue statement's `catalogue_anchors` CTE (`address_walk/catalogue_source.rs`): the
+    /// address's anchors of the bucket the statement reads, which hold every name anchor whose
+    /// rows the statement can list.
+    CatalogueAnchors,
+    /// The address's name anchors in `project_address_history_anchor` under the read's relation
+    /// mask, for a catalogue statement without `catalogue_anchors` and for the exact recount of a
+    /// catalogue page.
+    Catalogue {
+        address: &'a str,
+        namespace: Option<&'a str>,
+        relation_mask: i16,
+    },
+}
+
+impl<'a> WalkNames<'a> {
+    /// The set's `SELECT`, for a `NOT IN`. The `IS NOT NULL` terms keep a resource-only holding
+    /// out of the set: one NULL would make every `NOT IN` test NULL.
+    fn push(self, builder: &mut QueryBuilder<'a, Postgres>) {
+        match self {
+            Self::Ctes {
+                canonical_only,
+                published,
+            } => {
+                builder.push(
+                    "SELECT historical.logical_name_id FROM address_historical historical \
+                     WHERE historical.logical_name_id IS NOT NULL UNION SELECT \
+                     current_name.logical_name_id FROM address_current_names current_name \
+                     JOIN bigname_phase.surface_bindings binding \
+                     ON binding.chain_id = current_name.chain_id \
+                     AND binding.logical_name_id = current_name.logical_name_id",
+                );
+                // Each chain's cutoff, read once for the set from the published block's lineage
+                // row, as Project's current-resource read does (`project` `families/registry.rs`).
+                let bounds = published.filter(|bounds| !bounds.is_empty());
+                if let Some(bounds) = bounds {
+                    builder.push(
+                        " JOIN (SELECT lineage.chain_id, \
+                         lineage.block_timestamp + interval '1 second' AS cutoff \
+                         FROM bigname_phase.chain_lineage lineage \
+                         WHERE lineage.canonicality_state IN ('canonical', 'safe', 'finalized') \
+                         AND (",
+                    );
+                    for (index, (chain, block)) in bounds.iter().enumerate() {
+                        if index > 0 {
+                            builder.push(" OR ");
+                        }
+                        builder
+                            .push("(lineage.chain_id = ")
+                            .push_bind(chain.as_str())
+                            .push(" AND lineage.block_number = ")
+                            .push_bind(*block)
+                            .push(")");
+                    }
+                    builder.push(")) publication ON publication.chain_id = binding.chain_id");
+                }
+                builder.push(" WHERE current_name.logical_name_id IS NOT NULL");
+                if bounds.is_some() {
+                    builder.push(
+                        " AND binding.active_from < publication.cutoff \
+                         AND (binding.active_to IS NULL \
+                         OR binding.active_to >= publication.cutoff)",
+                    );
+                } else if published.is_none() {
+                    // A read with no publication bound, which no served route makes, reads the
+                    // bindings not yet closed. An empty bound reads nothing: the binding bound
+                    // below is `AND FALSE`.
+                    builder.push(" AND binding.active_to IS NULL");
+                }
+                if canonical_only {
+                    builder.push(
+                        " AND binding.canonicality_state IN ('canonical', 'safe', 'finalized')",
+                    );
+                }
+                push_publication_bound(builder, "binding", published);
+            }
+            Self::CatalogueAnchors => {
+                builder.push(
+                    "SELECT listed.anchor_id FROM catalogue_anchors listed \
+                     WHERE listed.anchor_kind = 0",
+                );
+            }
+            Self::Catalogue {
+                address,
+                namespace,
+                relation_mask,
+            } => {
+                builder.push(
+                    "SELECT listed.anchor_id FROM bigname_phase.project_address_history_anchor \
+                     listed WHERE listed.address = ",
+                );
+                builder.push_bind(address);
+                if let Some(namespace) = namespace {
+                    builder
+                        .push(" AND listed.namespace = ")
+                        .push_bind(namespace);
+                }
+                builder.push(
+                    " AND listed.anchor_kind = 0 \
+                     AND ((listed.current_mask | listed.historical_mask) & ",
+                );
+                builder.push_bind(relation_mask).push("::smallint) <> 0");
+            }
+        }
+    }
+}
+
+/// What a read does with an ENSv2 pointer restated at its token's `TokenResource`
+/// (adapters `v2_registry/transfer/pointer_link.rs`). The restatement carries the name the
+/// pointer log's own row carries, the token's name or shadow name at registration, or none, and
+/// the resource, which that row lacks. A read of names or resources lists that row only through
+/// its name.
+enum RestatementRule<'a> {
+    /// Leave every restatement out: the read lists the pointer log's row of every restatement
+    /// it matches, or lists no copy of the change at all.
+    Strict,
+    /// Keep a restatement with no name, or whose name is missing from one of these name sets,
+    /// and leave the rest out. Each set is the names one of the read's selectors reads, and the
+    /// selectors combine with AND, so the read lists the pointer log's row only when every set
+    /// holds its name. With no set, only a nameless restatement is kept.
+    KeepUnselected(Vec<&'a [String]>),
+    /// Keep a restatement with no name, or whose name is not one of these: the address walk's
+    /// `scope=both`, which lists the pointer log's row only by one of them.
+    KeepUnlisted(WalkNames<'a>),
+    /// Keep every restatement: the read selects by registration or by resources only, and no
+    /// pointer log row of a pointer-first registration has a resource.
+    Keep,
+}
+
+impl<'a> RestatementRule<'a> {
+    fn push(self, builder: &mut QueryBuilder<'a, Postgres>, row_alias: &str) {
+        match self {
+            Self::Strict => count_contract::push_pointer_restatement_filter(builder, row_alias),
+            Self::KeepUnselected(name_sets) => {
+                push_nameless_head(builder, row_alias);
+                for names in name_sets {
+                    builder.push(format!(" OR {row_alias}.logical_name_id <> ALL("));
+                    builder.push_bind(names);
+                    builder.push("::text[])");
+                }
+                builder.push(")");
+            }
+            Self::KeepUnlisted(names) => {
+                push_nameless_head(builder, row_alias);
+                builder.push(format!(" OR {row_alias}.logical_name_id NOT IN ("));
+                names.push(builder);
+                builder.push("))");
+            }
+            Self::Keep => {}
+        }
+    }
+}
+
+/// The opening of a rule that keeps some restatements: every row but a restatement, and a
+/// restatement with no name. The caller pushes its further terms and the closing parenthesis.
+fn push_nameless_head(builder: &mut QueryBuilder<'_, Postgres>, row_alias: &str) {
+    builder.push(format!(
+        " AND ({row_alias}.event_identity NOT LIKE '%Changed:linked-restatement:%' \
+           OR {row_alias}.logical_name_id IS NULL"
     ));
 }
 
-fn aliased(sql: &str, row_alias: &str) -> String {
-    sql.replace("@ROW@.", &format!("{row_alias}."))
+/// The rule of a read, from its selectors. A `registration_id` read keeps every restatement.
+fn restatement_rule(filter: &EventHistoryReadFilter) -> RestatementRule<'_> {
+    if filter.registration_id.is_some() {
+        return RestatementRule::Keep;
+    }
+    let mut name_sets = Vec::new();
+    for selector in &filter.selectors {
+        match listed_pointer_rows(selector) {
+            PointerRows::All => {}
+            PointerRows::Named([]) => return RestatementRule::Keep,
+            PointerRows::Named(names) => name_sets.push(names),
+        }
+    }
+    if name_sets.is_empty() {
+        RestatementRule::Strict
+    } else {
+        RestatementRule::KeepUnselected(name_sets)
+    }
 }
 
+/// Which pointer log rows a selector lists, of the restatements it matches.
+enum PointerRows<'a> {
+    /// Every one: the selector matches a restatement only by the name the pointer log's row
+    /// carries too.
+    All,
+    /// Those whose name is one of these. An empty set lists none.
+    Named(&'a [String]),
+}
+
+/// An address read wraps its anchors with the address's own role and participant rows. Those
+/// rows are never pointer changes, so the anchors decide.
+fn listed_pointer_rows(selector: &HistorySelector) -> PointerRows<'_> {
+    match selector {
+        // A name's `scope=registration` history, or an address read whose anchors have resources
+        // only. Neither can list a pointer log row, which has no resource.
+        HistorySelector::Resources(_) => PointerRows::Named(&[]),
+        // A `registration_id` read, which also sets `registration_id`.
+        HistorySelector::ProductRegistration { .. } => PointerRows::Named(&[]),
+        // A name's `scope=both` history, `/v1/events?name=`, and an address read's anchors. A
+        // restatement matched through a resource under another name, a later one or none, has a
+        // pointer log row the read cannot list.
+        HistorySelector::LogicalNamesOrResources {
+            logical_name_ids, ..
+        } => PointerRows::Named(logical_name_ids),
+        HistorySelector::OrRootPermissionSubject { anchors, .. }
+        | HistorySelector::OrAccountParticipants { anchors, .. } => listed_pointer_rows(anchors),
+        // A name's `scope=name` history, which keeps the strict clause.
+        HistorySelector::LogicalNames(_) | HistorySelector::None => PointerRows::All,
+    }
+}
+
+// The address walk's tests read statements' clauses with this module's parser.
 #[cfg(test)]
 #[path = "duplicates_tests.rs"]
-mod tests;
+pub(super) mod tests;

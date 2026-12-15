@@ -1,6 +1,6 @@
 use super::*;
 
-const ETH_REGISTRY: &str = "0xd4ebcbbdf463c9c45784603db0ddd499bc44a8b4";
+const ETH_REGISTRY: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
 
 #[tokio::test]
 async fn migrated_subname_direct_leaf_and_deeper_parent_clock() -> Result<()> {
@@ -264,7 +264,7 @@ async fn migrated_subname_nearest_nonextended_resolver_hides_ancestor_mirror() -
                 registry,
                 ResolverUpdated {
                     tokenId: token(0),
-                    resolver: "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0".parse()?,
+                    resolver: "0x551480f1492c616526badad2c84ae3e13524c9f6".parse()?,
                     sender: owner,
                 }
                 .encode_log_data(),

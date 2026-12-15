@@ -48,7 +48,7 @@ const NAME_WRAPPER: &str = "0x0635513f179d50a207757e05759cbd106d7dfce8";
 const FIRST: &str = "0xe99638b40e4fff0129d56f03b55b6bbc4bbe49b5";
 const NEXT: &str = "0x8948458626811dd0c23eb25cc74291247077cc51";
 /// The ENSv1 mirror resolver the Sepolia profile declares, premigration's ENSv2 resolver.
-const MIRROR: &str = "0x322b7581ca210a69c6d0e0d7c88a7688d2789cb0";
+const MIRROR: &str = "0x551480f1492c616526badad2c84ae3e13524c9f6";
 const ZERO: &str = "0x0000000000000000000000000000000000000000";
 /// The coin-60 address only `NEXT` holds for the node.
 const NEXT_HOLDER: &str = "0x00000000000000000000000000000000000000b2";
@@ -56,8 +56,8 @@ const KEYS: &str = "addr:60,addr:61,text:name,text:avatar";
 /// A PermissionedResolver proxy, which keeps records by record id and links them to nodes, the
 /// Sepolia profile's implementation behind it and the factory that deploys it.
 const LINKED: &str = "0x0000000000000000000000000000000000025910";
-const LINKED_IMPLEMENTATION: &str = "0x115eb53f0c60696633855f90b138178fb40b2b2c";
-const LINKED_FACTORY: &str = "0xda70306c98e97ece36f997a21368e53298572991";
+const LINKED_IMPLEMENTATION: &str = "0x2d686e0a740e7bae291e2ebb342f0222a1ccfe9c";
+const LINKED_FACTORY: &str = "0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e";
 /// The coin-60 address only the record linked to the node at `LINKED` holds.
 const LINKED_HOLDER: &str = "0x00000000000000000000000000000000000000b3";
 const DAY: u64 = 86_400;
@@ -271,18 +271,37 @@ fn block_hash(block: i64) -> String {
 /// One Engine batch per block, `premigrated` first and an empty block at `HEAD` last. Returns
 /// the base block.
 async fn interpret(database: &TestDatabase, after: Vec<Logs>) -> Result<i64> {
+    interpret_from(database, premigrated()?, after).await
+}
+
+/// [`interpret`] with `base` in place of `premigrated`.
+async fn interpret_from(database: &TestDatabase, base: Logs, after: Vec<Logs>) -> Result<i64> {
+    interpret_until(database, base, after, None).await
+}
+
+/// [`interpret_from`] with the empty block at `HEAD` stamped `head_time` when it is given.
+async fn interpret_until(
+    database: &TestDatabase,
+    base: Logs,
+    after: Vec<Logs>,
+    head_time: Option<u64>,
+) -> Result<i64> {
     let pool = &database.pool;
     bigname_manifests::sync_schema_v2_repository(
         pool,
         &bigname_manifests::load_repository(checked_in_profile())?,
     )
     .await?;
-    let mut blocks = vec![premigrated()?];
+    let mut blocks = vec![base];
     blocks.extend(after);
     blocks.push(Vec::new());
     let first = HEAD + 1 - blocks.len() as i64;
     for offset in 0..blocks.len() {
         let block = first + offset as i64;
+        let time = match head_time {
+            Some(time) if block == HEAD => time,
+            _ => LEASE - 100 + 10 * offset as u64,
+        };
         sqlx::query(
             "INSERT INTO chain_lineage(chain_id,block_hash,parent_hash,block_number,
                  block_timestamp,canonicality_state)
@@ -292,7 +311,7 @@ async fn interpret(database: &TestDatabase, after: Vec<Logs>) -> Result<i64> {
         .bind(block_hash(block))
         .bind((offset > 0).then(|| block_hash(block - 1)))
         .bind(block)
-        .bind((LEASE - 100 + 10 * offset as u64) as f64)
+        .bind(time as f64)
         .execute(pool)
         .await?;
     }
@@ -1366,3 +1385,6 @@ async fn p17_a_registry_pointer_moves_a_record_named_at_another_node() -> Result
     }
     Ok(())
 }
+
+#[path = "v2_ens_v1_registry_fallback.rs"]
+mod fallback;

@@ -8,6 +8,7 @@ mod ens_v2_live_poll;
 mod ens_v2_registry_claims;
 mod lifecycle;
 mod lifecycle_divergence;
+mod mounted_registry_migration;
 mod perturbations;
 mod pre_surface_resolver;
 mod provider_faults;

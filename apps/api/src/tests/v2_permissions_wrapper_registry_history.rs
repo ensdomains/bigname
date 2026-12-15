@@ -11,6 +11,15 @@ async fn factory_origin_before_delayed_initialization_does_not_admit_a_registry(
         .initialize_wrapper(5, WRAPPER, PARENT, LABEL, bitmap())
         .approve(6, PARENT, ALICE, OPERATOR, true);
     let database = setup(&logs).await?;
+    let _before_admission = bigname_test_support::fixture_logs::allow_unmatched_in(
+        &database.pool,
+        &[(
+            "Upgraded(address)",
+            "the proxy's upgrade log lands before the delayed initializer admits it; the test \
+             proves the factory fact does not widen admission",
+        )],
+    )
+    .await;
     interpret(&database, true, true).await?;
     let origin: i64 = sqlx::query_scalar(
         "SELECT block_number FROM normalized_events
@@ -61,6 +70,15 @@ async fn self_announced_unknown_and_wrong_factory_registries_do_not_derive_or_re
         .roles(4, CHILD, U256::ZERO, ALICE, U256::ZERO, bit(20))
         .approve(4, PARENT, ALICE, OPERATOR, true);
     let database = setup(&logs).await?;
+    let _unknown_factory = bigname_test_support::fixture_logs::allow_unmatched_in(
+        &database.pool,
+        &[(
+            UNKNOWN,
+            "no manifest declares this factory, and the test proves its ProxyDeployed derives \
+             nothing",
+        )],
+    )
+    .await;
     interpret(&database, false, false).await?;
     publish(&database, 4).await?;
     for registry in [WRAPPER, CHILD] {
@@ -90,7 +108,7 @@ async fn canonical_departure_and_return_disqualify_both_wrapper_and_user_parent(
         // These start from known upgrade authority, whose first departure emits Upgraded.
         // The unknown implementation can subsequently announce a familiar implementation;
         // that final event cannot prove an uninterrupted storage history.
-        // (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/build-info/solc-0_8_25-b30e6dc9a03b37f6a0b89af5d02a73d3993944f7.json:L1171 @ ens_v2_sepolia_20261001@07e55a05)
+        // (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/build-info/solc-0_8_25-0315539a052053b22572a9cc882511943c224bc6.json:L122 @ ens_v2_sepolia_20261207@2d1a5f27)
         logs.upgrade(5, registry, known)
             .upgrade(7, registry, UNKNOWN)
             .upgrade(7, registry, known);

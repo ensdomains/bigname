@@ -26,6 +26,8 @@ pub(super) const OWNER: &str = "0x0000000000000000000000000000000000000051";
 pub(super) const SECOND_OWNER: &str = "0x0000000000000000000000000000000000000052";
 const RESOLVER: &str = "0x4976fb03c32e5b8cfe2b6ccb31c09ba78ebaba41";
 pub(super) const CAPACITY: StateCacheCapacity = StateCacheCapacity::Entries(65_536);
+/// The most decoded prior events the lookahead loader may hold at once.
+pub(super) const CHUNK: usize = 1_024;
 /// A family lookahead does not cover, under which the drift tests retain history. No
 /// repository manifest declares one today; the check guards families added later.
 const UNCOVERED_FAMILY: &str = "dns_l1";
@@ -34,6 +36,12 @@ mod registry {
     alloy_sol_types::sol! {
         event NewOwner(bytes32 indexed node, bytes32 indexed label, address owner);
         event NewResolver(bytes32 indexed node, address resolver);
+    }
+}
+
+mod resolver {
+    alloy_sol_types::sol! {
+        event NameChanged(bytes32 indexed node, string name);
     }
 }
 
@@ -75,6 +83,17 @@ const LAPSED_AT_BIRTH_OFFSETS: [i64; 2] = [0, 12];
 /// Three blocks, twelve seconds apart, for the exact-equality cases.
 const EXPIRY_BOUNDARY_OFFSETS: [i64; 3] = [0, 12, 24];
 
+/// Names registered together in the wide-window history. Their histories, loaded together
+/// when they lapse, are more events than the loader holds at once.
+const WIDE_NAMES: usize = 400;
+
+const WIDE_WINDOW_OFFSETS: [i64; 4] = [
+    0,                   // 0: every wide name registered, then a subname of the first
+    1_000 + GRACE - 5,   // 1: quiet; nothing has lapsed
+    1_000 + GRACE + 1,   // 2: every wide name lapses; the second is registered again
+    1_000 + GRACE + 100, // 3: the first name's subname gets a resolver
+];
+
 #[derive(Clone, Copy)]
 pub(super) enum History {
     /// Registrations, renewals, transfers, a subname, lapses, and a re-registration.
@@ -85,6 +104,8 @@ pub(super) enum History {
     DeepSubname,
     /// Two registrations whose expiry plus grace period equals a block timestamp exactly.
     ExpiryBoundaries,
+    /// `WIDE_NAMES` registrations that lapse in one block.
+    WideWindow,
 }
 
 impl History {
@@ -93,6 +114,7 @@ impl History {
             Self::Lifecycle => &BLOCK_OFFSETS,
             Self::LapsedAtBirth | Self::DeepSubname => &LAPSED_AT_BIRTH_OFFSETS,
             Self::ExpiryBoundaries => &EXPIRY_BOUNDARY_OFFSETS,
+            Self::WideWindow => &WIDE_WINDOW_OFFSETS,
         }
     }
 
@@ -348,6 +370,32 @@ pub(super) async fn seed_history(pool: &PgPool, history: History) -> TestResult 
         // block later.
         return seed.register("june", OWNER, START + 12 - GRACE).await;
     }
+    if matches!(history, History::WideWindow) {
+        seed.block(FIRST_BLOCK).await?;
+        for n in 0..WIDE_NAMES {
+            seed.register(&format!("wide{n}"), OWNER, START + 1_000)
+                .await?;
+        }
+        // Written after every registration, so the subname's history and its parent's are
+        // restored in different chunks.
+        let parent = child(eth_node(), "wide0");
+        let subname = registry::NewOwner {
+            node: parent,
+            label: keccak256(b"sub"),
+            owner,
+        };
+        seed.log(ENS_REGISTRY, subname.encode_log_data()).await?;
+        // Released at this block's boundary, then registered again by the block's logs.
+        seed.block(FIRST_BLOCK + 2).await?;
+        seed.register("wide1", SECOND_OWNER, START + 3 * GRACE)
+            .await?;
+        seed.block(FIRST_BLOCK + 3).await?;
+        let resolver = registry::NewResolver {
+            node: child(parent, "sub"),
+            resolver: RESOLVER.parse()?,
+        };
+        return seed.log(ENS_REGISTRY, resolver.encode_log_data()).await;
+    }
     if matches!(history, History::LapsedAtBirth) {
         // The deployed registrar cannot record this (its `register` sets the expiry to the
         // block time plus a positive duration), but the adapter accepts it.
@@ -456,6 +504,7 @@ pub(super) async fn interpret(
     from: i64,
     loaded: load::LoadedBatch,
 ) -> TestResult<(SchemaV2BatchOutput, load::CachedPrior)> {
+    let fixture_logs = bigname_test_support::fixture_logs::Snapshot::of(&loaded.input);
     let prepared = match loaded.prepared {
         Some(prepared) => *prepared,
         None => prepare_schema_v2_batch_incremental_with_provenance(
@@ -472,6 +521,7 @@ pub(super) async fn interpret(
     let values =
         load::prior_state_values(pool, chain, from, prepared.state_value_requests()).await?;
     let (output, adapter_session) = prepared.finish(values)?;
+    fixture_logs.check(pool, &output).await;
     let cache = load::fold_prior_cache(loaded.prior_cache, &output.normalized_events);
     Ok((
         output,
@@ -511,6 +561,8 @@ pub(super) struct Walk {
     pub(super) quiet_releases: usize,
     /// Every stored normalized event, without its surrogate id and insertion time.
     pub(super) stored: Vec<String>,
+    /// The most prior events one lookahead batch restored.
+    pub(super) most_restored: usize,
 }
 
 pub(super) async fn stored_events(pool: &PgPool, chain: &str) -> TestResult<Vec<String>> {
@@ -559,10 +611,12 @@ pub(super) async fn walk_seeded(
     let mut carried: Option<load::CachedPrior> = None;
     let mut all_released = BTreeSet::new();
     let mut quiet_releases = 0;
+    let mut most_restored = 0;
     let mut from = FIRST_BLOCK;
     let last_block = FIRST_BLOCK + i64::try_from(offsets.len())? - 1;
     while from <= last_block {
         let to = (from + i64::from(blocks_per_batch) - 1).min(last_block);
+        super::MAX_RESIDENT_EVENTS.set(0);
         let lookahead =
             match super::batch_input(pool, chain, from, to, None, CAPACITY, None).await? {
                 super::Attempt::Loaded(loaded) => *loaded,
@@ -570,6 +624,12 @@ pub(super) async fn walk_seeded(
                     anyhow::bail!("{chain} manifests must choose lookahead, got {choice:?}")
                 }
             };
+        let resident = super::MAX_RESIDENT_EVENTS.get();
+        assert!(
+            resident <= CHUNK,
+            "blocks {from}..={to}: the loader held {resident} prior events at once"
+        );
+        most_restored = most_restored.max(lookahead.restored_event_count);
         // Names the batch's own logs mention are loaded whether or not they are due.
         let mentioned: BTreeSet<String> =
             bigname_adapters::schema_v2::collect_v1_batch_dependencies(
@@ -658,7 +718,12 @@ pub(super) async fn walk_seeded(
         released: all_released,
         quiet_releases,
         stored,
+        most_restored,
     })
+}
+
+fn wide_name(n: usize) -> String {
+    name(&format!("wide{n}"))
 }
 
 fn lapsed_names() -> BTreeSet<String> {
@@ -735,6 +800,35 @@ async fn registration_recorded_already_lapsed_is_released_by_both_loaders() -> T
     Ok(())
 }
 
+/// Every wide name lapses at one block, so the batch over it restores more events than the
+/// loader holds at once. One of them is registered again in the block that releases it, and a
+/// subname whose history is restored in a later chunk than its parent's is written after the
+/// release. Each batch must match the full-state loader, which the walk checks along with
+/// how many events the loader held at once.
+#[tokio::test]
+async fn wide_due_window_restores_in_chunks_and_matches_full_state() -> TestResult {
+    let wide_names: BTreeSet<_> = (0..WIDE_NAMES).map(wide_name).collect();
+    let mut grids = Vec::new();
+    for blocks_per_batch in [1, 2] {
+        let walk = walk(History::WideWindow, blocks_per_batch, false).await?;
+        assert_eq!(walk.released, wide_names);
+        assert!(
+            walk.most_restored > CHUNK,
+            "the lapse batch restores {} events, which fit one chunk",
+            walk.most_restored
+        );
+        grids.push((blocks_per_batch, walk.stored));
+    }
+    let full_state = walk(History::WideWindow, 1, true).await?.stored;
+    for (blocks_per_batch, stored) in grids {
+        assert_eq!(
+            stored, full_state,
+            "stored events differ for {blocks_per_batch} blocks per batch"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn lookahead_matches_full_state_for_every_batch() -> TestResult {
     let mut grids = Vec::new();
@@ -768,7 +862,8 @@ async fn lookahead_matches_full_state_for_every_batch() -> TestResult {
         bigname_adapters::schema_v2::seam::TOKEN_CONTROL_TRANSFERRED_EVENT_KIND,
         &|state| state["namehash"] == name("carol")[4..]
     ));
-    // Erin's label first appears in a renewal, so her grant is rebuilt from registrar evidence.
+    // Erin's numeric registration grants her lease, which retains its registrar evidence. Her
+    // label first appears in the controller renewal, which renews that lease.
     assert!(has("RegistrationGranted", &|state| {
         state["namehash"] == name("erin")[4..] && state.get("registrar_surface_evidence").is_some()
     }));
@@ -941,6 +1036,196 @@ async fn retained_history_of_an_uncovered_family_requires_full_state() -> TestRe
         assert_eq!(stored, forced, "{rollout_status}: stored events differ");
         assert!(stored.iter().any(|row| row.contains(UNCOVERED_FAMILY)));
     }
+    Ok(())
+}
+
+/// The names one lookahead load of the chain's first block requests, per attempt.
+async fn first_block_attempts(pool: &PgPool) -> TestResult<Vec<BTreeSet<String>>> {
+    super::CLOSURES.set(Some(super::Closure::default()));
+    let loaded =
+        super::batch_input(pool, CHAIN, FIRST_BLOCK, FIRST_BLOCK, None, CAPACITY, None).await;
+    let closure = super::CLOSURES.take().expect("the recorder is set");
+    let super::Attempt::Loaded(_) = loaded? else {
+        anyhow::bail!("{CHAIN} manifests must choose lookahead");
+    };
+    Ok(closure
+        .attempts
+        .iter()
+        .map(|(_, dependencies)| {
+            dependencies
+                .nodes
+                .iter()
+                .map(|request| format!("{}:{}", request.namespace, request.node))
+                .collect()
+        })
+        .collect())
+}
+
+/// A resolver `NameChanged` whose name has more labels than any DNS-encodable name, from an
+/// address no manifest declares, requests only its record's node. Every pass over its block
+/// asks for the same and loads in one attempt: the first, a restart that loads the batch
+/// again, and a load after the engine wrote the block, as a redo over it does.
+#[tokio::test]
+async fn name_over_the_label_cap_loads_in_one_attempt_on_every_pass() -> TestResult {
+    let database = database("interpret_lookahead_name_cap").await?;
+    let pool = database.pool();
+    seed_lineage(pool, CHAIN, &[0]).await?;
+    let mut seed = Seeder {
+        pool,
+        chain: CHAIN,
+        block: 0,
+        hash: String::new(),
+        transaction: String::new(),
+        log_index: 0,
+    };
+    seed.block(FIRST_BLOCK).await?;
+    let node = B256::repeat_byte(0x5a);
+    let name_changed = resolver::NameChanged {
+        node,
+        name: ".".repeat(128),
+    };
+    seed.log(
+        "0x0000000000000000000000000000000000000099",
+        name_changed.encode_log_data(),
+    )
+    .await?;
+    super::RETRIES.set(0);
+    let expected = vec![BTreeSet::from([format!("ens:{node:#x}")])];
+    assert_eq!(first_block_attempts(pool).await?, expected, "first pass");
+    assert_eq!(first_block_attempts(pool).await?, expected, "restart");
+    let engine = Engine::new(pool.clone())
+        .with_blocks_per_batch(NonZeroU32::new(1).expect("positive batch"));
+    let current = run_batch(&engine, None, FIRST_BLOCK).await?;
+    assert_eq!(current.number, FIRST_BLOCK);
+    assert_eq!(first_block_attempts(pool).await?, expected, "redo");
+    assert_eq!(super::RETRIES.get(), 0, "no lookahead attempt was retried");
+    let block_events: Vec<(String, String)> = sqlx::query_as(
+        "SELECT event_kind, (to_jsonb(event) - 'normalized_event_id' - 'observed_at')::text
+         FROM normalized_events event
+         WHERE chain_id = $1 AND block_number = $2
+         ORDER BY transaction_index, log_index, event_identity",
+    )
+    .bind(CHAIN)
+    .bind(FIRST_BLOCK)
+    .fetch_all(pool)
+    .await?;
+    let kinds: Vec<&str> = block_events.iter().map(|(kind, _)| kind.as_str()).collect();
+    let rows: Vec<&str> = block_events.iter().map(|(_, row)| row.as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["RecordChanged"],
+        "one NameChanged stores one event in its block; stored rows: {rows:#?}"
+    );
+    database.cleanup().await?;
+    Ok(())
+}
+
+mod wrapper_events {
+    alloy_sol_types::sol! {
+        event TransferSingle(address indexed operator, address indexed from, address indexed to, uint256 id, uint256 value);
+        event NameWrapped(bytes32 indexed node, bytes name, address owner, uint32 fuses, uint64 expiry);
+    }
+}
+
+const MAINNET_NAME_WRAPPER: &str = "0xd4416b13d2b3a9abae7acd5d6c2bbdbe25686401";
+
+/// Logs a mint and a `NameWrapped` of `node` with the name bytes `name`, as `_wrap` emits them.
+async fn wrap_with_mint(seed: &mut Seeder<'_>, node: B256, name: &[u8]) -> TestResult {
+    let owner: Address = OWNER.parse()?;
+    let minted = wrapper_events::TransferSingle {
+        operator: owner,
+        from: Address::ZERO,
+        to: owner,
+        id: U256::from_be_bytes(node.0),
+        value: U256::from(1),
+    };
+    seed.log(MAINNET_NAME_WRAPPER, minted.encode_log_data())
+        .await?;
+    let wrapped = wrapper_events::NameWrapped {
+        node,
+        name: name.to_vec().into(),
+        owner,
+        fuses: 0,
+        expiry: u64::try_from(START + 10_000_000)?,
+    };
+    seed.log(MAINNET_NAME_WRAPPER, wrapped.encode_log_data())
+        .await
+}
+
+fn labelhash_words(path: &[B256]) -> Vec<String> {
+    path.iter().map(|word| format!("{word:#x}")).collect()
+}
+
+/// The NameWrapper hashes a label of length zero as `bytes32(0)`. A batch wraps
+/// `00 05alice 03eth 00`, then a subname under it, whose DNS-encoded name carries the empty
+/// label in the middle. Every pass over its block loads in one attempt, and both nodes are
+/// stored as surfaces named by their label-hash paths.
+#[tokio::test]
+async fn wrapped_names_with_an_empty_label_load_in_one_attempt_on_every_pass() -> TestResult {
+    let database = database("interpret_lookahead_wrapped_empty_label").await?;
+    let pool = database.pool();
+    seed_lineage(pool, CHAIN, &[0]).await?;
+    let mut seed = Seeder {
+        pool,
+        chain: CHAIN,
+        block: 0,
+        hash: String::new(),
+        transaction: String::new(),
+        log_index: 0,
+    };
+    seed.block(FIRST_BLOCK).await?;
+    let owner: Address = OWNER.parse()?;
+    let alice = child(eth_node(), "alice");
+    let empty = keccak256([alice.as_slice(), B256::ZERO.as_slice()].concat());
+    let below = child(empty, "child");
+    for (node, label) in [(eth_node(), keccak256(b"alice")), (alice, B256::ZERO)] {
+        let new_owner = registry::NewOwner { node, label, owner };
+        seed.log(ENS_REGISTRY, new_owner.encode_log_data()).await?;
+    }
+    wrap_with_mint(&mut seed, empty, b"\x00\x05alice\x03eth\x00").await?;
+    let subnode = registry::NewOwner {
+        node: empty,
+        label: keccak256(b"child"),
+        owner: MAINNET_NAME_WRAPPER.parse()?,
+    };
+    seed.log(ENS_REGISTRY, subnode.encode_log_data()).await?;
+    wrap_with_mint(&mut seed, below, b"\x05child\x00\x05alice\x03eth\x00").await?;
+    super::RETRIES.set(0);
+    for pass in ["first pass", "restart"] {
+        let attempts = first_block_attempts(pool).await?;
+        assert_eq!(attempts.len(), 1, "{pass}: {attempts:?}");
+        for node in [alice, empty, below] {
+            assert!(
+                attempts[0].contains(&format!("ens:{node:#x}")),
+                "{pass}: {node:#x} not requested"
+            );
+        }
+    }
+    let engine = Engine::new(pool.clone())
+        .with_blocks_per_batch(NonZeroU32::new(1).expect("positive batch"));
+    let current = run_batch(&engine, None, FIRST_BLOCK).await?;
+    assert_eq!(current.number, FIRST_BLOCK);
+    assert_eq!(first_block_attempts(pool).await?.len(), 1, "redo");
+    assert_eq!(super::RETRIES.get(), 0, "no lookahead attempt was retried");
+    let empty_path = labelhash_words(&[B256::ZERO, keccak256(b"alice"), keccak256(b"eth")]);
+    let below_path = labelhash_words(&[
+        keccak256(b"child"),
+        B256::ZERO,
+        keccak256(b"alice"),
+        keccak256(b"eth"),
+    ]);
+    for (node, path) in [(empty, empty_path), (below, below_path)] {
+        let stored: Vec<Vec<String>> = sqlx::query_scalar(
+            "SELECT labelhashes FROM name_surfaces
+             WHERE chain_id = $1 AND logical_name_id = $2 AND raw_name IS NULL",
+        )
+        .bind(CHAIN)
+        .bind(format!("ens:{node:#x}"))
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(stored, vec![path], "{node:#x}");
+    }
+    database.cleanup().await?;
     Ok(())
 }
 

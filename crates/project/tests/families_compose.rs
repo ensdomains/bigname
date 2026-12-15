@@ -199,8 +199,10 @@ async fn a_rebuild_in_ranges_composes_once_what_block_by_block_composes() -> Res
             composed.as_i64().is_some_and(|block| block < TARGET),
             "cap {events}: the pass composed below the target: {composed}"
         );
-        // The pass's chunks: one a name, one a record pair, one a name that serves an inventory,
-        // the catalogue build's 1 + 64 + 5 * 16 + 1 partitions at the default split, and its end.
+        // The pass's chunks: one a name, the leads stream's 16 partitions, one a page of child
+        // listing parents, one a record pair, one a name that serves an inventory, the event
+        // count stream's 64 spans and 16 partitions, the catalogue build's 1 + 64 + 5 * 16 + 1
+        // partitions at the default split, and its end.
         let chunks = probe_chunks(&fixture).await?;
         let of = |stream: i16| {
             chunks
@@ -222,15 +224,22 @@ async fn a_rebuild_in_ranges_composes_once_what_block_by_block_composes() -> Res
                 && of(0) == names
                 && served > 0
                 && of(4) == served
+                && of(7) == 16
+                && of(6) == 64 + 16
                 && of(3) == 1 + 64 + 5 * 16 + 1
-                && outcome.compose_chunks == names + of(1) + of(2) + of(4) + of(3) + 1
+                && outcome.compose_chunks
+                    == names + of(7) + of(5) + of(1) + of(2) + of(4) + of(6) + of(3) + 1
                 && outcome.compose_chunks == chunks.len() as u64 + 1,
-            "cap {events}: {} chunks: {names} names, {} node pairs, {} record id pairs, {} \
-             serving names, {} build partitions",
+            "cap {events}: {} chunks: {names} names, {} lead partitions, {} parent pages, {} \
+             node pairs, {} record id pairs, {} serving names, {} event count partitions, {} \
+             build partitions",
             outcome.compose_chunks,
+            of(7),
+            of(5),
             of(1),
             of(2),
             of(4),
+            of(6),
             of(3)
         );
         let journalled = fixture.journalled_blocks().await?;
@@ -441,6 +450,15 @@ async fn a_pass_longer_than_a_run_continues_from_its_cursor() -> Result<()> {
         ensure!(seen.len() < 2000, "the rebuild does not converge");
     }
     require_equal(&fixture, &expected, "a pass over runs of one block").await?;
+    // The child listing differs from the relation at every publication before the children
+    // stream finished: the first run's, which applied the ranges only, and each run that ended in
+    // the names stream, the leads stream or the children stream
+    // (`families_support/child_listing.rs`).
+    let unfinished = seen
+        .iter()
+        .filter(|run| run.state == "composing" && matches!(run.stream.as_i64(), Some(0 | 7 | 5)))
+        .count();
+    fixture.expect_listing_skips(1 + unfinished);
     let ended = seen
         .iter()
         .position(|run| run.composed.is_i64())
@@ -466,7 +484,7 @@ async fn a_pass_longer_than_a_run_continues_from_its_cursor() -> Result<()> {
     }
     // The pass runs its streams in order, each from its beginning, until it ends.
     let passing: Vec<&Seen> = seen.iter().filter(|run| run.state == "composing").collect();
-    let order = [0, 1, 2, 4, 3];
+    let order = [0, 7, 5, 1, 2, 4, 6, 3];
     let streams: Vec<usize> = passing
         .iter()
         .filter_map(|run| run.stream.as_i64())
@@ -482,9 +500,17 @@ async fn a_pass_longer_than_a_run_continues_from_its_cursor() -> Result<()> {
             .filter(|run| run.stream.as_i64() == Some(stream))
             .map(|run| &run.cursor)
             .collect();
-        // The catalogue build took several runs. The names stream has no cursor. The two record
-        // streams hold one key each here, so each was entered and done in one run.
-        let runs = if stream == 3 { 2 } else { 0 };
+        // The children stream holds one chunk of parents here: the run that composes the last
+        // names chunk can leave the pass on the names stream when that chunk is full, and the
+        // runs then step through the leads stream into the children stream and finish it, ending
+        // in the next one. The listing oracle checks what it wrote at every publication.
+        if stream == 5 && cursors.is_empty() {
+            continue;
+        }
+        // The catalogue build and the event count stream took several runs each. The names
+        // stream has no cursor. The leads stream's first partition, and the two record streams,
+        // which hold one key each here, were each entered and done in one run.
+        let runs = if stream == 3 || stream == 6 { 2 } else { 0 };
         ensure!(
             !cursors.is_empty()
                 && cursors.iter().filter(|cursor| !cursor.is_null()).count() >= runs,
@@ -518,6 +544,28 @@ async fn a_pass_longer_than_a_run_continues_from_its_cursor() -> Result<()> {
             ensure!(
                 steps == build_order(3, 2),
                 "the build commits each partition once, in order: {texts:?}"
+            );
+        } else if stream == 6 || stream == 7 {
+            // Each partition but the last names itself as the cursor once, in the stream's order.
+            let steps: Vec<(String, i64)> = texts
+                .iter()
+                .filter_map(|text| build_step(text))
+                .filter(|(_, layout)| *layout == (3, 2))
+                .map(|(step, _)| step)
+                .collect();
+            let walk: Vec<(String, i64)> = if stream == 6 {
+                vec![
+                    ("spans".to_owned(), 0),
+                    ("spans".to_owned(), 1),
+                    ("spans".to_owned(), 2),
+                    ("sums".to_owned(), 0),
+                ]
+            } else {
+                vec![("leads".to_owned(), 0)]
+            };
+            ensure!(
+                steps == walk,
+                "stream {stream} commits each partition once, in order: {texts:?}"
             );
         } else {
             let mut sorted = texts.clone();
@@ -598,6 +646,8 @@ async fn a_later_run_of_the_pass_composes_the_list_its_beginning_wrote() -> Resu
         (state.as_str(), &stream) == ("composing", &json!(0)) && cursor.is_null() && marked == 5,
         "one chunk of names committed: {state} {stream} {cursor} {marked}"
     );
+    // That run's publication is the one before the children stream finished.
+    fixture.expect_listing_skips(1);
     // Read now, checked after the probe below.
     let listed: sqlx::Result<(i64, Option<i64>, Option<i64>, i64)> = sqlx::query_as(
         "SELECT count(*), min(serial), max(serial), count(DISTINCT logical_name_id)
@@ -780,6 +830,9 @@ async fn a_chunk_that_fails_to_commit_is_composed_again() -> Result<()> {
             && marked(&fixture).await? == 10,
         "two chunks of names committed: {state} {stream} {cursor}"
     );
+    // That run's publication is the one before the children stream finished. The failed runs
+    // publish nothing.
+    fixture.expect_listing_skips(1);
     let committed = fixture.exact().await?;
     fail_chunk(&fixture, 1).await?;
     let error = run(&fixture, false, &ranged)
@@ -869,12 +922,13 @@ async fn range_after_the_pass(events: u64, ends: &[i64]) -> Result<()> {
         .apply_with(25, FamilyMode::Rebuild, &options(RebuildRanges::Off))
         .await?;
     let expected = fixture.exact().await?;
-    // Ranges [10], [11, 12] and [13, 14], the pass (a chunk of names, the catalogue build's
+    // Ranges [10], [11, 12] and [13, 14], the pass (a chunk of names, the leads stream's one
+    // partition, the event count stream's one span and one partition, the catalogue build's
     // eight partitions in one span and one key partition, and its end), then single blocks 15
     // and 16 before the budget runs out.
     let low = options(RebuildRanges::Through(14))
         .with_compose_builder_partitions(1, 1)
-        .with_max_blocks_per_run(5 + (1 + 8 + 1) + 2);
+        .with_max_blocks_per_run(5 + (1 + 1 + 2 + 8 + 1) + 2);
     run_to(&fixture, 25, true, &low).await?;
     let (state, _, _, composed) = pass_state(&fixture).await?;
     ensure!(
@@ -1109,6 +1163,128 @@ async fn a_redo_resumes_or_restarts_a_rebuild_in_its_pass() -> Result<()> {
     Ok(())
 }
 
+// M1 (stop A): a record an older build left composing, in its stream 3 with a window-end cursor
+// (the release line's history windows), is reset by this build and never resumed, whether the
+// run is normal or a resumed redo and whether the input revision moved or not. With the revision
+// held equal only the family marker's projection hash tells the record is another build's
+// (driver/planning.rs): a resume would read the cursor as a catalogue build cursor and fail, and
+// a reset never reads it. Run to its end, the rebuild equals a plain one.
+#[tokio::test]
+async fn a_pass_an_older_build_left_in_its_stream_3_is_reset_not_resumed() -> Result<()> {
+    an_older_pass_is_reset(3, "20").await
+}
+
+// The same for a record an older build left in its stream 4 with a JSON pair cursor. Before main's
+// streams merged into this branch, 4 was the child listing parents stream, which this build
+// numbers 5. This build's 4 is the lookup inventories stream, whose cursor is a name, so a resume
+// would read the pair as a name. A reset never parses it.
+#[tokio::test]
+async fn a_pass_an_older_build_left_in_its_stream_4_is_reset_not_parsed() -> Result<()> {
+    an_older_pass_is_reset(
+        4,
+        r#"["ens","0x0000000000000000000000000000000000000000000000000000000000000001"]"#,
+    )
+    .await
+}
+
+async fn an_older_pass_is_reset(stream: i16, cursor: &str) -> Result<()> {
+    for (resumed, moved) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("stream {stream}, resumed redo {resumed}, moved revision {moved}");
+        let fixture = Fixture::new("families_compose_older_pass", 30).await?;
+        for block in 11..=25 {
+            fixture
+                .resolver_changed(block, 1, block.unsigned_abs() % 4, R1)
+                .await?;
+        }
+        fixture
+            .project_row(7, Some((0, 30, "operator redo")))
+            .await?;
+        let redo = FamilyMode::Redo { from: 0, to: 30 };
+        let ranged = |budget: u64, resumes: bool| {
+            options(RebuildRanges::Through(25))
+                .with_compose_chunk_keys(1)
+                .with_compose_builder_partitions(2, 2)
+                .with_max_blocks_per_run(budget)
+                .with_resumed_redo(resumes)
+        };
+        // All 15 work blocks and one chunk of the pass.
+        let first = fixture
+            .apply_with(30, redo.clone(), &ranged(16, false))
+            .await?;
+        ensure!(first.reset && first.budget_exhausted, "{case}: {first:?}");
+        ensure!(
+            pass_state(&fixture).await?.0 == "composing",
+            "{case}: the pass began: {:?}",
+            pass_state(&fixture).await?
+        );
+        let older = format!(
+            "UPDATE project_repair_record
+                 SET compose_stream = {stream}, compose_cursor = '{cursor}';
+             UPDATE project_family_marker SET input_content_hash = 'an-older-build';
+             CREATE TABLE older_pass_log (seen bigserial PRIMARY KEY, cursor text);
+             CREATE FUNCTION older_pass_log() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 INSERT INTO older_pass_log (cursor) VALUES (NEW.compose_cursor);
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER older_pass_log AFTER UPDATE ON project_repair_record
+             FOR EACH ROW WHEN (OLD.compose_stream = {stream} AND NEW.compose_stream IS NOT NULL)
+             EXECUTE FUNCTION older_pass_log();"
+        );
+        sqlx::raw_sql(&older).execute(&fixture.pool).await?;
+        if moved {
+            fixture.interpret_row(CONTENT_HASH, 3, false).await?;
+        }
+        let second = if resumed {
+            fixture
+                .project_row(8, Some((0, 30, "operator redo")))
+                .await?;
+            fixture
+                .apply_with(30, redo.clone(), &ranged(1, true))
+                .await?
+        } else {
+            fixture
+                .apply_with(30, FamilyMode::Normal, &ranged(1, false))
+                .await?
+        };
+        ensure!(second.reset, "{case}: the older pass was reset: {second:?}");
+        ensure!(
+            pass_state(&fixture).await?
+                == (
+                    "rebuilding".to_owned(),
+                    Value::Null,
+                    Value::Null,
+                    Value::Null
+                ),
+            "{case}: the pass fields were cleared: {:?}",
+            pass_state(&fixture).await?
+        );
+        let moved_on = count(&fixture, "SELECT count(*) FROM older_pass_log").await?;
+        ensure!(
+            moved_on == 0,
+            "{case}: {moved_on} updates moved on from the older build's stream {stream}"
+        );
+        if resumed {
+            let record = fixture.repair_record().await?.unwrap_or_default();
+            ensure!(record["attempt"] == json!(8), "{case}: {record}");
+        }
+        while fixture.marker().await?.0 != Some(30)
+            || fixture.repair_record().await?.unwrap_or_default()["state"] != json!("complete")
+        {
+            fixture
+                .apply_with(30, FamilyMode::Normal, &ranged(50, resumed))
+                .await?;
+        }
+        let rebuilt = fixture.exact().await?;
+        fixture
+            .apply_with(30, FamilyMode::Rebuild, &options(RebuildRanges::Off))
+            .await?;
+        require_equal(&fixture, &rebuilt, &case).await?;
+        fixture.cleanup().await?;
+    }
+    Ok(())
+}
+
 /// A manifest update as manifest sync writes it, with no block: a manifest row and its
 /// SourceManifestUpdated event.
 async fn sync_manifest(fixture: &Fixture) -> Result<()> {
@@ -1190,9 +1366,9 @@ async fn a_manifest_sync_before_the_pass_rebuilds_under_the_new_set() -> Result<
 }
 
 // The input revision moves between two chunks of the pass, two chunks of names on three workers
-// or the catalogue build's first two partitions: the next chunk's fence refuses it and the run
-// stops with an error, the committed chunks stay, and the next run rebuilds from the start under
-// the new revision. In the names stream the move lands with the record's count of the first
+// or the first two partitions of the catalogue build, the event count stream or the leads stream:
+// the next chunk's fence refuses it and the run stops with an error, the committed chunks stay,
+// and the next run rebuilds from the start under the new revision. In the names stream the move lands with the record's count of the first
 // chunk, and a worker that read the revision before it commits under it.
 #[tokio::test]
 async fn a_revision_that_moves_between_two_chunks_stops_the_run() -> Result<()> {
@@ -1204,6 +1380,16 @@ async fn a_revision_that_moves_between_two_chunks_stops_the_run() -> Result<()> 
         (
             3,
             "NEW.compose_stream = 3 AND OLD.compose_stream = 3 AND NEW.compose_cursor IS NOT NULL
+             AND OLD.compose_cursor IS NULL",
+        ),
+        (
+            6,
+            "NEW.compose_stream = 6 AND OLD.compose_stream = 6 AND NEW.compose_cursor IS NOT NULL
+             AND OLD.compose_cursor IS NULL",
+        ),
+        (
+            7,
+            "NEW.compose_stream = 7 AND OLD.compose_stream = 7 AND NEW.compose_cursor IS NOT NULL
              AND OLD.compose_cursor IS NULL",
         ),
     ] {

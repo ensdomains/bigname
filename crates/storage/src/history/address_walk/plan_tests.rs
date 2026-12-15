@@ -20,7 +20,16 @@ const EMPTY_ADDRESS: &str = "0x0000000000000000000000000000000000000bad";
 
 #[tokio::test]
 async fn address_history_candidate_plans_are_address_keyed() -> Result<()> {
-    candidate_plans(32, 3_200).await
+    candidate_plans(32, 3_200, false).await
+}
+
+/// The exact recount of a catalogue page (`AddressRead::exact_recount`) runs the authoritative
+/// statement with the catalogue's names: the same probes, plus one uncorrelated read of the
+/// address's name anchors. Like the candidate statement, it keys every event probe by the
+/// address, and it reads the anchors by the address's index, not by a scan.
+#[tokio::test]
+async fn address_history_exact_recount_plans_are_address_keyed() -> Result<()> {
+    candidate_plans(32, 3_200, true).await
 }
 
 #[tokio::test]
@@ -34,7 +43,7 @@ async fn address_history_representative_candidate_plans() -> Result<()> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(target * 10);
-    candidate_plans(target, unrelated).await
+    candidate_plans(target, unrelated, false).await
 }
 
 #[tokio::test]
@@ -57,6 +66,7 @@ async fn address_history_retained_profile_plan() -> Result<()> {
         canonical_only: true,
         published: Some(&published),
         catalogue: false,
+        catalogue_names: false,
     };
     let filter = EventHistoryReadFilter {
         order: HistoryOrder::Asc,
@@ -110,13 +120,18 @@ async fn address_history_retained_profile_plan() -> Result<()> {
     Ok(())
 }
 
-async fn candidate_plans(target: usize, unrelated: usize) -> Result<()> {
+/// The candidate statement's plans for each case, or with `recount` the exact recount's, which
+/// also reads the catalogue's anchors, so the fixture then installs them.
+async fn candidate_plans(target: usize, unrelated: usize, recount: bool) -> Result<()> {
     let database =
         TestDatabase::create(TestDatabaseConfig::new("address_walk_plans").pool_max_connections(1))
             .await?;
     let result = async {
         let mut connection = database.pool().acquire().await?;
         install(&mut connection, target, unrelated).await?;
+        if recount {
+            super::catalogue_tests::install_catalogue(&mut connection).await?;
+        }
         let published = BTreeMap::from([("ethereum-mainnet".to_owned(), (target + unrelated + 1) as i64)]);
         let mut failures = Vec::new();
         for (label, address, record_key, order, continuation, expected) in [
@@ -128,7 +143,8 @@ async fn candidate_plans(target: usize, unrelated: usize) -> Result<()> {
             ("empty", EMPTY_ADDRESS, None, HistoryOrder::Desc, false, 0),
             ("root", ROOT_ADDRESS, None, HistoryOrder::Desc, false, 1),
         ] {
-            let read = AddressRead { address, namespace: Some("ens"), relations: None, scope: HistoryScope::Both, canonical_only: true, published: Some(&published), catalogue: false };
+            let read = AddressRead { address, namespace: Some("ens"), relations: None, scope: HistoryScope::Both, canonical_only: true, published: Some(&published), catalogue: false, catalogue_names: false };
+            let (read, label) = if recount { (read.exact_recount(), format!("recount-{label}")) } else { (read, label.to_owned()) };
             let filter = EventHistoryReadFilter {
                 block_window: Some(HistoryBlockWindow { ranges: vec![ChainBlockRange { chain_id: "ethereum-mainnet".to_owned(), from_block: None, to_block: Some((target + unrelated + 1) as i64) }] }),
                 record_key: record_key.map(str::to_owned), order,
@@ -166,6 +182,13 @@ async fn candidate_plans(target: usize, unrelated: usize) -> Result<()> {
                     let name = format!("{target}-{unrelated}-{label}-{mode}");
                     std::fs::write(directory.join(format!("{name}.json")), serde_json::to_vec_pretty(&plan)?)?;
                     std::fs::write(directory.join(format!("{name}.sql")), sql)?;
+                }
+                if recount {
+                    for scan in relation_scans(&plan[0]["Plan"], "project_address_history_anchor") {
+                        if scan["type"] == "Seq Scan" && (generic || scan["loops"].as_u64().unwrap_or(0) > 0) {
+                            failures.push(format!("{label}/{mode} scanned the address history anchors: {scan}"));
+                        }
+                    }
                 }
                 for scan in scans {
                     if scan["index"] == "normalized_events_record_id_link_idx" && (generic || scan["loops"].as_u64().unwrap_or(0) > 0)
@@ -214,12 +237,17 @@ async fn candidate_plans(target: usize, unrelated: usize) -> Result<()> {
 }
 
 fn event_scans(node: &Value) -> Vec<Value> {
+    relation_scans(node, "normalized_events")
+}
+
+/// Every scan of `relation` in the plan under `node`.
+fn relation_scans(node: &Value, relation: &str) -> Vec<Value> {
     let mut scans = Vec::new();
-    if node["Relation Name"] == "normalized_events" {
+    if node["Relation Name"] == relation {
         scans.push(json!({"type":node["Node Type"],"alias":node["Alias"],"index":node["Index Name"],"condition":node["Index Cond"],"rows":node["Actual Rows"],"removed":node["Rows Removed by Filter"],"loops":node["Actual Loops"],"shared_hit":node["Shared Hit Blocks"],"shared_read":node["Shared Read Blocks"]}));
     }
     for child in node["Plans"].as_array().into_iter().flatten() {
-        scans.extend(event_scans(child));
+        scans.extend(relation_scans(child, relation));
     }
     scans
 }

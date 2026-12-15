@@ -26,7 +26,7 @@ use super::{
     history_catalogue::build::{self, PersistedRelation},
     input::BlockHeader,
     lookup, marker,
-    tables::NAME_SUMMARY,
+    tables::{ADDRESS_LISTING, CHILD_LISTING, NAME_SUMMARY},
 };
 use crate::{ProjectError, Result};
 
@@ -38,7 +38,8 @@ const LOOKUP: Reach = 1;
 const COMPOSED: Reach = 2;
 
 /// The pass's streams; `compose_stream` on the repair record. The pass runs them in the order of
-/// `next` (0, 1, 2, 4, 3), not of their values.
+/// `next` (0, 7, 5, 1, 2, 4, 6, 3), not of their values: a value keeps the meaning a build that
+/// wrote it gave it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Stream {
     /// Every name id the incremental path composes or indexes. Workers claim the ids of the work
@@ -54,6 +55,15 @@ pub(crate) enum Stream {
     /// The lookup inventories of the resources the composed lookup names serve, keyed by those
     /// names. The cursor is the last name committed.
     Inventories = 4,
+    /// Every parent that can list a child, as (namespace, node), for the child listing family;
+    /// it runs after the names stream, whose summaries the listing rows read.
+    Children = 5,
+    /// The stored event counts, built once at the pass block in steps of partitions
+    /// (compose_counts.rs). The cursor names the last partition committed.
+    EventCounts = 6,
+    /// The address listing's registration leads, decided once every names chunk committed, in
+    /// key partitions (compose_leads.rs). The cursor names the last partition committed.
+    Leads = 7,
 }
 
 impl Stream {
@@ -63,6 +73,9 @@ impl Stream {
             Some(2) => Self::RecordIds,
             Some(3) => Self::Catalogue,
             Some(4) => Self::Inventories,
+            Some(5) => Self::Children,
+            Some(6) => Self::EventCounts,
+            Some(7) => Self::Leads,
             _ => Self::Names,
         }
     }
@@ -73,10 +86,13 @@ impl Stream {
 
     pub(crate) const fn next(self) -> Self {
         match self {
-            Self::Names => Self::Nodes,
+            Self::Names => Self::Leads,
+            Self::Leads => Self::Children,
+            Self::Children => Self::Nodes,
             Self::Nodes => Self::RecordIds,
             Self::RecordIds => Self::Inventories,
-            Self::Inventories | Self::Catalogue => Self::Catalogue,
+            Self::Inventories => Self::EventCounts,
+            Self::EventCounts | Self::Catalogue => Self::Catalogue,
         }
     }
 }
@@ -193,6 +209,9 @@ const CLEAR_NAMES: &str = "/* project:families.compose.clear_names */
 const CLEAR_HISTORY: &str = "/* project:families.compose.clear_history */
     DELETE FROM project_compose_history_work WHERE chain_id = $1";
 
+const CLEAR_COUNTS: &str = "/* project:families.compose.clear_counts */
+    DELETE FROM project_compose_event_count_work WHERE chain_id = $1";
+
 /// Mark the ids of a names chunk composed, each with the current relations the catalogue reads,
 /// in the chunk's transaction.
 const COMPOSED_NAMES: &str = "/* project:families.compose.composed */
@@ -213,6 +232,29 @@ const RECORD_IDS: &str = r#"/* project:families.compose.record_ids */
     WHERE value.chain_id = $1 AND (value.resolver_address, value.record_id) > ($2, $3)
     ORDER BY value.resolver_address, value.record_id
     LIMIT $4"#;
+
+/// The parents after `($2, $3)` that can list a child, as (namespace, node), at most `$4`: the
+/// parent of an ENSv1 or Basenames edge, read in the edge key's order, and a name with an ENSv2
+/// subregistry pointer.
+const PARENTS: &str = "/* project:families.compose.parents */
+    SELECT namespace, node FROM (
+        (SELECT DISTINCT edge.namespace, edge.parent_node AS node
+         FROM project_child_edge_candidate edge
+         WHERE edge.chain_id = $1 AND (edge.namespace, edge.parent_node) > ($2, $3)
+         ORDER BY edge.namespace, edge.parent_node
+         LIMIT $4)
+        UNION
+        (SELECT split_part(pointer.logical_name_id, ':', 1),
+                lower(split_part(pointer.logical_name_id, ':', 2))
+         FROM project_parent_subregistry pointer
+         WHERE pointer.chain_id = $1
+           AND (split_part(pointer.logical_name_id, ':', 1),
+                lower(split_part(pointer.logical_name_id, ':', 2))) > ($2, $3)
+         ORDER BY 1, 2
+         LIMIT $4)
+    ) parents
+    ORDER BY namespace, node
+    LIMIT $4";
 
 /// The composed lookup names with a serving resource, after the name `$2`, each with the
 /// resource its core records. The names stream has ended and left the serving resource column
@@ -243,12 +285,13 @@ pub(crate) async fn prepare_names(
         .map_err(|error| ProjectError::database("failed to list the names to compose", error))
 }
 
-/// Drop the chain's work list and the catalogue build's work table, at the pass end.
+/// Drop the chain's work list and the work tables of the catalogue build and the event count
+/// stream, at the pass's beginning and its end.
 pub(crate) async fn clear_names(
     transaction: &mut Transaction<'_, Postgres>,
     chain_id: &str,
 ) -> Result<()> {
-    for sql in [CLEAR_NAMES, CLEAR_HISTORY] {
+    for sql in [CLEAR_NAMES, CLEAR_HISTORY, CLEAR_COUNTS] {
         sqlx::query(sql)
             .bind(chain_id)
             .execute(&mut **transaction)
@@ -276,7 +319,8 @@ pub(crate) async fn claim(
 }
 
 /// Refuse a work list with ids no committed chunk composed, inside `transaction`, before
-/// `what`: the names stream's end and every partition of the catalogue build.
+/// `what`: the names stream's end and every partition of the leads stream and the catalogue
+/// build.
 pub(crate) async fn require_composed(
     transaction: &mut Transaction<'_, Postgres>,
     chain_id: &str,
@@ -329,10 +373,10 @@ pub(crate) async fn pairs(
         }
         None => (None, None),
     };
-    let sql = if stream == Stream::Nodes {
-        NODES
-    } else {
-        RECORD_IDS
+    let sql = match stream {
+        Stream::Nodes => NODES,
+        Stream::Children => PARENTS,
+        _ => RECORD_IDS,
     };
     sqlx::query_as(sql)
         .bind(chain_id)
@@ -350,11 +394,12 @@ pub(crate) fn pair_cursor(pair: &(String, String)) -> String {
 }
 
 /// Compose one chunk of the names stream at `block`, the pass block's publication with the
-/// marker's composition: the address name index of every id, the summaries of the composed ones,
-/// then the lookup names of those that reach the lookup. Every id of the chunk is marked
-/// composed, a composed one with the current relations its summary gave, which the catalogue
-/// build reads. The inventories the names serve are the inventories stream's, so no key a chunk
-/// writes is another chunk's.
+/// marker's composition: the address name index of every id, the summaries of the composed ones
+/// and the address listing rows of the chunk's names, with the registry children among the rest,
+/// then the lookup names of those that reach the lookup. Every id of the chunk is marked composed,
+/// a composed one with the current relations its summary gave, which the catalogue build reads.
+/// The inventories the names serve are the inventories stream's and the listing's registration
+/// leads the leads stream's, so no key a chunk writes is another chunk's.
 pub(crate) async fn names_chunk(
     transaction: &mut Transaction<'_, Postgres>,
     chain_id: &str,
@@ -370,9 +415,17 @@ pub(crate) async fn names_chunk(
             .collect::<Vec<_>>()
     };
     let (every, looked_up, composed) = (reaching(0), reaching(LOOKUP), reaching(COMPOSED));
+    // The ids the summaries do not compose: each can be a surface-less registry child, whose
+    // address listing rows the children relation derives.
+    let others: Vec<String> = ids
+        .iter()
+        .filter(|(_, _, reach)| *reach < COMPOSED)
+        .map(|(_, id, _)| id.clone())
+        .collect();
     let keys = Touched::keys(every, Default::default(), Default::default());
     derived::refresh(transaction, chain_id, &keys, composition).await?;
     let publication = marker::publication(chain_id, block, composition)?;
+    derived::prepare_address_listing(transaction).await?;
     let mut current: Vec<CurrentHistoryRelation> = Vec::new();
     for chunk in composed.chunks(derived::SUMMARY_CHUNK) {
         let fresh = derived::compose_summaries(transaction, &publication, chunk).await?;
@@ -382,11 +435,24 @@ pub(crate) async fn names_chunk(
             &fresh.null_resolver_names,
         )
         .await?;
+        derived::stage_address_listing(transaction, chain_id, chunk, &fresh.address_listing)
+            .await?;
         current.extend(fresh.current_history_relations);
         let (rows, _) =
             derived::replace_summary_chunk(transaction, chain_id, block, chunk, &fresh.rows)
                 .await?;
         *stats.rows.entry(NAME_SUMMARY.name).or_default() += rows;
+    }
+    // Boxed, so the chunk's future does not carry the derivation's state on the caller's stack.
+    let listing = Box::pin(derived::address_listing_pass_chunk(
+        transaction,
+        chain_id,
+        block,
+        &others,
+    ))
+    .await?;
+    if listing.rows > 0 {
+        *stats.rows.entry(ADDRESS_LISTING.name).or_default() += listing.rows;
     }
     mark_composed(transaction, chain_id, ids, &current).await?;
     lookup::prepare_names(transaction, &looked_up).await?;
@@ -410,14 +476,33 @@ pub(crate) async fn inventories_chunk(
     lookup::refresh_inventories(transaction, chain_id, block, composition, served, stats).await
 }
 
-/// Derive the address record index rows of one chunk of the node or record-id stream.
+/// Derive the address record index rows of one chunk of the node or record-id stream, or the
+/// child listing rows and counts of one chunk of the parents stream at the pass block `block`,
+/// each parent whole.
 pub(crate) async fn pairs_chunk(
     transaction: &mut Transaction<'_, Postgres>,
     chain_id: &str,
-    stream: Stream,
+    (stream, block): (Stream, &BlockHeader),
     composition: &marker::Composition,
     pairs: Vec<(String, String)>,
+    stats: &mut BlockStats,
 ) -> Result<()> {
+    if stream == Stream::Children {
+        let parents: Vec<String> = pairs
+            .into_iter()
+            .map(|(namespace, node)| format!("{namespace}:{node}"))
+            .collect();
+        let listing = Box::pin(derived::derive_child_listing(
+            transaction,
+            chain_id,
+            block,
+            &parents,
+            &[],
+        ))
+        .await?;
+        *stats.rows.entry(CHILD_LISTING.name).or_default() += listing.rows;
+        return Ok(());
+    }
     let pairs = pairs.into_iter().unzip();
     let keys = if stream == Stream::Nodes {
         Touched::keys(Vec::new(), pairs, Default::default())
@@ -472,6 +557,42 @@ pub(crate) async fn catalogue_step(
 ) -> Result<(&'static str, u64)> {
     build::run(transaction, chain_id, block.number, cursor, work_mem).await
 }
+
+/// The steps of a stream built in partitions after the catalogue build's manner: the event count
+/// stream and the leads stream.
+pub(crate) fn stream_steps(stream: Stream) -> steps::Steps {
+    match stream {
+        Stream::EventCounts => counts::STEPS,
+        _ => leads::STEPS,
+    }
+}
+
+/// Run one partition of the event count or leads stream at the pass block `block`. Returns the
+/// table it wrote and the rows it wrote there.
+pub(crate) async fn step_chunk(
+    transaction: &mut Transaction<'_, Postgres>,
+    chain_id: &str,
+    stream: Stream,
+    block: &BlockHeader,
+    step: &steps::Step,
+    work_mem: Option<&str>,
+) -> Result<(&'static str, u64)> {
+    steps::set_work_mem(transaction, work_mem).await?;
+    match stream {
+        Stream::EventCounts => counts::run(transaction, chain_id, block.number, step).await,
+        _ => {
+            require_composed(transaction, chain_id, "leads stream").await?;
+            leads::run(transaction, chain_id, step).await
+        }
+    }
+}
+
+#[path = "compose_counts.rs"]
+pub(crate) mod counts;
+#[path = "compose_leads.rs"]
+pub(crate) mod leads;
+#[path = "compose_steps.rs"]
+pub(crate) mod steps;
 
 #[cfg(test)]
 #[path = "compose_tests.rs"]

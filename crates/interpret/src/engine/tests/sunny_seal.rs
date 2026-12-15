@@ -1,7 +1,9 @@
 use alloy_sol_types::SolCall;
 use bigname_adapters::schema_v2::seam::{
-    INTERPRETER_STATE_KEY, TOKEN_CONTROL_TRANSFERRED_EVENT_KIND, TOKEN_LINEAGE_ID_KEY,
+    INTERPRETER_STATE_KEY, LOG_INDEX_KEY, TOKEN_CONTROL_TRANSFERRED_EVENT_KIND,
+    TOKEN_LINEAGE_ID_KEY,
 };
+use bigname_test_support::fixture_logs::{AllowGuard, allow_unmatched};
 use serde_json::Value;
 
 use super::*;
@@ -10,11 +12,31 @@ const INCIDENT_BLOCK: i64 = 11_849_653;
 const LOGICAL: &str = "ens:0xe5700a9afdd4b3a7d54407ce2c473ca3e4183a1c1a63144e0b694bcd815e6343";
 const LEASE: &str = "850cba17-9ad5-5308-ac30-f6320ead6deb";
 const TRANSIENT_BINDING: &str = "a72322fd-2dbe-52d8-87cd-f492bcdb2e0c";
+/// The Sepolia `VerifiableFactory`, admitted through the migration family.
+const FACTORY: &str = "0xda70306c98e97ece36f997a21368e53298572991";
+/// The recorded history is the 2026-10-01 deployment's, replayed under its rebuilt profile, so
+/// its migration contracts are that deployment's. These shadow the parent's current addresses.
+const UNLOCKED_CONTROLLER: &str = "0x2a35b94df22cc7354570be2284655e2cdc0e64a2";
+const GRAVEYARD: &str = "0xb58a90a39d13cce1d0e192b5da5c47640855b04d";
+
+/// The recorded transaction's logs no manifest selects: the resolver proxy's `Initialized` and
+/// another contract's event captured with the receipt.
+fn allow_captured_receipt() -> AllowGuard {
+    const CAPTURED: &str = "captured on-chain receipt; production drops this topic identically";
+    allow_unmatched(&[
+        ("Initialized(uint64)", CAPTURED),
+        (
+            "0x40dadaa36c6c2e3d7317e24757451ffb2d603d875f0ad5e92c5dd156573b1873",
+            CAPTURED,
+        ),
+    ])
+}
 
 /// Recorded Sepolia transaction and bounded retained state, including the prior ENSv2
 /// reservation's preimage and an ENSv1 lease that had never acquired a readable binding.
 #[tokio::test]
 async fn sunny_seal_recorded_migration_commits_without_a_cleanup_binding() -> TestResult {
+    let _captured = allow_captured_receipt();
     let database = database("interpret_sunny_seal_recorded").await?;
     let pool = database.pool();
     let fixture: Value = serde_json::from_str(include_str!(
@@ -52,6 +74,7 @@ async fn sunny_seal_recorded_migration_commits_without_a_cleanup_binding() -> Te
 #[tokio::test]
 async fn sunny_seal_warm_cold_combined_and_redo_preserve_the_same_current_authority() -> TestResult
 {
+    let _captured = allow_captured_receipt();
     let recorded: Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/sunny-seal-migration.json"
     ))?;
@@ -158,6 +181,7 @@ async fn assert_renewed(pool: &PgPool, block: i64, expiry: i64) -> TestResult {
 
 #[tokio::test]
 async fn sunny_seal_new_numeric_grant_and_its_renewal_keep_the_new_lease_binding() -> TestResult {
+    let _captured = allow_captured_receipt();
     sol! {
         function registerOnly(uint256 id, address owner, uint256 duration);
         event NameRegistered(uint256 indexed id, address indexed owner, uint256 expires);
@@ -295,6 +319,7 @@ async fn sunny_seal_new_numeric_grant_and_its_renewal_keep_the_new_lease_binding
 #[tokio::test]
 async fn sunny_seal_incomplete_and_ordinary_transfers_gain_no_migration_attribution() -> TestResult
 {
+    let _captured = allow_captured_receipt();
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/sunny-seal-migration.json"
     ))?;
@@ -371,6 +396,130 @@ async fn sunny_seal_incomplete_and_ordinary_transfers_gain_no_migration_attribut
     Ok(())
 }
 
+/// The recorded migration with one log of the controller's sequence removed: the reclaim, the
+/// registry transfer, the resolver clear or the ENSv2 role grant. Each block commits with its
+/// boundary a candidate and one stored refusal, Project serves the name from ENSv2, and a redo of
+/// the block stores the same rows.
+#[tokio::test]
+async fn sunny_seal_unproven_migrations_commit_as_candidates_and_serve_ensv2() -> TestResult {
+    const REGISTRY: &str = "ENSv1 registry reclaim, transfer to the Graveyard and record clears";
+    let _captured = allow_captured_receipt();
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/sunny-seal-migration.json"
+    ))?;
+    for (missing, clause) in [
+        (87, REGISTRY),
+        (88, REGISTRY),
+        (89, REGISTRY),
+        (94, "complete ENSv2 successor"),
+    ] {
+        let mut fixture = recorded.clone();
+        fixture["raw_logs"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|log| log["block_number"] != INCIDENT_BLOCK || log[LOG_INDEX_KEY] != missing);
+        let database = database("interpret_sunny_seal_unproven").await?;
+        let pool = database.pool();
+        seed_recorded_state(pool, &fixture).await?;
+        run_block(&Engine::new(pool.clone()), &fixture, INCIDENT_BLOCK).await?;
+        let refusals: Vec<String> = sqlx::query_scalar(
+            "SELECT proposed_effect ->> 'clause' FROM migration_candidate_identity_effects
+             WHERE effect_kind = 'activation_refusal' AND proposed_effect ->> 'logical_name_id' = $1",
+        )
+        .bind(LOGICAL)
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(refusals, [clause], "without log {missing}");
+        let boundaries: Vec<String> = sqlx::query_scalar(
+            "SELECT consumer_visibility FROM normalized_events
+             WHERE logical_name_id = $1 AND event_kind = 'MigrationApplied'",
+        )
+        .bind(LOGICAL)
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(boundaries, ["candidate"], "without log {missing}");
+        let summary = published_summary(pool, &fixture, INCIDENT_BLOCK).await?;
+        assert_refused_name_served(pool, &summary).await?;
+        let before_redo = unproven_snapshot(pool).await?;
+        Engine::new(pool.clone())
+            .run_batch(BatchRequest {
+                chain_id: CHAIN.to_owned(),
+                from_block: INCIDENT_BLOCK,
+                to_block: INCIDENT_BLOCK,
+                resume_current: None,
+                mode: RunMode::Redo,
+            })
+            .await?;
+        let after_redo = unproven_snapshot(pool).await?;
+        assert!(
+            after_redo == before_redo,
+            "without log {missing}: {}",
+            equivalence::first_json_difference(&before_redo, &after_redo, "$")
+        );
+        // The same block re-derived from the full retained state gives the same verdict and the
+        // same rows as the default loader did.
+        Engine::new(pool.clone())
+            .with_full_state_loader_forced(true)
+            .run_batch(BatchRequest {
+                chain_id: CHAIN.to_owned(),
+                from_block: INCIDENT_BLOCK,
+                to_block: INCIDENT_BLOCK,
+                resume_current: None,
+                mode: RunMode::Redo,
+            })
+            .await?;
+        let full_state = unproven_snapshot(pool).await?;
+        assert!(
+            full_state == before_redo,
+            "without log {missing}, full-state loader: {}",
+            equivalence::first_json_difference(&before_redo, &full_state, "$")
+        );
+        database.cleanup().await?;
+    }
+    Ok(())
+}
+
+/// sunny-seal.eth with its ENSv1→ENSv2 migration refused: no migration time, not listed as
+/// migrated, and its registration dated at the migration block's ENSv2 registration.
+async fn assert_refused_name_served(pool: &PgPool, summary: &Value) -> TestResult {
+    let migrated_at =
+        bigname_storage::load_name_migration_transition_timestamps(pool, &[LOGICAL.to_owned()])
+            .await?;
+    assert!(migrated_at.is_empty(), "{migrated_at:?}");
+    let migrated: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM project_address_listing WHERE logical_name_id = $1 AND migrated",
+    )
+    .bind(LOGICAL)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(migrated, 0);
+    let registered_at = summary["registration"]["registered_at"]
+        .as_str()
+        .ok_or("registered_at")?;
+    assert_eq!(
+        time::OffsetDateTime::parse(
+            registered_at,
+            &time::format_description::well_known::Rfc3339
+        )?
+        .unix_timestamp(),
+        1_791_213_960,
+        "registered_at is the migration block's time: {summary:#}"
+    );
+    Ok(())
+}
+
+async fn unproven_snapshot(pool: &PgPool) -> TestResult<Value> {
+    let mut snapshot = migration_snapshot(pool).await?;
+    snapshot["effects"] = sqlx::query_scalar(
+        "SELECT jsonb_agg(to_jsonb(e)-'observed_at' ORDER BY effect_identity)
+         FROM migration_candidate_identity_effects e WHERE block_number >= $1",
+    )
+    .bind(INCIDENT_BLOCK)
+    .fetch_one(pool)
+    .await?;
+    Ok(snapshot)
+}
+
 fn transfer(
     output: &bigname_adapters::schema_v2::BatchOutput,
     log: i64,
@@ -420,7 +569,14 @@ async fn prepare_recorded(
             .admissions
             .retain(|admission| admission.source_manifest_id != Some(1811));
     }
-    let prepared = prepare_schema_v2_batch_incremental(
+    let _control = (!migration_enabled).then(|| {
+        allow_unmatched(&[(
+            FACTORY,
+            "the control batch removes the migration family on purpose, so the factory's \
+             ProxyDeployed has no admission",
+        )])
+    });
+    let prepared = prepare_checked(
         loaded.input,
         loaded.adapter_session,
         StateCacheCapacity::Unlimited,
@@ -545,6 +701,21 @@ async fn assert_committed(pool: &PgPool, fixture: &Value, project_block: i64) ->
             (97, "RecordChanged".to_owned()),
         ]
     );
+    let summary = published_summary(pool, fixture, project_block).await?;
+    assert_eq!(
+        summary["control"]["registry_owner"], "0xcc692d6e11268b40a1e3c58e3d86fc4caab9b77a",
+        "{summary:#}"
+    );
+    Ok(())
+}
+
+/// Runs Project to `project_block` and returns the published summary of sunny-seal.eth, whose
+/// registration must be served from the ENSv2 registry.
+async fn published_summary(
+    pool: &PgPool,
+    fixture: &Value,
+    project_block: i64,
+) -> TestResult<Value> {
     let block = fixture["blocks"]
         .as_array()
         .unwrap()
@@ -576,11 +747,7 @@ async fn assert_committed(pool: &PgPool, fixture: &Value, project_block: i64) ->
         summary["registration"]["authority_kind"], "ens_v2_registry",
         "{summary:#}"
     );
-    assert_eq!(
-        summary["control"]["registry_owner"], "0xcc692d6e11268b40a1e3c58e3d86fc4caab9b77a",
-        "{summary:#}"
-    );
-    Ok(())
+    Ok(summary)
 }
 
 async fn seed_generated_renewal(pool: &PgPool, recorded: &Value) -> TestResult<Value> {
@@ -687,11 +854,12 @@ async fn seed_renewal_at(
 }
 
 async fn seed_recorded_state(pool: &PgPool, fixture: &Value) -> TestResult {
-    let repository = load_repository(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests/sepolia"),
-    )?;
+    // The recorded state is the 2026-10-01 deployment's, which the checked-in profile dropped.
+    let profile = bigname_test_support::sepolia_profiles::previous_profile()?;
+    let repository = load_repository(&profile)?;
+    std::fs::remove_dir_all(&profile)?;
     // Retained state contains database-local manifest IDs. Seed only those recorded IDs,
-    // then let the normal sync install the checked-in declarations and compiled watch plan.
+    // then let the normal sync install that profile's declarations and compiled watch plan.
     for (family, id) in [
         ("ens_v1_registrar_l1", 2_i64),
         ("ens_v1_registry_l1", 3),

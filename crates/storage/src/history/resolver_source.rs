@@ -6,14 +6,16 @@ use sqlx::{Postgres, QueryBuilder};
 
 use super::{
     ChainBlockRange, EventHistoryReadFilter, EventHistoryResolverFilter, HistoryBlockWindow,
-    HistoryOrder,
+    HistoryOrder, count_contract,
     duplicates::push_product_history_duplicate_filter_for_alias,
     filters::push_string_filter,
     keyset::push_history_cursor_after_for_alias,
+    lineage::lineage_probe,
+    record_key_source::{push_record_key_source, record_arm_chains},
     source::{self, push_history_lineage_join},
 };
 
-const CANONICAL_ROW: &str = " AND candidate.canonicality_state IN (\n\
+pub(super) const CANONICAL_ROW: &str = " AND candidate.canonicality_state IN (\n\
      'canonical'::bigname_phase.canonicality_state,\n\
      'safe'::bigname_phase.canonicality_state,\n\
      'finalized'::bigname_phase.canonicality_state\n\
@@ -99,7 +101,9 @@ pub(super) fn push_history_source_for_filter<'a>(
 }
 
 /// The same source for one page read, with each resolver arm bounded by
-/// `resolver_page_bound`. See [`ResolverPageBound`].
+/// `resolver_page_bound`. See [`ResolverPageBound`]. A page with a record key that
+/// [`record_arm_chains`] admits reads the record arms instead, bounded the same way, and keeps
+/// the resolver condition in `push_history_filters`.
 pub(super) fn push_history_source_for_page<'a>(
     builder: &mut QueryBuilder<'a, Postgres>,
     filter: &'a EventHistoryReadFilter,
@@ -108,6 +112,12 @@ pub(super) fn push_history_source_for_page<'a>(
     include_candidates: bool,
     resolver_page_bound: Option<ResolverPageBound>,
 ) -> ResolverSource {
+    if let Some(bound) = resolver_page_bound
+        && let Some(chains) = record_arm_chains(filter, canonical_only, include_candidates)
+    {
+        push_record_key_source(builder, filter, &chains, include_cursor_row, Some(bound));
+        return ResolverSource::Condition;
+    }
     let Some(resolver) = resolver_arm_source(filter, canonical_only, include_candidates) else {
         source::push_history_source_for_filter(
             builder,
@@ -223,56 +233,53 @@ fn push_resolver_candidate_select<'a>(
     }
     builder.push("SELECT candidate.*\n FROM bigname_phase.normalized_events candidate ");
     if page_bound.is_some() {
-        builder.push(
-            "LEFT JOIN bigname_phase.chain_lineage candidate_lineage \
-             ON candidate_lineage.chain_id = candidate.chain_id \
-             AND candidate_lineage.block_hash = candidate.block_hash ",
-        );
+        builder.push(lineage_probe("candidate_lineage", "candidate"));
+        builder.push(" ");
     }
     if page_bound.is_some_and(|bound| bound.has_cursor) {
         builder.push("CROSS JOIN history_cursor_row cursor_row ");
     }
     builder.push("\nWHERE candidate.chain_id = ");
     builder.push_bind(&resolver.chain_id);
+    let emitter = count_contract::emitter("candidate");
     match arm {
         ResolverArm::Emitted => {
-            builder.push(" AND lower(candidate.raw_fact_ref ->> 'emitting_address') = ");
+            builder.push(format!(" AND {emitter} = "));
             builder.push_bind(&resolver.address);
         }
         ResolverArm::PointerSet => {
-            builder.push(
-                " AND candidate.event_kind = 'ResolverChanged' \
-                 AND lower(candidate.after_state ->> 'resolver') = ",
-            );
+            builder.push(format!(
+                " AND candidate.event_kind = 'ResolverChanged' AND {} = ",
+                count_contract::set_resolver("candidate")
+            ));
             builder.push_bind(&resolver.address);
         }
         ResolverArm::PointerCleared => {
-            builder.push(
-                " AND candidate.event_kind = 'ResolverChanged' \
-                 AND lower(candidate.before_state ->> 'resolver') = ",
-            );
+            builder.push(format!(
+                " AND candidate.event_kind = 'ResolverChanged' AND {} = ",
+                count_contract::cleared_resolver("candidate")
+            ));
             builder.push_bind(&resolver.address);
         }
     }
     // Priority exclusions: the set arm drops rows the emitted arm claims, and
     // the cleared arm drops rows either earlier arm claims. `IS DISTINCT FROM`
-    // keeps a row whose other resolver value is missing.
+    // keeps a row whose other resolver value is missing. The stored event counts mirror these
+    // exclusions in `count_contract.rs`, and `stored_counts_equal_the_reads_they_count` pins
+    // the two together.
     match arm {
         ResolverArm::Emitted => {}
         ResolverArm::PointerSet => {
-            builder.push(
-                " AND lower(candidate.raw_fact_ref ->> 'emitting_address') \
-                 IS DISTINCT FROM ",
-            );
+            builder.push(format!(" AND {emitter} IS DISTINCT FROM "));
             builder.push_bind(&resolver.address);
         }
         ResolverArm::PointerCleared => {
-            builder.push(
-                " AND lower(candidate.raw_fact_ref ->> 'emitting_address') \
-                 IS DISTINCT FROM ",
-            );
+            builder.push(format!(" AND {emitter} IS DISTINCT FROM "));
             builder.push_bind(&resolver.address);
-            builder.push(" AND lower(candidate.after_state ->> 'resolver') IS DISTINCT FROM ");
+            builder.push(format!(
+                " AND {} IS DISTINCT FROM ",
+                count_contract::set_resolver("candidate")
+            ));
             builder.push_bind(&resolver.address);
         }
     }

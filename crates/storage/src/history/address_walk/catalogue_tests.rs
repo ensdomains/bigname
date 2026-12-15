@@ -20,7 +20,7 @@ async fn catalogue_prefixes_keep_complete_keys_and_seek_sparse_sources() -> Resu
         install_catalogue(&mut connection).await?;
         let read = AddressRead {
             address: ADDRESS, namespace: Some("ens"), relations: Some(&[crate::AddressNameRelation::TokenHolder]),
-            scope: HistoryScope::Both, canonical_only: true, published: None, catalogue: true,
+            scope: HistoryScope::Both, canonical_only: true, published: None, catalogue: true, catalogue_names: false,
         };
         let filter = EventHistoryReadFilter { order: HistoryOrder::Asc, ..Default::default() };
         let mut query = QueryBuilder::<Postgres>::new("");
@@ -182,6 +182,7 @@ async fn check_seek_shapes(
             canonical_only: read.canonical_only,
             published: read.published,
             catalogue: read.catalogue,
+            catalogue_names: false,
         };
         for &(order, after, expected) in cases {
             let filter = EventHistoryReadFilter {
@@ -233,6 +234,7 @@ async fn check_handoff_membership(
             canonical_only: read.canonical_only,
             published: read.published,
             catalogue: read.catalogue,
+            catalogue_names: false,
         };
         let mut query = QueryBuilder::<Postgres>::new("");
         catalogue_source::push_handoff_query(&mut query, &scoped, filter, &groups);
@@ -253,6 +255,7 @@ async fn check_handoff_membership(
         canonical_only: read.canonical_only,
         published: read.published,
         catalogue: read.catalogue,
+        catalogue_names: false,
     };
     let mut query = QueryBuilder::<Postgres>::new("");
     catalogue_source::push_handoff_query(&mut query, &scoped, filter, &groups);

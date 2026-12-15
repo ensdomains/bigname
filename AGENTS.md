@@ -37,8 +37,9 @@ bigname is a versioned indexing and read API for ENS, ENSv2, and Basenames. The 
 
 - Schema-v2 interpret writes identity rows, discovery edges, normalized
   events, and append-only operator diagnostics for event logs from undeclared
-  emitters skipped after an ABI decode failure or logged before their
-  emitter's same-batch discovery admission. Before deleting a redo range,
+  emitters skipped after an ABI decode failure, skipped as internally
+  inconsistent, or logged before their emitter's same-batch discovery
+  admission. Before deleting a redo range,
   Interpret may also preserve finitely retired manifest-declared address ranges
   that keep older observations from reopening retired authority. Those retired
   address ranges and decode-failure diagnostics are coordination or diagnostic
@@ -57,9 +58,12 @@ bigname is a versioned indexing and read API for ENS, ENSv2, and Basenames. The 
   through its own schema-migration, changing no row, when it lists each index with
   the statement it serves under [table ownership](docs/storage.md#table-ownership).
 - API code reads phase projections, normalized events, and request-scoped lookup
-  output only, except explicit audit endpoints. API requests never write database
-  state; the lookup library's guarded [resolution divergence
-  ledger](docs/glossary.md#resolution-divergence-ledger) writer is for non-API callers.
+  output only, except explicit audit endpoints. API requests write no database
+  state but one: the label candidates a name request proves, inserted into
+  `bigname_phase.ens_names`, which no serving path reads
+  ([name inputs](docs/api-v1.md#name-inputs)). The lookup library's guarded
+  [resolution divergence ledger](docs/glossary.md#resolution-divergence-ledger)
+  writer is for non-API callers.
   Provider responses are request-scoped: serving paths never persist them as
   reusable outcomes or as a durable step-by-step record of the calls made.
 - Lookup code uses declared topology and manifests, not adapter internals.
@@ -76,8 +80,9 @@ The canonical ENSv1, ENSv2, and Basenames codebases are pinned under `.refs/`. A
 - `.refs/ens_v1_sepolia_ac32490/` — historical deployment ABI evidence for the admitted `0x8FADE66…` Sepolia PublicResolver generation only
 - `.refs/ens_v1_lll/` — historical evidence for the 2017 LLL registry only
 - `.refs/ens_v2/` — pinned protocol source and historical June/July deployment evidence; current Sepolia deployment authority is the separate pin below.
-- `.refs/ens_v2_sepolia_20261001/` — official 2026-10-01 Sepolia redeploy artifacts, receipts, compiler inputs and matching source at `07e55a05`; current manifest authority (upstream: .refs/ens_v2_sepolia_20261001/contracts/deployments/sepolia/.deployment.json:L4 @ ens_v2_sepolia_20261001@07e55a05)
-- `.refs/ens_v2_mainnet_20261002/` — official 2026-10-02 mainnet ENSv2 deployment artifacts, receipts, compiler inputs and matching source at `b1f97b91` in ensdomains/namechain, the mainnet ENSv2 deployment authority (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/.deployment.json:L4 @ ens_v2_mainnet_20261002@b1f97b91)
+- `.refs/ens_v2_sepolia_20261207/` — official 2026-12-07 Sepolia redeploy artifacts, receipts, compiler inputs and matching source at `2d1a5f27`. It is the current manifest authority (upstream: .refs/ens_v2_sepolia_20261207/contracts/deployments/sepolia/.deployment.json:L4 @ ens_v2_sepolia_20261207@2d1a5f27)
+- `.refs/ens_v2_sepolia_20261001/` — the superseded 2026-10-01 Sepolia redeploy at `07e55a05`, which the manifests drop. It is ENSv2 Solidity source evidence only where the cited lines are unchanged at the 2026-12-07 pin, and evidence of the dropped deployment's own history. It is never deployment authority.
+- `.refs/ens_v2_mainnet_20261002/` — official 2026-10-02 mainnet ENSv2 deployment artifacts, receipts, compiler inputs and matching source at `4f47cbcc` in ensdomains/namechain, the mainnet ENSv2 deployment authority (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/.deployment.json:L4 @ ens_v2_mainnet_20261002@4f47cbcc)
 - `.refs/ens_v2_sepolia_20260916/` — the superseded 2026-09-15 Sepolia deployment at `366de741`, which the manifests drop; ENSv2 Solidity source evidence only where the cited lines are unchanged at the 2026-10-01 pin, and evidence of the dropped deployment's own history; never deployment authority
 - `.refs/ens_v2_sepolia_20260629/` — historical Solidity evidence for the admitted 2026-06-29 old-model Sepolia deployment only; it is not authority for future deployments or current-model admission
 - `.refs/ens_v2_sepolia_dev/` — historical evidence for deprecated pre-audit `sepolia-dev` manifest versions only

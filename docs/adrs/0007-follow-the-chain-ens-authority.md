@@ -32,8 +32,8 @@ decisions kept. Linear TYR-36 step 6.
   its authority epoch starts at that binding, like any other. The deployment
   registers `eth` and `reverse` in the root registry; this does not make all
   four names ordinary root-registry registrations.
-  (upstream: .refs/ens_v2_sepolia_20261001/contracts/deploy/01_ETHRegistry.ts:L39-L51 @ ens_v2_sepolia_20261001@07e55a05)
-  (upstream: .refs/ens_v2_sepolia_20261001/contracts/deploy/01_ReverseMirror.ts:L30-L42 @ ens_v2_sepolia_20261001@07e55a05)
+  (upstream: .refs/ens_v2_sepolia_20261207/contracts/deploy/01_ETHRegistry.ts:L50-L62 @ ens_v2_sepolia_20261207@2d1a5f27)
+  (upstream: .refs/ens_v2_sepolia_20261207/contracts/deploy/01_ReverseMirror.ts:L29-L41 @ ens_v2_sepolia_20261207@2d1a5f27)
 - The released ENSv2 regime, the rule that kept a released name under ENSv2
   across its later facts so that a regrant continued the old ENSv2 authority,
   is removed, and a simpler rule takes its place (product ruling of
@@ -126,8 +126,8 @@ migration successor proof or child registration proof is needed. The reason
 `ensv2_exact_name_profile_shadow` and its public name
 `exact_name_profile_not_supported` are no longer produced or mapped. On Sepolia
 the root-registry names `eth` and `reverse` become supported
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deploy/01_ETHRegistry.ts:L39-L51 @ ens_v2_sepolia_20261001@07e55a05)
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deploy/01_ReverseMirror.ts:L30-L42 @ ens_v2_sepolia_20261001@07e55a05). Admitting a
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deploy/01_ETHRegistry.ts:L50-L62 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deploy/01_ReverseMirror.ts:L29-L41 @ ens_v2_sepolia_20261207@2d1a5f27). Admitting a
 chain's ENSv2 [source families](../glossary.md#source-family) is therefore the decision that exposes its names:
 the `exact_name_profile` flag stays a namespace summary for `/v1/namespaces` and
 no longer gates serving, so a future Mainnet ENSv2 admission serves each
@@ -190,8 +190,8 @@ The ENSv2 contracts answer this question themselves, without a proof:
   premigration script, not the contracts: it writes each live ENSv1 name into
   the ENSv2 registry as a reservation with owner zero and `ENSV1Resolver` as its
   resolver.
-  (upstream: .refs/ens_v2_sepolia_20261001/contracts/docs/premigration.md:L3-L8 @ ens_v2_sepolia_20261001@07e55a05)
-  (upstream: .refs/ens_v2_sepolia_20261001/contracts/docs/premigration.md:L167-L168 @ ens_v2_sepolia_20261001@07e55a05)
+  (upstream: .refs/ens_v2_sepolia_20261207/contracts/docs/premigration.md:L3-L8 @ ens_v2_sepolia_20261207@2d1a5f27)
+  (upstream: .refs/ens_v2_sepolia_20261207/contracts/docs/premigration.md:L178-L179 @ ens_v2_sepolia_20261207@2d1a5f27)
   (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/registrar/BatchRegistrar.sol:L64-L65 @ ens_v2_sepolia_20260916@366de741)
 - The ENSv2 Universal Resolver has one read path and it starts from the ENSv2
   root registry. It walks ENSv2 registries label by label, taking each entry's
@@ -282,7 +282,7 @@ One case differs from the Universal Resolver. When a `.eth` label has no live
 ENSv2 entry, the resolver walk keeps the nearest ancestor's resolver, and the
 deployment registers `eth` in the root registry without one, so the Universal
 Resolver finds no resolver and the lookup fails.
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/deploy/01_ETHRegistry.ts:L39-L51 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/deploy/01_ETHRegistry.ts:L50-L62 @ ens_v2_sepolia_20261207@2d1a5f27)
 (upstream: .refs/ens_v2_sepolia_20260916/contracts/src/universalResolver/AbstractNormalizedUniversalResolver.sol:L406-L408 @ ens_v2_sepolia_20260916@366de741)
 bigname instead lets ENSv1 decide such a name, which is what the ENSv1 registry
 itself records. The premigration reservation normally covers every live ENSv1

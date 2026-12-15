@@ -6,6 +6,27 @@
 /// `summarized`, one row per resolver with a candidate (the manifest with the lowest id when
 /// several of its family are active).
 ///
+/// Precedence below rank 0 keeps an address with ENSv1 evidence in the ENSv1 family: an
+/// `ens_v2_resolver_l1` candidate ranks after every other one when the address also has an
+/// `ens_v1_resolver_l1` candidate of any source, it has no `Upgraded` of the ENSv2 resolver
+/// family, and no ENSv2 declaration names it. Either registry stores whatever resolver address
+/// its caller sets
+/// (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L89-L95 @ ens_v1@91c966f)
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L156-L161 @ ens_v2_mainnet_20261002@b1f97b91),
+/// so only a declaration or such an `Upgraded` shows the ENSv2 record model. The test is that
+/// an `Upgraded` exists, not which implementation the latest one names: the family tag already
+/// keeps unrelated proxies out, and an upgrade to an undeclared implementation stays ENSv2 with
+/// `resolver_implementation_not_declared`. ENSv1 evidence and
+/// `Upgraded` observations only accumulate, so pointers that come and go, and upgrades between
+/// declared and undeclared implementations, never re-file an address. An ENSv2 declaration
+/// also takes rank 0 from any candidate whose family's active manifest is in its namespace, not
+/// only from an edge, so it holds while the edges to it change.
+///
+/// A declared ENSV2Resolver (`ensv2_resolver`) is filed under its declaration and is never
+/// supported, with `composite_resolver_not_projected`: it stores no records and forwards each
+/// name to the resolver the ENSv2 walk selects, `eth` excepted
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/resolver/ENSV2Resolver.sol:L52-L70 @ ens_v2_mainnet_20261002@4f47cbcc).
+///
 /// `admissions` starts from the input addresses and asks, per active manifest, for one
 /// qualifying resolver edge: a resolver many names point at has far more edges than the block
 /// has touched resolvers, and every consumer reads only the (address, namespace, family) set.
@@ -27,7 +48,8 @@ declared AS (
     )) WITH ORDINALITY declarations(declaration, declaration_ordinality)
     WHERE (manifest.source_family = 'ens_v1_resolver_l1'
            OR (manifest.source_family = 'ens_v2_resolver_l1'
-               AND declaration ->> 'role' IN ('public_resolver_v2', 'ensv1_mirror_resolver')
+               AND declaration ->> 'role' IN ('public_resolver_v2', 'ensv1_mirror_resolver',
+                                              'ensv2_resolver')
                AND declaration ->> 'proxy_kind' = 'none'))
       AND lower(declaration ->> 'address') IN (SELECT resolver_address FROM input)
       AND (declaration ->> 'start_block' IS NULL
@@ -121,20 +143,57 @@ combined AS (
       ON declaration.namespace = admission.namespace
      AND declaration.resolver_address = admission.resolver_address
     UNION ALL
+    SELECT pointed.resolver_address, declaration.source_family,
+           declaration.classification_role, 0, declaration.manifest_id, pointed.namespace,
+           declaration.declaration_start_block,
+           declaration.classification_declaration_ordinality
+    FROM (
+        SELECT DISTINCT input.resolver_address, manifest.namespace
+        FROM input
+        CROSS JOIN LATERAL jsonb_array_elements(input.item -> 'candidates') candidate
+        JOIN manifests manifest ON manifest.source_family = candidate ->> 'family'
+    ) pointed
+    JOIN declared declaration
+      ON declaration.source_family = 'ens_v2_resolver_l1'
+     AND declaration.namespace = pointed.namespace
+     AND declaration.resolver_address = pointed.resolver_address
+    UNION ALL
     SELECT input.resolver_address, candidate ->> 'family', NULL, (candidate ->> 'priority')::int,
            NULL, NULL, NULL, NULL
     FROM input
     CROSS JOIN LATERAL jsonb_array_elements(input.item -> 'candidates') candidate
 ),
-candidates AS (
-    SELECT DISTINCT ON (combined.resolver_address) combined.*
+ensv2_evidence AS (
+    SELECT input.resolver_address
+    FROM input
+    WHERE EXISTS (
+        SELECT 1 FROM declared declaration
+        WHERE declaration.source_family = 'ens_v2_resolver_l1'
+          AND declaration.resolver_address = input.resolver_address
+    ) OR input.item -> 'upgrades' -> 'ens_v2_resolver_l1' IS NOT NULL
+),
+ranked AS (
+    SELECT combined.*,
+           combined.priority > 0
+           AND combined.source_family = 'ens_v2_resolver_l1'
+           AND bool_or(combined.priority > 0
+                       AND combined.source_family = 'ens_v1_resolver_l1')
+               OVER (PARTITION BY combined.resolver_address)
+           AND evidence.resolver_address IS NULL AS demoted
     FROM combined
+    LEFT JOIN ensv2_evidence evidence
+      ON evidence.resolver_address = combined.resolver_address
     WHERE combined.source_family IS NOT NULL
-    ORDER BY combined.resolver_address, combined.priority, combined.source_family,
-             combined.classification_manifest_id NULLS LAST,
-             COALESCE(combined.classification_declaration_start_block, 0) DESC,
-             combined.classification_declaration_ordinality DESC NULLS LAST,
-             combined.classification_role
+),
+candidates AS (
+    -- Family name order breaks the remaining ties, ENSv1 before ENSv2.
+    SELECT DISTINCT ON (ranked.resolver_address) ranked.*
+    FROM ranked
+    ORDER BY ranked.resolver_address, ranked.demoted, ranked.priority, ranked.source_family,
+             ranked.classification_manifest_id NULLS LAST,
+             COALESCE(ranked.classification_declaration_start_block, 0) DESC,
+             ranked.classification_declaration_ordinality DESC NULLS LAST,
+             ranked.classification_role
 ),
 classified AS (
     SELECT DISTINCT ON (candidate.resolver_address)
@@ -208,6 +267,11 @@ classified AS (
                      AND direct.resolver_address = candidate.resolver_address
                      AND direct.classification_role = 'ensv1_mirror_resolver'
                      AND direct.source_family = 'ens_v2_resolver_l1') AS direct_mirror,
+           EXISTS (SELECT 1 FROM declared direct
+                   WHERE direct.manifest_id = manifest.manifest_id
+                     AND direct.resolver_address = candidate.resolver_address
+                     AND direct.classification_role = 'ensv2_resolver'
+                     AND direct.source_family = 'ens_v2_resolver_l1') AS direct_ensv2_resolver,
            EXISTS (
                SELECT 1 FROM jsonb_array_elements(COALESCE(
                    manifest.manifest_payload -> 'resolver_implementations', '[]'::jsonb
@@ -235,6 +299,8 @@ supported AS (
                 WHEN source_family = 'ens_v2_resolver_l1'
                      AND classification_role = 'ensv1_mirror_resolver' THEN direct_mirror
                 WHEN source_family = 'ens_v2_resolver_l1'
+                     AND classification_role = 'ensv2_resolver' THEN false
+                WHEN source_family = 'ens_v2_resolver_l1'
                     THEN upgraded_to_declared AND upgrade IS NOT NULL
                 ELSE exact_declared END AS supported,
            CASE
@@ -245,6 +311,10 @@ supported AS (
                WHEN source_family = 'ens_v2_resolver_l1'
                 AND classification_role = 'ensv1_mirror_resolver'
                    THEN CASE WHEN NOT direct_mirror THEN 'resolver_not_declared' END
+               WHEN source_family = 'ens_v2_resolver_l1'
+                AND classification_role = 'ensv2_resolver'
+                   THEN CASE WHEN direct_ensv2_resolver THEN 'composite_resolver_not_projected'
+                             ELSE 'resolver_not_declared' END
                WHEN source_family = 'ens_v2_resolver_l1' AND upgrade IS NULL
                    THEN 'resolver_implementation_unknown'
                WHEN source_family = 'ens_v2_resolver_l1' AND NOT upgraded_to_declared
@@ -261,7 +331,7 @@ SELECT jsonb_build_object(
                'role', classification_role,
                'basis', CASE WHEN source_family = 'ens_v2_resolver_l1'
                     AND COALESCE(classification_role, '')
-                        NOT IN ('public_resolver_v2', 'ensv1_mirror_resolver')
+                        NOT IN ('public_resolver_v2', 'ensv1_mirror_resolver', 'ensv2_resolver')
                    THEN 'erc1967_upgraded_history'
                    ELSE 'manifest_declared_address' END,
                'implementation', implementation,
@@ -269,7 +339,7 @@ SELECT jsonb_build_object(
                    WHEN NOT supported THEN '[]'::jsonb
                    WHEN source_family = 'ens_v2_resolver_l1'
                     AND COALESCE(classification_role, '')
-                        NOT IN ('public_resolver_v2', 'ensv1_mirror_resolver')
+                        NOT IN ('public_resolver_v2', 'ensv1_mirror_resolver', 'ensv2_resolver')
                        THEN implementation_read_features
                    ELSE declared_read_features
                END,
