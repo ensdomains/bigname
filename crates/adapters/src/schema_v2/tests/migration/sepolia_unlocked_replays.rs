@@ -2,8 +2,10 @@
 //! the captured receipts and the names' captured ENSv1 history, as one batch: block 12,337,003
 //! (bold-lemur.eth, brave-ocelot.eth) and block 12,342,983 (reurfdao.eth, reurftestdao.eth,
 //! reusbt.eth and the wrapped reurf.eth). The Sepolia registry emits each registration's mint
-//! after its role grant. The test prints each name's outcome, then requires an activated
-//! boundary, so a stored refusal fails naming its clause.
+//! after its role grant
+//! (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L503-L516 @ ens_v2_sepolia_20261207@2d1a5f27).
+//! The test prints each name's outcome, then requires an activated boundary, so a stored refusal
+//! fails naming its clause.
 
 use super::super::sepolia_unlocked_migrations_fixture as sepolia;
 use super::*;
@@ -11,7 +13,8 @@ use bigname_test_support::fixture_logs::unmatched;
 
 const UNDECLARED: &str =
     "captured on-chain log of an undeclared emitter or event; production drops it identically";
-/// The order the Sepolia registry emits a registration's events in, from the receipts.
+/// The order the Sepolia registry emits a registration's events in, from the receipts
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L503-L516 @ ens_v2_sepolia_20261207@2d1a5f27).
 const MINT_LAST: [&str; 4] = ["registration", "link", "grant", "mint"];
 
 /// The clauses of the name's activation refusal rows.
