@@ -37,6 +37,7 @@ async fn address_history_retained_catalogue_plans() -> Result<()> {
         canonical_only: true,
         published: Some(&published),
         catalogue: true,
+        catalogue_names: false,
     };
     let filter = EventHistoryReadFilter {
         order: HistoryOrder::Desc,
@@ -149,6 +150,7 @@ async fn address_history_catalogue_fence_plans() -> Result<()> {
         canonical_only: true,
         published: Some(&published),
         catalogue: true,
+        catalogue_names: false,
     };
     let filter = EventHistoryReadFilter {
         order: HistoryOrder::Desc,

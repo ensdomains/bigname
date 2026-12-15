@@ -44,6 +44,7 @@ async fn catalogue_count_retained_plans() -> Result<()> {
         canonical_only: true,
         published: Some(&published),
         catalogue: true,
+        catalogue_names: false,
     };
     let base = EventHistoryReadFilter {
         block_window: Some(HistoryBlockWindow {

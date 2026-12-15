@@ -488,6 +488,7 @@ fn inputs<'a>(
         canonical_only: true,
         published: Some(published),
         catalogue: true,
+        catalogue_names: false,
     };
     let (from_block, to_block) = case
         .window

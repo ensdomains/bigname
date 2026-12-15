@@ -7759,3 +7759,32 @@ binaries. Do not mark old rows ready under the new hash.
 
 The manifest-authority fingerprint and the compiled watch plan are unchanged, so stamp no Ingest
 redo. It adds no schema-migration, table or setting. It adds one phase-runner metric.
+
+## An address's history lists a registration's first pointer change after its registry moves
+
+An ENSv2 registration whose pointer logs come before its `TokenResource` keeps each pointer change
+twice: the pointer log's row, with the name the token had then, and its restatement at
+`TokenResource`, with that name and the resource. When the registry is later mounted somewhere
+else, the token takes a new name, and the stored rows keep the old one.
+
+- Before this build, `GET /v1/addresses/{address}/history?scope=both` and
+  `GET /v1/events?address=` left the restatement out whenever it had a name. An address that took
+  the token, or a role on it, after the move holds only the new name, so it reached the change only
+  through the restatement and listed no copy of it. `scope=registration` listed it.
+- The walk now keeps the restatement when its name is not one it reads the address's history by:
+  the names the address held, and its current names whose binding is open at the served
+  publication, under the request's relations. A binding Interpret has closed after that
+  publication still counts as open, as it does for the served names. Such an address lists the
+  change once, at the `TokenResource` log. An address that held the old name still lists the
+  pointer log's row, once. History served from the catalogue lists the change once and counts
+  it once, as the exact recount reads the page's own names. On the fallback walk, served only
+  when the publication capture is inconsistent or the publication advanced during the read, the
+  change can be missing from both the page and the count (TYR-570).
+- Names are matched without their chain, as the walk's name reads already are. A name with
+  events on two chains can be listed and counted differently on the other chain. No deployment
+  has such a name (TYR-576).
+- Neither content hash rotates. The change is in the address walk's reader, which is an input of
+  neither. No redo is needed.
+- It adds no schema-migration, index, table, manifest or setting. The manifest-authority
+  fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
+- The change ships as an image swap.
