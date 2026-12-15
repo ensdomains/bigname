@@ -1,25 +1,21 @@
 //! The Sepolia unlocked-controller migration replays through the identity writer, batched at the
 //! migration blocks as the runner met them: every block before block 12,337,003 as one batch,
 //! then blocks 12,337,003 to 12,342,982, then block 12,342,983 onwards. Every batch must commit.
-//! The test prints, per name, the receipt order, the adapter's outcome, the stored boundary and
-//! the bindings left open, then requires the boundary stored as activated with the boundary's
-//! ENSv2 successor as the only open binding.
+//! The test prints, per name, the receipt order, the adapter's outcome, the stored boundary, the
+//! bindings left open and the stored name text, then requires the boundary stored as activated
+//! with the boundary's ENSv2 successor as the only open binding, and each name its resolver links
+//! stored with its own text. The database is removed before the test reports a failure.
 
 use std::collections::BTreeSet;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use bigname_adapters::schema_v2::{BatchInput, BatchOutput, StateCacheCapacity};
-use bigname_test_support::fixture_logs::{allow_unmatched, prepare_checked, unmatched};
+use bigname_test_support::fixture_logs::{allow_unmatched, prepare_checked};
 use sqlx::types::Uuid;
 
 use super::numeric_short_lease_connected::{database, write};
 use super::numeric_short_lease_fixture::range;
 use super::sepolia_unlocked_migrations_fixture as sepolia;
-
-bigname_test_support::fixture_log_views!(BatchInput, BatchOutput);
-
-const UNDECLARED: &str =
-    "captured on-chain log of an undeclared emitter or event; production drops it identically";
 
 /// A binding of a name still open after the batch: its id and authority arm.
 type OpenBinding = (Uuid, String);
@@ -67,16 +63,7 @@ fn adapter_outcomes(
 async fn writes_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983() -> Result<()> {
     let input = sepolia::input()?;
     let migrations = sepolia::migrations()?;
-    let unchecked = bigname_adapters::interpret_schema_v2_batch(input.clone())?;
-    let emitters = sepolia::dropped_emitters(&unmatched(
-        &fixture_batch(&input),
-        &fixture_outcome(&unchecked),
-    ))?;
-    let entries = emitters
-        .iter()
-        .map(|emitter| (emitter.as_str(), UNDECLARED))
-        .collect::<Vec<_>>();
-    let _dropped = (!entries.is_empty()).then(|| allow_unmatched(&entries));
+    let _dropped = allow_unmatched(sepolia::DROPPED);
     let starts = migrations
         .iter()
         .map(|migration| migration.block)
@@ -86,7 +73,7 @@ async fn writes_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983(
     let mut declarations = input.clone();
     declarations.blocks.clear();
     let database = database(&declarations).await?;
-    let result = async {
+    let result: Result<()> = async {
         let pool = database.pool();
         for block in &input.blocks {
             sqlx::query("INSERT INTO chain_lineage (chain_id,block_hash,block_number,block_timestamp,canonicality_state) VALUES ($1,$2,$3,$4,$5::canonicality_state)")
@@ -117,7 +104,7 @@ async fn writes_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983(
                 .collect::<Vec<_>>();
             let lines = adapter_outcomes(&input, &output, &migrated);
             if let Err(error) = write(pool, &batch, &output).await {
-                panic!(
+                bail!(
                     "the batch of blocks {from}..={to} did not commit, the writer stopped: \
                      {error:#}\n{}",
                     lines.join("\n")
@@ -146,13 +133,26 @@ async fn writes_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983(
             .bind(logical)
             .fetch_all(pool)
             .await?;
+            let stored_name: Option<Option<String>> =
+                sqlx::query_scalar("SELECT raw_name FROM name_surfaces WHERE logical_name_id = $1")
+                    .bind(logical)
+                    .fetch_optional(pool)
+                    .await?;
+            let stored_name = stored_name.flatten();
+            let linked = sepolia::linked(&input, migration);
             let successor = transitions
                 .iter()
                 .find(|transition| transition.logical_name_id == *logical)
                 .map(|transition| transition.successor_surface_binding_id);
             report.push(format!(
-                "{outcome}\tstored boundary {stored:?}\tsuccessor {successor:?}\topen bindings {open:?}"
+                "{outcome}\tstored boundary {stored:?}\tsuccessor {successor:?}\topen bindings \
+                 {open:?}\tLinked {linked:?}, stored name {stored_name:?}"
             ));
+            if !linked.is_empty() && stored_name.as_deref() != Some(name.as_str()) {
+                failures.push(format!(
+                    "{name}: linked by its resolver at {linked:?}, stored name {stored_name:?}"
+                ));
+            }
             if stored != ["activated"] {
                 failures.push(format!("{name}: stored boundary {stored:?}, expected activated"));
             }
@@ -166,10 +166,17 @@ async fn writes_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983(
         }
         let report = report.join("\n");
         println!("sepolia unlocked migration replay, writer (every batch committed):\n{report}");
-        assert!(failures.is_empty(), "{report}\n{}", failures.join("\n"));
+        if !failures.is_empty() {
+            bail!("{report}\n{}", failures.join("\n"));
+        }
         Ok(())
     }
     .await;
-    database.cleanup().await?;
-    result
+    let cleaned = database.cleanup().await;
+    // A panic, not an `Err`: the allowance guard reports an unused entry when a test returns
+    // early, and that message would replace the report.
+    if let Err(error) = result {
+        panic!("{error:#}");
+    }
+    cleaned
 }

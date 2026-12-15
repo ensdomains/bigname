@@ -4,15 +4,13 @@
 //! reusbt.eth and the wrapped reurf.eth). The Sepolia registry emits each registration's mint
 //! after its role grant
 //! (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L503-L516 @ ens_v2_sepolia_20261207@2d1a5f27).
-//! The test prints each name's outcome, then requires an activated boundary, so a stored refusal
-//! fails naming its clause.
+//! The resolver proxy each transaction deploys is interpreted under the ENSv2 resolver family, and
+//! the second transaction's `Linked` events supply the four names to the identity writer. The test
+//! prints each name's outcome, then requires an activated boundary, so a stored refusal fails
+//! naming its clause.
 
 use super::super::sepolia_unlocked_migrations_fixture as sepolia;
 use super::*;
-use bigname_test_support::fixture_logs::unmatched;
-
-const UNDECLARED: &str =
-    "captured on-chain log of an undeclared emitter or event; production drops it identically";
 /// The order the Sepolia registry emits a registration's events in, from the receipts
 /// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L503-L516 @ ens_v2_sepolia_20261207@2d1a5f27).
 const MINT_LAST: [&str; 4] = ["registration", "link", "grant", "mint"];
@@ -35,20 +33,44 @@ fn refusal_clauses(output: &BatchOutput, logical: &str) -> Vec<String> {
         .collect()
 }
 
+/// What the name's `Linked` events give the identity writer: the log indexes of the
+/// `ResolverRecordLinked` rows for its node in its migration transaction, and whether a name
+/// surface with the name's own text comes from a resolver `PreimageObserved` row.
+fn resolver_links(output: &BatchOutput, migration: &sepolia::Migration) -> (Vec<i64>, bool) {
+    let node = migration
+        .logical_name_id
+        .strip_prefix("ens:")
+        .unwrap_or_default();
+    let links = output
+        .normalized_events
+        .iter()
+        .filter(|event| {
+            event.source_family == "ens_v2_resolver_l1"
+                && event.event_kind == "ResolverRecordLinked"
+                && event.after_state["node"] == node
+                && event.transaction_hash.as_deref() == Some(migration.transaction.as_str())
+        })
+        .filter_map(|event| event.log_index)
+        .collect();
+    let supplied = output.name_surfaces.iter().any(|surface| {
+        surface.logical_name_id == migration.logical_name_id
+            && surface.raw.as_ref().is_some_and(|raw| {
+                raw.raw_name == migration.name
+                    && output.normalized_events.iter().any(|event| {
+                        event.event_identity == raw.preimage_event_identity
+                            && event.source_family == "ens_v2_resolver_l1"
+                            && event.event_kind == "PreimageObserved"
+                    })
+            })
+    });
+    (links, supplied)
+}
+
 #[test]
 fn replays_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983() -> anyhow::Result<()> {
     let input = sepolia::input()?;
     let migrations = sepolia::migrations()?;
-    let unchecked = crate::schema_v2::interpret_schema_v2_batch(input.clone())?;
-    let emitters = sepolia::dropped_emitters(&unmatched(
-        &fixture_batch(&input),
-        &fixture_outcome(&unchecked),
-    ))?;
-    let entries = emitters
-        .iter()
-        .map(|emitter| (emitter.as_str(), UNDECLARED))
-        .collect::<Vec<_>>();
-    let _dropped = (!entries.is_empty()).then(|| allow_unmatched(&entries));
+    let _dropped = allow_unmatched(sepolia::DROPPED);
     let output = interpret_test_batch(input.clone())?;
 
     let mut report = Vec::new();
@@ -107,7 +129,18 @@ fn replays_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983() -> 
         if boundaries.len() != 1 {
             failures.push(format!("{name}: expected one boundary, got {outcome}"));
         }
-        report.push(format!("{name}\t{logical}\torder {order:?}\t{outcome}"));
+        let expected_links = sepolia::linked(&input, migration);
+        let (links, supplied) = resolver_links(&output, migration);
+        if links != expected_links || supplied != !expected_links.is_empty() {
+            failures.push(format!(
+                "{name}: Linked logs {expected_links:?} gave ResolverRecordLinked rows {links:?}, \
+                 name supplied by the resolver: {supplied}"
+            ));
+        }
+        report.push(format!(
+            "{name}\t{logical}\torder {order:?}\t{outcome}\tLinked {links:?}, name supplied by \
+             the resolver: {supplied}"
+        ));
     }
     let unlisted = output
         .normalized_events
