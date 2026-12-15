@@ -92,11 +92,9 @@ pub(super) fn complete_successor(
         // (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L501-L506 @ ens_v2_mainnet_20261002@4f47cbcc)
         // or after the role grant
         // (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L503-L516 @ ens_v2_sepolia_20261207@2d1a5f27).
-        let after = if mint < grant {
-            Some(*mint)
-        } else {
-            registration.log_index
-        };
+        // Both emit one `TokenResource` per registration, so the proof counts the resource's
+        // links from the registration to the end of its transaction, past its last required
+        // event, and then checks the one link's position.
         let links = output
             .normalized_events
             .iter()
@@ -108,12 +106,17 @@ pub(super) fn complete_successor(
                     && event.transaction_hash == boundary.transaction_hash
                     && event
                         .log_index
-                        .is_some_and(|log| after.is_some_and(|after| after < log) && log < *grant)
+                        .is_some_and(|log| Some(log) > registration.log_index)
             })
             .collect::<Vec<_>>();
         let [link] = links.as_slice() else {
             return None;
         };
+        // The link precedes the grant, and follows the mint when the mint comes first.
+        let linked = link.log_index?;
+        if linked >= *grant || (mint < grant && linked <= *mint) {
+            return None;
+        }
         (link.after_state["token_id"]
             .as_str()?
             .parse::<U256>()

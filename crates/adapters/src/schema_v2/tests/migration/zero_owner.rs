@@ -1008,24 +1008,36 @@ fn a_role_grant_to_another_account_is_refused() -> anyhow::Result<()> {
 
 /// debut.eth's registry logs 475 to 479, captured as registration, mint, `TokenResource`, role
 /// grant and pointer update. Log `475 + i` takes the topics and data of captured log `order[i]`.
-fn registry_logs(mut input: BatchInput, order: [i64; 5]) -> BatchInput {
+/// A sixth entry adds log 480 to the same transaction, after the receipt's last log.
+fn registry_logs<const N: usize>(mut input: BatchInput, order: [i64; N]) -> BatchInput {
     let block = migration_block(&input);
     let position = |input: &BatchInput, log_index: i64| {
         input
             .raw_logs
             .iter()
             .position(|raw| raw.block_number == block && raw.log_index == log_index)
-            .expect("captured log")
     };
     let captured = order.map(|log_index| {
-        let raw = &input.raw_logs[position(&input, log_index)];
+        let raw = &input.raw_logs[position(&input, log_index).expect("captured log")];
         (raw.topics.clone(), raw.data.clone())
     });
     for (log_index, (topics, data)) in (475..).zip(captured) {
-        let raw = position(&input, log_index);
+        let raw = match position(&input, log_index) {
+            Some(raw) => raw,
+            None => {
+                let previous = position(&input, log_index - 1).expect("previous log");
+                let mut added = input.raw_logs[previous].clone();
+                added.log_index = log_index;
+                input.raw_logs.push(added);
+                input.raw_logs.len() - 1
+            }
+        };
         input.raw_logs[raw].topics = topics;
         input.raw_logs[raw].data = data;
     }
+    input
+        .raw_logs
+        .sort_by_key(|raw| (raw.block_number, raw.transaction_index, raw.log_index));
     input
 }
 
@@ -1080,6 +1092,39 @@ fn a_mint_between_the_link_and_the_role_grant_is_refused() -> anyhow::Result<()>
 fn a_second_role_change_before_the_mint_is_refused() -> anyhow::Result<()> {
     assert_refused(
         registry_logs(real::input(&["debut"])?, [475, 477, 478, 478, 476]),
+        &eth_name("debut"),
+        SUCCESSOR_CLAUSE,
+    )
+}
+
+/// Each registry emits one `TokenResource` per registration, so the successor proof counts the
+/// resource's links from the registration to the end of its transaction. The orders it proves,
+/// mint last and mint first, are pinned by
+/// `a_registration_that_mints_after_its_role_grant_migrates` and by the captured receipt.
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L501-L506 @ ens_v2_mainnet_20261002@4f47cbcc)
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L503-L516 @ ens_v2_sepolia_20261207@2d1a5f27)
+#[test]
+fn a_second_link_between_the_role_grant_and_the_mint_is_refused() -> anyhow::Result<()> {
+    assert_refused(
+        registry_logs(real::input(&["debut"])?, [475, 479, 477, 478, 477, 476]),
+        &eth_name("debut"),
+        SUCCESSOR_CLAUSE,
+    )
+}
+
+#[test]
+fn a_second_link_after_the_role_grant_when_minting_first_is_refused() -> anyhow::Result<()> {
+    assert_refused(
+        registry_logs(real::input(&["debut"])?, [475, 476, 477, 478, 477, 479]),
+        &eth_name("debut"),
+        SUCCESSOR_CLAUSE,
+    )
+}
+
+#[test]
+fn a_second_link_before_the_role_grant_is_refused() -> anyhow::Result<()> {
+    assert_refused(
+        registry_logs(real::input(&["debut"])?, [475, 479, 477, 477, 478, 476]),
         &eth_name("debut"),
         SUCCESSOR_CLAUSE,
     )
