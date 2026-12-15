@@ -4,16 +4,17 @@
 //! (bold-lemur.eth and brave-ocelot.eth, both unwrapped) and transaction
 //! 0x6eaaaba3b5a9af53043f9213b22486a92da495d558be48a57aa7db00534184d6 in block 12,342,983
 //! (reurfdao.eth, reurftestdao.eth and reusbt.eth unwrapped, reurf.eth wrapped).
-//! `sepolia-unlocked-migrations.json` holds the captured receipts and every earlier log the
-//! declared ENSv1 and ENSv2 contracts emitted for these names, as its `provenance` records.
-//! Nothing is constructed.
+//! `sepolia-unlocked-migrations.json` holds the captured receipts, whole, and every earlier log
+//! the declared ENSv1 and ENSv2 contracts emitted for these names, as its `provenance` records.
+//! Each receipt deploys the resolver proxy its names are pointed at, announced through a declared
+//! resolver implementation, and the second links all four names in that resolver. Nothing is
+//! constructed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use alloy_primitives::{hex, keccak256};
 use anyhow::{Context, bail};
-use bigname_test_support::fixture_logs::Unmatched;
 use serde_json::Value;
 use time::OffsetDateTime;
 
@@ -23,27 +24,34 @@ use super::adapter_api::{
 };
 
 const CHAIN: &str = "ethereum-sepolia";
-/// The families an unlocked-controller migration reads, from the checked-in Sepolia manifests.
+/// The families the replayed logs belong to, from the checked-in Sepolia manifests: the five an
+/// unlocked-controller migration reads, the ENSv1 resolvers the names were first set to, and the
+/// ENSv2 resolver family that declares the implementation each migration's resolver proxy
+/// announces.
 const FAMILIES: &[&str] = &[
     "ens_v1_registrar_l1",
     "ens_v1_registry_l1",
+    "ens_v1_resolver_l1",
     "ens_v1_wrapper_l1",
     "ens_v2_migration_l1",
     "ens_v2_registry_l1",
+    "ens_v2_resolver_l1",
 ];
 /// The Sepolia ENSv2 `.eth` registry.
 const ETH_REGISTRY: &str = "0x8883ad83d864b980e4e59616064435a3e4e13da0";
-/// The declared contracts the migrations are read from: the BaseRegistrar, the ENSv1 registry and
-/// its 2017 predecessor, the NameWrapper, the ENSv2 `.eth` registry, the unlocked migration
-/// controller and the VerifiableFactory.
-const READ_EMITTERS: &[&str] = &[
-    "0x57f1887a8bf19b14fc0df6fd9b2acc9af147ea85",
-    "0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e",
-    "0x94f523b8261b815b87effcf4d18e6abef18d6e4b",
-    "0x0635513f179d50a207757e05759cbd106d7dfce8",
-    ETH_REGISTRY,
-    "0x2ef97622168416501795149d14ca7c7ae9f5bd47",
-    "0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e",
+/// The only replayed logs no loaded manifest selects, by event, each with why production drops it
+/// the same way. Every other log, the resolver proxies' included, must be interpreted.
+pub const DROPPED: &[(&str, &str)] = &[
+    (
+        "Initialized(uint64)",
+        "initializer event of each resolver proxy the migrations deploy (logs 183 and 360); the \
+         ens_v2_resolver_l1 manifest declares no such event",
+    ),
+    (
+        "NameRegistered(string,bytes32,address,uint256,uint256,uint256)",
+        "reurf.eth's registration event from the wrapped registrar controller at block 9,109,450; \
+         the ens_v1_registrar_l1 manifest declares only that controller's NameRenewed",
+    ),
 ];
 
 /// One name a replayed transaction migrates.
@@ -314,18 +322,22 @@ pub fn successor_order(input: &BatchInput, migration: &Migration) -> Vec<(&'stat
     order
 }
 
-/// The emitters of the logs the replay drops, which production drops the same way: contracts no
-/// declared manifest or in-batch discovery admits, such as the resolver proxy each transaction
-/// deploys, and events no manifest declares for their emitter, such as a wrapped registrar
-/// controller's `NameRegistered`. Fails when a dropped log is one the migrations are read from.
-pub fn dropped_emitters(dropped: &[Unmatched]) -> anyhow::Result<Vec<String>> {
-    let mut emitters = BTreeSet::new();
-    for unmatched in dropped {
-        let emitter = unmatched.log.emitting_address.to_ascii_lowercase();
-        if READ_EMITTERS.contains(&emitter.as_str()) {
-            bail!("a log the replay reads was dropped: {unmatched:?}");
-        }
-        emitters.insert(emitter);
-    }
-    Ok(emitters.into_iter().collect())
+/// The log indexes of the `Linked` events in the name's migration transaction that link a
+/// resolver record to its node.
+pub fn linked(input: &BatchInput, migration: &Migration) -> Vec<i64> {
+    let linked = signature("Linked(uint256,bytes32,bytes)");
+    let node = migration
+        .logical_name_id
+        .strip_prefix("ens:")
+        .unwrap_or_default();
+    input
+        .raw_logs
+        .iter()
+        .filter(|raw| {
+            raw.transaction_hash == migration.transaction
+                && topic(raw, 0) == Some(linked.as_str())
+                && topic(raw, 2) == Some(node)
+        })
+        .map(|raw| raw.log_index)
+        .collect()
 }
