@@ -1750,8 +1750,22 @@ mod numeric_short_lease_connected {
     const CAPTURED_407: &str = "0x4acabfe38b19342d926f219b03cae7c02831d64c4449ccd3d6726b8ef1f99630";
     const CAPTURED: &str = "captured on-chain receipt; production drops this topic identically";
 
+    /// A test database with `input`'s declarations installed. It is removed again when the
+    /// installation fails.
     pub(super) async fn database(input: &BatchInput) -> Result<TestDatabase> {
         let database = TestDatabase::create(TestDatabaseConfig::new("numeric_short_lease")).await?;
+        match install(&database, input).await {
+            Ok(()) => Ok(database),
+            Err(error) => match database.cleanup().await {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(error.context(format!("removing the database: {cleanup:#}"))),
+            },
+        }
+    }
+
+    /// Installs the phase schema, `input`'s blocks with the lineage between them, and `input`'s
+    /// manifests and admissions into a created test database.
+    pub(super) async fn install(database: &TestDatabase, input: &BatchInput) -> Result<()> {
         let pool = database.pool();
         sqlx::raw_sql("CREATE SCHEMA bigname_phase")
             .execute(pool)
@@ -1826,7 +1840,7 @@ mod numeric_short_lease_connected {
                 .bind(admission.contract_instance_id).bind(&input.chain_id).bind(&admission.address)
                 .bind(admission.source_manifest_id).execute(pool).await?;
         }
-        Ok(database)
+        Ok(())
     }
 
     pub(super) async fn write(
