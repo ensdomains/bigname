@@ -2,15 +2,22 @@
 //! migration blocks as the runner met them: every block before block 12,337,003 as one batch,
 //! then blocks 12,337,003 to 12,342,982, then block 12,342,983 onwards. Every batch must commit.
 //! The test prints, per name, the receipt order, the adapter's outcome, the stored boundary, the
-//! bindings left open and the stored name text, then requires the boundary stored as activated
-//! with the boundary's ENSv2 successor as the only open binding, and each name its resolver links
-//! stored with its own text. The database is removed before the test reports a failure.
+//! bindings left open and what the resolver's `Linked` events stored, then requires the boundary
+//! stored as activated with the boundary's ENSv2 successor as the only open binding. For each name
+//! its resolver links, it requires one stored `ResolverRecordLinked` row and one stored resolver
+//! `PreimageObserved` row carrying the name's text at each `Linked` log, and the name stored with
+//! its text. Every name's stored text must keep its earliest preimage: the NameWrapper's for the
+//! wrapped name, the ENSv2 registry's for the others. The database is removed before the test
+//! reports any failure, a panic included.
 
 use std::collections::BTreeSet;
+use std::panic::AssertUnwindSafe;
 
 use anyhow::{Result, bail};
+use bigname_adapters::schema_v2::seam::PREIMAGE_OBSERVATION_EVENT_KIND;
 use bigname_adapters::schema_v2::{BatchInput, BatchOutput, StateCacheCapacity};
 use bigname_test_support::fixture_logs::{allow_unmatched, prepare_checked};
+use futures_util::FutureExt;
 use sqlx::types::Uuid;
 
 use super::numeric_short_lease_connected::{database, write};
@@ -19,6 +26,8 @@ use super::sepolia_unlocked_migrations_fixture as sepolia;
 
 /// A binding of a name still open after the batch: its id and authority arm.
 type OpenBinding = (Uuid, String);
+/// A stored name surface: its text and the source family of its preimage row.
+type StoredName = (Option<String>, Option<String>);
 
 /// The adapter's outcome for each name a batch migrates, one line each.
 fn adapter_outcomes(
@@ -73,7 +82,9 @@ async fn writes_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983(
     let mut declarations = input.clone();
     declarations.blocks.clear();
     let database = database(&declarations).await?;
-    let result: Result<()> = async {
+    // Caught so that a panic in a batch, such as an unmatched fixture log, still removes the
+    // database below.
+    let result = AssertUnwindSafe(async {
         let pool = database.pool();
         for block in &input.blocks {
             sqlx::query("INSERT INTO chain_lineage (chain_id,block_hash,block_number,block_timestamp,canonicality_state) VALUES ($1,$2,$3,$4,$5::canonicality_state)")
@@ -133,21 +144,77 @@ async fn writes_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983(
             .bind(logical)
             .fetch_all(pool)
             .await?;
-            let stored_name: Option<Option<String>> =
-                sqlx::query_scalar("SELECT raw_name FROM name_surfaces WHERE logical_name_id = $1")
-                    .bind(logical)
-                    .fetch_optional(pool)
-                    .await?;
-            let stored_name = stored_name.flatten();
             let linked = sepolia::linked(&input, migration);
+            let node = logical.strip_prefix("ens:").unwrap_or_default();
+            let links: Vec<Option<i64>> = sqlx::query_scalar(
+                "SELECT log_index FROM normalized_events
+                 WHERE source_family = 'ens_v2_resolver_l1' AND event_kind = 'ResolverRecordLinked'
+                   AND after_state ->> 'node' = $1 AND transaction_hash = $2
+                 ORDER BY log_index",
+            )
+            .bind(node)
+            .bind(&migration.transaction)
+            .fetch_all(pool)
+            .await?;
+            let links = links.into_iter().flatten().collect::<Vec<_>>();
+            let preimages: Vec<Option<i64>> = sqlx::query_scalar(
+                "SELECT log_index FROM normalized_events
+                 WHERE source_family = 'ens_v2_resolver_l1' AND event_kind = $1
+                   AND logical_name_id = $2 AND after_state ->> 'raw_name' = $3
+                   AND transaction_hash = $4
+                 ORDER BY log_index",
+            )
+            .bind(PREIMAGE_OBSERVATION_EVENT_KIND)
+            .bind(logical)
+            .bind(name)
+            .bind(&migration.transaction)
+            .fetch_all(pool)
+            .await?;
+            let preimages = preimages.into_iter().flatten().collect::<Vec<_>>();
+            // The surface keeps the earliest witness of its text (`TAKES_INCOMING_EVIDENCE` in
+            // `write/identity_names.rs`), never the later resolver `Linked`: for the wrapped name
+            // the `NameWrapped` of its registration at block 9,109,450, which carries the name,
+            // and for the others the ENSv2 registry's `LabelReserved` at blocks 12,287,411 to
+            // 12,287,536. Their ENSv1 registrations carry no label, since the Sepolia
+            // controllers that registered them are not declared.
+            let surface: Option<StoredName> = sqlx::query_as(
+                "SELECT surface.raw_name, preimage.source_family
+                 FROM name_surfaces surface
+                 LEFT JOIN normalized_events preimage
+                   ON preimage.event_identity = surface.preimage_event_identity
+                 WHERE surface.logical_name_id = $1",
+            )
+            .bind(logical)
+            .fetch_optional(pool)
+            .await?;
+            let (stored_name, preimage_source) = surface.unwrap_or_default();
             let successor = transitions
                 .iter()
                 .find(|transition| transition.logical_name_id == *logical)
                 .map(|transition| transition.successor_surface_binding_id);
             report.push(format!(
                 "{outcome}\tstored boundary {stored:?}\tsuccessor {successor:?}\topen bindings \
-                 {open:?}\tLinked {linked:?}, stored name {stored_name:?}"
+                 {open:?}\tLinked {linked:?}, stored ResolverRecordLinked {links:?}, stored \
+                 resolver PreimageObserved {preimages:?}, stored name {stored_name:?} (preimage \
+                 from {preimage_source:?})"
             ));
+            let expected_source = if migration.path == "unlocked_wrapped" {
+                "ens_v1_wrapper_l1"
+            } else {
+                "ens_v2_registry_l1"
+            };
+            if preimage_source.as_deref() != Some(expected_source) {
+                failures.push(format!(
+                    "{name}: stored name {stored_name:?} has its preimage from \
+                     {preimage_source:?}, expected {expected_source}"
+                ));
+            }
+            if links != linked || preimages != linked {
+                failures.push(format!(
+                    "{name}: Linked logs {linked:?}, stored ResolverRecordLinked {links:?} and \
+                     resolver PreimageObserved {preimages:?}"
+                ));
+            }
             if !linked.is_empty() && stored_name.as_deref() != Some(name.as_str()) {
                 failures.push(format!(
                     "{name}: linked by its resolver at {linked:?}, stored name {stored_name:?}"
@@ -169,14 +236,16 @@ async fn writes_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983(
         if !failures.is_empty() {
             bail!("{report}\n{}", failures.join("\n"));
         }
-        Ok(())
-    }
+        Ok::<_, anyhow::Error>(())
+    })
+    .catch_unwind()
     .await;
     let cleaned = database.cleanup().await;
     // A panic, not an `Err`: the allowance guard reports an unused entry when a test returns
     // early, and that message would replace the report.
-    if let Err(error) = result {
-        panic!("{error:#}");
+    match result {
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(Err(error)) => panic!("{error:#}\ndatabase cleanup: {cleaned:?}"),
+        Ok(Ok(())) => cleaned,
     }
-    cleaned
 }
