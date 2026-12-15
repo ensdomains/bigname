@@ -821,15 +821,21 @@ async fn an_announcement_repeated_later_on_the_new_branch_installs_nothing() -> 
         drained,
         "a later announcement of an acknowledged resolver installs no Ingest work"
     );
-    let starts: Vec<i64> = admission_rows(scratch.pool())
-        .await?
-        .into_iter()
-        .map(|row| row.2)
-        .collect();
+    let rows = admission_rows(scratch.pool()).await?;
+    let starts: Vec<i64> = rows.iter().map(|row| row.2).collect();
     assert!(!starts.is_empty());
     assert!(
         starts.iter().all(|start| *start == 2),
         "the acknowledgement follows the new announcement: {starts:?}"
+    );
+    let epoch: i64 =
+        sqlx::query_scalar("SELECT lineage_orphaning_epoch FROM chain_heads WHERE chain_id = $1")
+            .bind(CHAIN)
+            .fetch_one(scratch.pool())
+            .await?;
+    assert!(
+        rows.iter().all(|row| row.4 == epoch),
+        "a rewritten acknowledgement carries the current lineage orphaning epoch: {rows:?}"
     );
     scratch.cleanup().await
 }
