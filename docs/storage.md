@@ -2222,9 +2222,11 @@ the token before transferring it into the controller in the same transaction.
 The name may enter the transaction bound to its lease or, after a registrar
 transfer without `reclaim`, to the registry-only resource the lease goes on
 under; the registrar state is the lease either way.
-The successor proof ends at the last of its registration's mint, resource link
-and role grant. Subsequent same-transaction token transfers and role changes
-remain ordinary.
+The successor proof's mint and role checks stop once its registration's mint
+and role grant have both occurred. Subsequent same-transaction token transfers
+and role changes remain ordinary. The resource-link count does not stop there.
+It runs from the registration to the end of the transaction, requires exactly
+one link, and checks that link's position.
 (upstream: .refs/ens_v2/contracts/deployments/sepolia-20260629-r1/ETHRegistry.json:L2347 @ ens_v2@a971bd64)
 Reconciliation retains raw facts and normalized ownership/cleanup observations,
 but removes intervening ENSv1 authority bindings and the permission grants
