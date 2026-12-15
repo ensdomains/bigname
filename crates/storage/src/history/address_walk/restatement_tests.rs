@@ -22,7 +22,7 @@ use super::{
 use crate::{
     AddressNameRelation,
     history::{
-        EventHistoryReadFilter, HistoryScope,
+        EventHistoryReadFilter, HistoryPageOptions, HistoryScope, HistorySummaryMode,
         duplicates::tests::{Clause, Names, restatement_clause},
     },
 };
@@ -285,30 +285,32 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
         ];
         let cases: [Case<'_>; 14] = [
             // The address reaches the resource and holds only the later name, so no read of it
-            // lists the pointer log's row. Its stale role candidate of the first name is open
-            // only to the registration that took the name since, not to the role's resource.
+            // lists the pointer log's row. Its role candidates on R include the first name, which
+            // is open again, to R2, so the non-catalogue page's set holds it while the address
+            // has no relation on it there.
             (
                 "transferee",
                 TRANSFEREE,
                 None,
                 with(&X_REST, &restated),
-                NonCatalogue::Same,
+                NonCatalogue::Limit(&restated),
             ),
             // A role on R granted after the remount, while another registration holds the first
-            // name: the role reaches the first name through R, where its binding is closed.
+            // name. The catalogue page and its count list the restatement. The non-catalogue
+            // page's set holds the first name through R's candidate and R2's open binding.
             (
                 "role holder after the remount",
                 ROLE_HOLDER,
                 None,
                 with(&X_REST, &restated),
-                NonCatalogue::Same,
+                NonCatalogue::Limit(&restated),
             ),
             (
                 "role holder before the remount",
                 ROLE_HOLDER_BEFORE,
                 None,
                 with(&X_REST, &restated),
-                NonCatalogue::Same,
+                NonCatalogue::Limit(&restated),
             ),
             // The read lists by the first name, so the restatement stays out: not two copies.
             (
@@ -391,7 +393,7 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
                 TRANSFEREE,
                 None,
                 with(&X_REST, &restated),
-                NonCatalogue::Same,
+                NonCatalogue::Limit(&restated),
             ),
         ];
         for (index, (label, address, relations, expected, page)) in cases.iter().enumerate() {
@@ -407,6 +409,51 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
             };
             both_modes(&mut conn, label, &authoritative, &filter, expected, *page).await?;
         }
+
+        // An empty relation list filters nothing, as no list does, on every reader of the page
+        // (`load_page_on`). The page is read in the authoritative mode, where every row of this
+        // address has a historical witness, so no composition is needed.
+        let empty: [AddressNameRelation; 0] = [];
+        let options = HistoryPageOptions {
+            publication_block_bounds: Some(bounds.clone()),
+            ..Default::default()
+        };
+        let mut pages = Vec::new();
+        for relations in [None, Some(&empty[..])] {
+            sqlx::raw_sql("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .execute(&mut *conn)
+                .await?;
+            let page = super::load_page_on(
+                &mut conn,
+                HOLDER_BOTH,
+                Some("ens"),
+                relations,
+                HistoryScope::Both,
+                None,
+                200,
+                HistorySummaryMode::Count,
+                &options,
+                None,
+            )
+            .await?;
+            sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await?;
+            let listed: BTreeSet<&'static str> = page
+                .rows
+                .iter()
+                .map(|row| identity(&row.event_identity))
+                .collect();
+            pages.push((listed, page.summary.map(|summary| summary.total_count)));
+        }
+        let expected: BTreeSet<&str> = with(&X_REST, &by_pointer_log).into_iter().collect();
+        assert_eq!(
+            pages[0],
+            (expected, Some(8)),
+            "holder of both names, no relation list"
+        );
+        assert_eq!(
+            pages[1], pages[0],
+            "holder of both names, an empty relation list"
+        );
 
         // The publication is block 2. Interpret has already closed the first name's binding at
         // block 3, the unmount, and Project has not published it. The composer and the
@@ -511,6 +558,12 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
             "transferee kind=SubregistryChanged: catalogue"
         );
         assert_eq!(
+            authoritative_listing(&mut conn, &recount(&read), &kinds).await?,
+            expected,
+            "transferee kind=SubregistryChanged: exact recount"
+        );
+        // The non-catalogue page's limit, as in the cases above: the first name is in its set.
+        assert_eq!(
             authoritative_listing(
                 &mut conn,
                 &AddressRead {
@@ -520,8 +573,8 @@ async fn a_remounted_registration_lists_its_first_pointer_change_once_in_both_mo
                 &kinds
             )
             .await?,
-            expected,
-            "transferee kind=SubregistryChanged: authoritative"
+            BTreeSet::from([REMOUNT_SUBREGISTRY]),
+            "transferee kind=SubregistryChanged: non-catalogue page"
         );
 
         // The statements without `catalogue_anchors` run their anchor-table form. The proof
