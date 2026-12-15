@@ -2441,6 +2441,10 @@ mod zero_owner_migration_fixture;
 mod locked_controller_migrations_fixture;
 mod locked_controller_replays;
 
+#[path = "../../../../adapters/tests/fixtures/interpreters/sepolia_unlocked_migrations.rs"]
+mod sepolia_unlocked_migrations_fixture;
+mod sepolia_unlocked_replays;
+
 /// debut.eth's ENSv1→ENSv2 migration at Ethereum mainnet block 26,289,806, through the identity
 /// writer. Its lease was first seen through a legacy-controller renewal, so it records no holder.
 mod zero_owner_migration_connected {

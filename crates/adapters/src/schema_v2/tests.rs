@@ -21587,6 +21587,8 @@ use crate::schema_v2 as adapter_api;
 mod locked_controller_migrations_fixture;
 #[path = "../../tests/fixtures/interpreters/numeric_short_lease.rs"]
 mod numeric_short_lease_fixture;
+#[path = "../../tests/fixtures/interpreters/sepolia_unlocked_migrations.rs"]
+mod sepolia_unlocked_migrations_fixture;
 #[path = "../../tests/fixtures/interpreters/zero_owner_migration.rs"]
 mod zero_owner_migration_fixture;
 
