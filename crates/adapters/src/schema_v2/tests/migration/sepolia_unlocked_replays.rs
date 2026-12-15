@@ -70,8 +70,12 @@ fn resolver_links(output: &BatchOutput, migration: &sepolia::Migration) -> (Vec<
 fn replays_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983() -> anyhow::Result<()> {
     let input = sepolia::input()?;
     let migrations = sepolia::migrations()?;
-    let _dropped = allow_unmatched(sepolia::DROPPED);
-    let output = interpret_test_batch(input.clone())?;
+    let output = {
+        // Scoped to the interpretation, and an error there panics: the guard skips its
+        // unused-entry check while panicking, so it cannot replace the error.
+        let _dropped = allow_unmatched(sepolia::DROPPED);
+        interpret_test_batch(input.clone()).unwrap_or_else(|error| panic!("{error:#}"))
+    };
 
     let mut report = Vec::new();
     let mut failures = Vec::new();

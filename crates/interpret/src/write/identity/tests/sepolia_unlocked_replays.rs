@@ -5,29 +5,77 @@
 //! bindings left open and what the resolver's `Linked` events stored, then requires the boundary
 //! stored as activated with the boundary's ENSv2 successor as the only open binding. For each name
 //! its resolver links, it requires one stored `ResolverRecordLinked` row and one stored resolver
-//! `PreimageObserved` row carrying the name's text at each `Linked` log, and the name stored with
-//! its text. Every name's stored text must keep its earliest preimage: the NameWrapper's for the
-//! wrapped name, the ENSv2 registry's for the others. The database is removed before the test
-//! reports any failure, a panic included.
+//! `PreimageObserved` row carrying the name's text at each `Linked` log. Every name must be stored
+//! with its text, and that text must keep its earliest preimage row, pinned by family, block and
+//! log index in [`EARLIEST_TEXT`]. The database is removed before the test reports any failure,
+//! a setup failure or a panic included.
 
 use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 
 use anyhow::{Result, bail};
-use bigname_adapters::schema_v2::seam::PREIMAGE_OBSERVATION_EVENT_KIND;
+use bigname_adapters::schema_v2::seam::{LOG_INDEX_KEY, PREIMAGE_OBSERVATION_EVENT_KIND};
 use bigname_adapters::schema_v2::{BatchInput, BatchOutput, StateCacheCapacity};
 use bigname_test_support::fixture_logs::{allow_unmatched, prepare_checked};
+use bigname_test_support::{TestDatabase, TestDatabaseConfig};
 use futures_util::FutureExt;
 use sqlx::types::Uuid;
 
-use super::numeric_short_lease_connected::{database, write};
+use super::numeric_short_lease_connected::{install, write};
 use super::numeric_short_lease_fixture::range;
 use super::sepolia_unlocked_migrations_fixture as sepolia;
 
 /// A binding of a name still open after the batch: its id and authority arm.
 type OpenBinding = (Uuid, String);
-/// A stored name surface: its text and the source family of its preimage row.
-type StoredName = (Option<String>, Option<String>);
+/// A stored name surface: its text, and the source family, block and log index of its preimage
+/// row, with the log index of the NameWrapper completion that row names, if any.
+type StoredName = (
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+);
+
+/// The earliest record of each name's text in the fixture, which its stored name surface must keep
+/// as its preimage (`TAKES_INCOMING_EVIDENCE` in `write/identity_names.rs` takes incoming text only
+/// when the stored text is missing or comes from a later block): name, source family, block, log
+/// index, and the log index of the matched NameWrapper completion the row names. Pinned from the
+/// fixture rather than derived from it. The wrapped reurf.eth's witness is its registration's
+/// NameWrapper mint: the text comes from the `NameWrapped` completion, but the mint is interpreted
+/// at its own position with that completion's name. The others first get their text from the
+/// ENSv2 registry's `LabelReserved`, since the Sepolia controllers that registered them in ENSv1
+/// are not declared and their ENSv1 logs carry no label. The later `LabelRegistered` (same text
+/// and family) and resolver `Linked` (same text) must not replace them.
+const EARLIEST_TEXT: [(&str, &str, i64, i64, Option<i64>); 6] = [
+    (
+        "bold-lemur.eth",
+        "ens_v2_registry_l1",
+        12_287_411,
+        342,
+        None,
+    ),
+    (
+        "brave-ocelot.eth",
+        "ens_v2_registry_l1",
+        12_287_411,
+        378,
+        None,
+    ),
+    ("reurfdao.eth", "ens_v2_registry_l1", 12_287_536, 283, None),
+    (
+        "reurftestdao.eth",
+        "ens_v2_registry_l1",
+        12_287_456,
+        712,
+        None,
+    ),
+    ("reusbt.eth", "ens_v2_registry_l1", 12_287_536, 292, None),
+    // The text comes from the registration's NameWrapped (log 190), but the matched NameWrapper
+    // mint is interpreted at its TransferSingle position (log 189) with that completion's name,
+    // so the mint's PreimageObserved is the block's earliest witness.
+    ("reurf.eth", "ens_v1_wrapper_l1", 9_109_450, 189, Some(190)),
+];
 
 /// The adapter's outcome for each name a batch migrates, one line each.
 fn adapter_outcomes(
@@ -72,7 +120,17 @@ fn adapter_outcomes(
 async fn writes_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983() -> Result<()> {
     let input = sepolia::input()?;
     let migrations = sepolia::migrations()?;
-    let _dropped = allow_unmatched(sepolia::DROPPED);
+    let mut pinned = EARLIEST_TEXT.iter().map(|row| row.0).collect::<Vec<_>>();
+    let mut listed = migrations
+        .iter()
+        .map(|migration| migration.name.as_str())
+        .collect::<Vec<_>>();
+    pinned.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(
+        pinned, listed,
+        "EARLIEST_TEXT pins every replayed name once"
+    );
     let starts = migrations
         .iter()
         .map(|migration| migration.block)
@@ -81,10 +139,16 @@ async fn writes_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983(
     // interpolated between them.
     let mut declarations = input.clone();
     declarations.blocks.clear();
-    let database = database(&declarations).await?;
-    // Caught so that a panic in a batch, such as an unmatched fixture log, still removes the
-    // database below.
+    let database =
+        TestDatabase::create(TestDatabaseConfig::new("sepolia_unlocked_replays")).await?;
+    // Installed only now, after every fallible step that returns early: from here on an error
+    // panics, and the guard skips its unused-entry check while panicking, so it cannot replace
+    // the error.
+    let _dropped = allow_unmatched(sepolia::DROPPED);
+    // The installation runs inside, and a panic in a batch, such as an unmatched fixture log, is
+    // caught, so that every failure after the database exists still removes it below.
     let result = AssertUnwindSafe(async {
+        install(&database, &declarations).await?;
         let pool = database.pool();
         for block in &input.blocks {
             sqlx::query("INSERT INTO chain_lineage (chain_id,block_hash,block_number,block_timestamp,canonicality_state) VALUES ($1,$2,$3,$4,$5::canonicality_state)")
@@ -171,23 +235,21 @@ async fn writes_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983(
             .fetch_all(pool)
             .await?;
             let preimages = preimages.into_iter().flatten().collect::<Vec<_>>();
-            // The surface keeps the earliest witness of its text (`TAKES_INCOMING_EVIDENCE` in
-            // `write/identity_names.rs`), never the later resolver `Linked`: for the wrapped name
-            // the `NameWrapped` of its registration at block 9,109,450, which carries the name,
-            // and for the others the ENSv2 registry's `LabelReserved` at blocks 12,287,411 to
-            // 12,287,536. Their ENSv1 registrations carry no label, since the Sepolia
-            // controllers that registered them are not declared.
             let surface: Option<StoredName> = sqlx::query_as(
-                "SELECT surface.raw_name, preimage.source_family
+                "SELECT surface.raw_name, preimage.source_family, preimage.block_number,
+                        preimage.log_index,
+                        (preimage.after_state -> 'matched_wrapper_completion' ->> $2)::bigint
                  FROM name_surfaces surface
                  LEFT JOIN normalized_events preimage
                    ON preimage.event_identity = surface.preimage_event_identity
                  WHERE surface.logical_name_id = $1",
             )
             .bind(logical)
+            .bind(LOG_INDEX_KEY)
             .fetch_optional(pool)
             .await?;
-            let (stored_name, preimage_source) = surface.unwrap_or_default();
+            let (stored_name, source, block, log, completion) = surface.unwrap_or_default();
+            let preimage = (source, block, log, completion);
             let successor = transitions
                 .iter()
                 .find(|transition| transition.logical_name_id == *logical)
@@ -196,17 +258,16 @@ async fn writes_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983(
                 "{outcome}\tstored boundary {stored:?}\tsuccessor {successor:?}\topen bindings \
                  {open:?}\tLinked {linked:?}, stored ResolverRecordLinked {links:?}, stored \
                  resolver PreimageObserved {preimages:?}, stored name {stored_name:?} (preimage \
-                 from {preimage_source:?})"
+                 {preimage:?})"
             ));
-            let expected_source = if migration.path == "unlocked_wrapped" {
-                "ens_v1_wrapper_l1"
-            } else {
-                "ens_v2_registry_l1"
-            };
-            if preimage_source.as_deref() != Some(expected_source) {
+            let expected = EARLIEST_TEXT
+                .iter()
+                .find(|row| row.0 == name.as_str())
+                .map(|row| (Some(row.1.to_owned()), Some(row.2), Some(row.3), row.4));
+            if Some(&preimage) != expected.as_ref() {
                 failures.push(format!(
-                    "{name}: stored name {stored_name:?} has its preimage from \
-                     {preimage_source:?}, expected {expected_source}"
+                    "{name}: stored name {stored_name:?} has its preimage at (family, block, \
+                     log, completion log) {preimage:?}, expected {expected:?}"
                 ));
             }
             if links != linked || preimages != linked {
@@ -215,10 +276,8 @@ async fn writes_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983(
                      resolver PreimageObserved {preimages:?}"
                 ));
             }
-            if !linked.is_empty() && stored_name.as_deref() != Some(name.as_str()) {
-                failures.push(format!(
-                    "{name}: linked by its resolver at {linked:?}, stored name {stored_name:?}"
-                ));
+            if stored_name.as_deref() != Some(name.as_str()) {
+                failures.push(format!("{name}: stored name {stored_name:?}"));
             }
             if stored != ["activated"] {
                 failures.push(format!("{name}: stored boundary {stored:?}, expected activated"));
@@ -241,8 +300,8 @@ async fn writes_the_sepolia_unlocked_migrations_of_blocks_12337003_and_12342983(
     .catch_unwind()
     .await;
     let cleaned = database.cleanup().await;
-    // A panic, not an `Err`: the allowance guard reports an unused entry when a test returns
-    // early, and that message would replace the report.
+    // A panic, not an `Err`, while the allowance guard is alive: it reports an unused entry when
+    // a test returns early, and that message would replace the report.
     match result {
         Err(panic) => std::panic::resume_unwind(panic),
         Ok(Err(error)) => panic!("{error:#}\ndatabase cleanup: {cleaned:?}"),
