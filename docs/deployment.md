@@ -7780,8 +7780,9 @@ else, the token takes a new name, and the stored rows keep the old one.
   it once, as the exact recount reads the page's own names. On the fallback walk, served only
   when the publication capture is inconsistent or the publication advanced during the read, the
   change can be missing from both the page and the count (TYR-570).
-- A name with events on two chains is matched without its chain, as the walk's name reads
-  already are.
+- Names are matched without their chain, as the walk's name reads already are. A name with
+  events on two chains can be listed and counted differently on the other chain. No deployment
+  has such a name (TYR-576).
 - Neither content hash rotates. The change is in the address walk's reader, which is an input of
   neither. No redo is needed.
 - It adds no schema-migration, index, table, manifest or setting. The manifest-authority
