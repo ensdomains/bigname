@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# PATH shim for `verify-bigname exec --keep-chain`: starts the real anvil in its own session so the
+# chain outlives the scenario that killed this wrapper, and records its pid and start time for `api-up --anvil` and `down`.
+set -euo pipefail
+
+: "${VERIFY_BIGNAME_REAL_ANVIL:?}"
+: "${VERIFY_BIGNAME_RUN_DIR:?}"
+
+if [ "${1:-}" = "--version" ] || [ "${1:-}" = "-V" ]; then
+  exec "$VERIFY_BIGNAME_REAL_ANVIL" "$@"
+fi
+
+port=
+chain=
+previous=
+for argument in "$@"; do
+  case "$previous" in
+    --port | -p) port="$argument" ;;
+    --chain-id) chain="$argument" ;;
+  esac
+  previous="$argument"
+done
+
+python3 -c 'import os, sys; os.setsid(); os.closerange(3, 65536); os.execv(sys.argv[1], sys.argv[1:])' "$VERIFY_BIGNAME_REAL_ANVIL" "$@" &
+pid=$!
+printf '%s %s %s %s %s\n' "$pid" "${port:-unknown}" "${chain:-unknown}" "${VERIFY_BIGNAME_SEED:-unknown}" \
+  "$({ ps -o lstart= -p "$pid" 2>/dev/null || true; } | awk '{$1 = $1; print}')" >>"$VERIFY_BIGNAME_RUN_DIR/anvils.txt"
+wait "$pid"

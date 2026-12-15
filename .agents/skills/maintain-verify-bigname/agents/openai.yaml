@@ -1,0 +1,7 @@
+interface:
+  display_name: "Maintain verify-bigname"
+  short_description: "Audit the runtime check skill against the code"
+  default_prompt: "Use $maintain-verify-bigname to check the verify-bigname feature map, read the drifted or named features from source, drive them live, write their proven digests, and prepare proven corrections."
+
+policy:
+  allow_implicit_invocation: true

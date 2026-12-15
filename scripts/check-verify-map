@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Check the verify-bigname feature map against the code it covers.
+
+Reads .agents/skills/verify-bigname/features/: the index in README.md, and in
+each feature file the `Proven digest:` line, the `Covers:` list of code paths,
+the `Routes:` list of route headings and the `Not driven:` list. A feature is
+proven when the digest of its covered code equals its proven digest, partly
+proven when it also lists steps that are not driven, and drifted otherwise.
+Reads the work tree and the git index only: no history, build, database or
+network. `--digests` prints each feature's current digest for the upkeep skill.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+FEATURES = Path(".agents/skills/verify-bigname/features")
+ROUTES_DOC = "docs/api-v1-routes.md"
+HEADINGS = [
+    "## Sub-features",
+    "## How to get to it (user POV)",
+    "## Driving it with verify-bigname",
+    "## Gotchas",
+]
+BLOCKS = ("Covers:", "Routes:", "Not driven:")
+ROUTE_HEADING = re.compile(r"^### `((?:GET|POST) /[^`]+)`(?: and `(/[^`]+)`)?\s*$")
+TEST_FILE = re.compile(r"(^|/)(tests\.rs|[^/]*_tests?\.rs|[^/]*test_hooks\.rs)$|/src/(.+/)?tests/")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass
+class Feature:
+    name: str
+    proven: str | None = None
+    blocks: dict[str, list[str]] = field(default_factory=lambda: {block: [] for block in BLOCKS})
+
+    @property
+    def paths(self) -> list[str]:
+        return self.blocks["Covers:"]
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(root), *args],
+        capture_output=True, text=True, check=True,
+    ).stdout
+
+
+def parse_feature(path: Path, problems: list[str]) -> Feature:
+    feature = Feature(path.name)
+    lines = path.read_text().splitlines()
+    block = None
+    for line in lines:
+        if line.startswith("## "):
+            break
+        if line.startswith("Proven digest: "):
+            feature.proven = line.removeprefix("Proven digest: ").strip()
+            block = None
+        elif line in BLOCKS:
+            block = line
+        elif block and line.startswith("- "):
+            feature.blocks[block].append(line[2:].strip())
+        elif block and line.strip():
+            block = None
+    headings = [line for line in lines if line.startswith("## ")]
+    if headings != HEADINGS:
+        problems.append(f"{path.name}: H2 headings are not the four required, in order")
+    if feature.proven is None or not (feature.proven == "none" or DIGEST.fullmatch(feature.proven)):
+        problems.append(f"{path.name}: missing `Proven digest: <64-hex digest>` or `Proven digest: none`")
+    if not feature.paths:
+        problems.append(f"{path.name}: missing a `Covers:` list")
+    return feature
+
+
+def covered_files(root: Path, paths: list[str]) -> list[str]:
+    listed = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *paths)
+    return sorted(
+        {
+            name
+            for name in listed.split("\0")
+            if name and not TEST_FILE.search(name) and (root / name).is_file()
+        }
+    )
+
+
+def digest(root: Path, feature: Feature) -> str:
+    total = hashlib.sha256()
+    for name in covered_files(root, feature.paths):
+        content = hashlib.sha256((root / name).read_bytes()).hexdigest()
+        total.update(f"{name}\0{content}\n".encode())
+    return total.hexdigest()
+
+
+def documented_routes(root: Path) -> set[str]:
+    return {
+        line[4:].replace("`", "").strip()
+        for line in (root / ROUTES_DOC).read_text().splitlines()
+        if ROUTE_HEADING.match(line)
+    }
+
+
+def index_problems(root: Path, features: list[Feature], problems: list[str]) -> None:
+    index = (root / FEATURES / "README.md").read_text()
+    linked = re.findall(r"\]\(\./([A-Za-z0-9_.-]+\.md)\)", index)
+    names = {feature.name for feature in features}
+    for name in sorted(names):
+        count = linked.count(name)
+        if count != 1:
+            problems.append(f"README.md: {name} has {count} index entries, expected 1")
+    for name in sorted(set(linked) - names):
+        problems.append(f"README.md: index entry {name} has no file")
+    routes = documented_routes(root)
+    covered = set()
+    for feature in features:
+        for path in feature.paths:
+            if path.startswith("docs/") or path.endswith(".md"):
+                problems.append(f"{feature.name}: covered path {path} is a doc; Covers lists code only")
+            elif not (root / path).exists():
+                problems.append(f"{feature.name}: covered path {path} does not exist")
+            elif not covered_files(root, [path]):
+                problems.append(f"{feature.name}: covered path {path} holds only tests or untracked files")
+        for route in feature.blocks["Routes:"]:
+            if route not in routes:
+                problems.append(f"{feature.name}: route {route} is not a heading in {ROUTES_DOC}")
+            covered.add(route)
+    for route in sorted(routes - covered):
+        problems.append(f"{ROUTES_DOC}: route family '{route}' is listed by no feature file")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("features", nargs="*", help="feature file names to check; default all")
+    parser.add_argument("--digests", action="store_true", help="print each feature's current digest")
+    args = parser.parse_args()
+
+    root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
+    problems: list[str] = []
+    features = [
+        parse_feature(path, problems)
+        for path in sorted((root / FEATURES).glob("*.md"))
+        if path.name != "README.md"
+    ]
+    index_problems(root, features, problems)
+    selected = [f for f in features if not args.features or f.name in args.features]
+    for name in sorted(set(args.features) - {f.name for f in features}):
+        problems.append(f"no feature file named {name}")
+
+    if args.digests:
+        for feature in selected:
+            print(f"{feature.name} {digest(root, feature)}")
+        for problem in problems:
+            print(f"map problem: {problem}", file=sys.stderr)
+        return 0
+
+    drifted, partly, proven = [], [], []
+    for feature in selected:
+        if feature.proven is None:
+            continue
+        if feature.proven != digest(root, feature):
+            drifted.append(feature)
+        elif feature.blocks["Not driven:"]:
+            partly.append(feature)
+        else:
+            proven.append(feature)
+
+    for problem in problems:
+        print(f"map problem: {problem}")
+    for feature in drifted:
+        if feature.proven == "none":
+            print(f"drifted: {feature.name} (never proven)")
+            continue
+        print(f"drifted: {feature.name} (covered code differs from its proven digest)")
+        changed = set(git(root, "diff", "--name-only", "HEAD", "--", *feature.paths).split())
+        changed |= set(git(root, "ls-files", "--others", "--exclude-standard", "--", *feature.paths).split())
+        for name in sorted(n for n in changed if not TEST_FILE.search(n)):
+            print(f"  uncommitted change: {name}")
+    for feature in partly:
+        print(f"partly proven: {feature.name} ({len(feature.blocks['Not driven:'])} not driven)")
+    print(
+        f"verify-bigname map: {len(proven)} proven, {len(partly)} partly proven, "
+        f"{len(drifted)} drifted, {len(problems)} map problems"
+    )
+    if problems or drifted:
+        print("Re-prove drifted features with $maintain-verify-bigname.")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
