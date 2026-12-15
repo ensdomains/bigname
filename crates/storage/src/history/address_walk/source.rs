@@ -48,12 +48,8 @@ pub(super) fn direct_only_kind(kind: &str) -> bool {
 /// The caller supplies WITH or a comma. These sets remain in PostgreSQL; the API never fetches
 /// their complete rows. Current resources include only bindings the existing bound validator
 /// could accept. The selected relation/resource still requires composition.
-/// `address_current_names.role_resource_id` is the resource of the grant a role candidate comes
-/// from, and NULL for an indexed name. Only the restatement rule reads it
-/// (`duplicates.rs` `WalkNames::Ctes`). Every other reader selects its columns by name, and
-/// `address_current_surface_names` keeps one row per name.
 fn push_address_ctes<'a>(builder: &mut QueryBuilder<'a, Postgres>, read: &'a AddressRead<'a>) {
-    builder.push("address_current_names AS (SELECT DISTINCT indexed.chain_id, indexed.logical_name_id, NULL::uuid AS role_resource_id FROM bigname_phase.project_address_name_index indexed WHERE indexed.address = ");
+    builder.push("address_current_names AS (SELECT DISTINCT indexed.chain_id, indexed.logical_name_id FROM bigname_phase.project_address_name_index indexed WHERE indexed.address = ");
     builder.push_bind(read.address);
     if let Some(namespace) = read.namespace {
         builder.push(" AND EXISTS (SELECT 1 FROM bigname_phase.name_surfaces surface WHERE surface.logical_name_id = indexed.logical_name_id AND surface.namespace = ");
@@ -61,7 +57,7 @@ fn push_address_ctes<'a>(builder: &mut QueryBuilder<'a, Postgres>, read: &'a Add
         builder.push(")");
     }
     if crate::families::records::includes_roles(read.relations) {
-        builder.push(" UNION SELECT DISTINCT grant_row.chain_id, candidate.logical_name_id, grant_row.resource_id FROM bigname_phase.project_grant grant_row JOIN bigname_phase.project_binding_candidate candidate ON candidate.chain_id = grant_row.chain_id AND candidate.resource_id = grant_row.resource_id WHERE grant_row.subject = ");
+        builder.push(" UNION SELECT DISTINCT grant_row.chain_id, candidate.logical_name_id FROM bigname_phase.project_grant grant_row JOIN bigname_phase.project_binding_candidate candidate ON candidate.chain_id = grant_row.chain_id AND candidate.resource_id = grant_row.resource_id WHERE grant_row.subject = ");
         builder.push_bind(read.address);
         builder.push(" AND grant_row.scope_kind = 'registry' AND NOT grant_row.revoked");
         if let Some(namespace) = read.namespace {
@@ -83,7 +79,7 @@ fn push_address_ctes<'a>(builder: &mut QueryBuilder<'a, Postgres>, read: &'a Add
     // now select another resource whose history still needs current composition.
     // Keep the exclusions uncorrelated so PostgreSQL can hash each qualified historical
     // set once rather than repeatedly scan it under a low anchor-cardinality estimate.
-    builder.push("), address_current_surface_names AS (SELECT DISTINCT current_name.chain_id, current_name.logical_name_id FROM address_current_names current_name WHERE current_name.logical_name_id NOT IN (SELECT historical.logical_name_id FROM address_historical historical WHERE historical.logical_name_id IS NOT NULL))");
+    builder.push("), address_current_surface_names AS (SELECT current_name.* FROM address_current_names current_name WHERE current_name.logical_name_id NOT IN (SELECT historical.logical_name_id FROM address_historical historical WHERE historical.logical_name_id IS NOT NULL))");
     if read.scope == HistoryScope::Surface {
         return;
     }

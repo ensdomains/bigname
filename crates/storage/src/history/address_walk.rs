@@ -166,7 +166,8 @@ pub(super) async fn load_page_on(
     let read = AddressRead {
         address,
         namespace,
-        relations,
+        // An empty relation list filters nothing, as `None` does, for every reader below.
+        relations: relations.filter(|relations| !relations.is_empty()),
         scope,
         canonical_only: true,
         published: options.publication_block_bounds.as_ref(),

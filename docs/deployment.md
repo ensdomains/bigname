@@ -7774,9 +7774,7 @@ else, the token takes a new name, and the stored rows keep the old one.
 - The walk now keeps the restatement when its name is not one it reads the address's history by:
   the names the address held, and its current names whose binding is open at the served
   publication, under the request's relations. A binding Interpret has closed after that
-  publication still counts as open, as it does for the served names. A name the address holds
-  by a role counts only while it is open to that role's resource, not when another
-  registration has taken it. Such an address lists the
+  publication still counts as open, as it does for the served names. Such an address lists the
   change once, at the `TokenResource` log. An address that held the old name still lists the
   pointer log's row, once. `total_count` follows the rows: on a catalogue page, the exact
   recount reads the page's own names.

@@ -62,17 +62,14 @@ pub(super) fn push_fixed_product_history_duplicate_filter<'a>(
 pub(super) enum WalkNames<'a> {
     /// The authoritative statement's `address_historical` and `address_current_names` CTEs
     /// (`address_walk/source.rs`). A current name counts only while a readable binding of it is
-    /// open at the publication. For a role candidate the binding must point to the role's own
-    /// resource: a role holder's current names include every binding candidate of the resource,
-    /// and the composer keeps a holder on a name only while that resource is the name's selected
-    /// resource (`families/records/address_roles.rs`). A name its registration has lost is out,
-    /// even while another registration holds it. An indexed name is a hint, a superset of the
-    /// composed relations (Project lists every address the name's lifecycle events, token fold,
-    /// controller candidates or registry-node owners name, under both `token_holder` and
-    /// `effective_controller`), and counts with any open binding. So this
-    /// set can hold a name the composer gives the address no relation on, and the walk then lists
-    /// no copy of that name's restated change. A catalogue page's exact recount does not read
-    /// this set: it reads `Catalogue`, the page's own names (`AddressRead::exact_recount`).
+    /// open at the publication. Both arms of the current names are hints, supersets of the
+    /// composed relations: an indexed name (Project lists every address the name's lifecycle
+    /// events, token fold, controller candidates or registry-node owners name, under both
+    /// `token_holder` and `effective_controller`), and a role holder's every binding candidate of
+    /// the granted resource, with any open binding of the name. So this set can hold a name the
+    /// composer gives the address no relation on, and the walk then lists no copy of that name's
+    /// restated change. A catalogue page's exact recount does not read this set: it reads
+    /// `Catalogue`, the page's own names (`AddressRead::exact_recount`).
     ///
     /// Open is judged as the composer judges it (`BindingCandidate::open_at`,
     /// `families/control/rows.rs`), at a cutoff one second after the published block: the
@@ -113,9 +110,7 @@ impl<'a> WalkNames<'a> {
                      current_name.logical_name_id FROM address_current_names current_name \
                      JOIN bigname_phase.surface_bindings binding \
                      ON binding.chain_id = current_name.chain_id \
-                     AND binding.logical_name_id = current_name.logical_name_id \
-                     AND (current_name.role_resource_id IS NULL \
-                     OR binding.resource_id = current_name.role_resource_id)",
+                     AND binding.logical_name_id = current_name.logical_name_id",
                 );
                 // Each chain's cutoff, read once for the set from the published block's lineage
                 // row, as Project's current-resource read does (`project` `families/registry.rs`).

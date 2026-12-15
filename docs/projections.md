@@ -1014,7 +1014,7 @@ with no name, whose pointer log row has neither a name nor a resource, and of a 
 read under a later name once its registry is mounted somewhere else, as registration-keyed
 history does. An address's `scope=both` history reads the pointer log's row by the address's
 names: the names it held, and its current names whose binding is open at the publication,
-to the role's resource for a name it holds by a role, under the read's relations. It keeps the restated row when the row's name is not one of them,
+under the read's relations. It keeps the restated row when the row's name is not one of them,
 so an address that took the token after its registry was mounted somewhere else lists the
 change once. A catalogue page's exact `total_count` reads the catalogue's names, so it counts
 the rows the page lists. Raw

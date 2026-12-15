@@ -812,11 +812,10 @@ async fn a_holder_after_a_remount_lists_the_first_pointer_change_once() -> Resul
         whole["data"].as_array().map(Vec::len),
         "{base}: {paged:#}"
     );
-    // Role holders hold `x.beta.eth`, whose binding selects the resource. Their role reaches
-    // `x.alpha.eth` only through `x`'s resource, where its binding is closed, though another
-    // registration holds that name now: the walk does not read the role holder's history by
-    // it, so the page and its count both keep the restatement. A role revoked before the move
-    // leaves no name and no resource to read by.
+    // Role holders hold `x.beta.eth`, whose binding selects the resource. Another registration
+    // holds `x.alpha.eth` now, and the role holder has no relation on it, so the catalogue has
+    // no anchor of it for them: the catalogue page and its exact recount both keep the
+    // restatement. A role revoked before the move leaves no name and no resource to read by.
     let none: [(&str, i64); 0] = [];
     for (holder, rows) in [
         (ROLE_HOLDER, &restated[..]),
