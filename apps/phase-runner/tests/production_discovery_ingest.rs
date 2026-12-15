@@ -634,7 +634,7 @@ async fn settled_admission_is_idempotent_across_empty_restart_completion() -> Re
 }
 
 #[tokio::test]
-async fn changed_authority_or_lineage_conservatively_readmits_the_union() -> Result<()> {
+async fn a_changed_authority_fingerprint_readmits_the_union() -> Result<()> {
     let scratch = ScratchDatabase::create("production_discovery_ingest_snapshot_scope").await?;
     seed_manifest_configuration(scratch.pool(), Producer::Root).await?;
     seed_completed_discovery_state(scratch.pool()).await?;
@@ -691,32 +691,167 @@ async fn changed_authority_or_lineage_conservatively_readmits_the_union() -> Res
     assert_eq!(authority_changed.0, first.0 + 1);
     assert_ne!(authority_changed.1, first.1);
     assert_eq!(authority_changed.2, first.2);
+    scratch.cleanup().await
+}
 
-    sqlx::query(
-        "UPDATE chain_heads
-         SET lineage_orphaning_epoch = lineage_orphaning_epoch + 1
-         WHERE chain_id = $1",
-    )
-    .bind(CHAIN)
-    .execute(scratch.pool())
-    .await?;
-    engine.run_batch(request()).await?;
-    let lineage_changed: (i64, String, i64) = sqlx::query_as(
-        "SELECT state.redo_attempt_generation,
-                admission.manifest_authority_fingerprint,
-                admission.lineage_orphaning_epoch
-         FROM chain_phase_state state
-         JOIN discovery_watch_admissions admission USING (chain_id)
-         WHERE state.chain_id = $1 AND state.phase_name = 'ingest'
-         LIMIT 1",
-    )
-    .bind(CHAIN)
-    .fetch_one(scratch.pool())
-    .await
-    .context("missing lineage-rotated admission")?;
-    assert_eq!(lineage_changed.0, authority_changed.0 + 1);
-    assert_eq!(lineage_changed.1, authority_changed.1);
-    assert_eq!(lineage_changed.2, authority_changed.2 + 1);
+// The admission's acknowledgement is kept across a lineage orphaning: the union it acknowledged
+// is unchanged, so the completion after the orphaning installs no Ingest work and leaves the
+// acknowledgement rows, and the epoch they were written under, as they were.
+#[tokio::test]
+async fn an_acknowledged_admission_survives_a_lineage_orphaning() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_discovery_ingest_orphaning_keeps").await?;
+    seed_manifest_configuration(scratch.pool(), Producer::Root).await?;
+    seed_completed_discovery_state(scratch.pool()).await?;
+    let engine = InterpretEngine::new(scratch.pool().clone());
+    let drained = admit_and_drain(scratch.pool(), &engine).await?;
+    let acknowledged = admission_rows(scratch.pool()).await?;
+    assert!(
+        !acknowledged.is_empty(),
+        "the first completion acknowledges"
+    );
+
+    bump_lineage_orphaning_epoch(scratch.pool()).await?;
+    engine.run_batch(settled_request()).await?;
+    assert_eq!(
+        ingest_redo(scratch.pool()).await?,
+        drained,
+        "an acknowledged interval is not admitted again after a lineage orphaning"
+    );
+    assert_eq!(
+        admission_rows(scratch.pool()).await?,
+        acknowledged,
+        "an unchanged union keeps its acknowledgement rows"
+    );
+    scratch.cleanup().await
+}
+
+// The acknowledgement is a table row: a restarted engine's completion before the orphaning is a
+// no-op, and the completion after it keeps the acknowledgement as in the row above.
+#[tokio::test]
+async fn a_restart_then_a_lineage_orphaning_keeps_the_acknowledged_admission() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_discovery_ingest_restart_orphaning").await?;
+    seed_manifest_configuration(scratch.pool(), Producer::Root).await?;
+    seed_completed_discovery_state(scratch.pool()).await?;
+    let drained = {
+        let engine = InterpretEngine::new(scratch.pool().clone());
+        admit_and_drain(scratch.pool(), &engine).await?
+    };
+    let acknowledged = admission_rows(scratch.pool()).await?;
+
+    let restarted = InterpretEngine::new(scratch.pool().clone());
+    restarted.run_batch(settled_request()).await?;
+    assert_eq!(ingest_redo(scratch.pool()).await?, drained);
+    assert_eq!(admission_rows(scratch.pool()).await?, acknowledged);
+
+    bump_lineage_orphaning_epoch(scratch.pool()).await?;
+    restarted.run_batch(settled_request()).await?;
+    assert_eq!(
+        ingest_redo(scratch.pool()).await?,
+        drained,
+        "a restart does not reset the acknowledgement a lineage orphaning keeps"
+    );
+    assert_eq!(admission_rows(scratch.pool()).await?, acknowledged);
+    scratch.cleanup().await
+}
+
+// An orphaning that reaches the announcement itself: the edge leaves the discovered union, the
+// acknowledgement for it is dropped, and nothing is installed.
+#[tokio::test]
+async fn an_orphaned_announcement_leaves_the_acknowledgement_without_a_repair() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_discovery_ingest_orphaned_edge").await?;
+    seed_manifest_configuration(scratch.pool(), Producer::Root).await?;
+    seed_completed_discovery_state(scratch.pool()).await?;
+    let engine = InterpretEngine::new(scratch.pool().clone());
+    let drained = admit_and_drain(scratch.pool(), &engine).await?;
+
+    orphan_announcement(scratch.pool(), RESOLVER).await?;
+    bump_lineage_orphaning_epoch(scratch.pool()).await?;
+    engine.run_batch(settled_request()).await?;
+    assert_eq!(
+        ingest_redo(scratch.pool()).await?,
+        drained,
+        "an orphaned announcement installs no Ingest work"
+    );
+    assert_eq!(
+        admission_rows(scratch.pool()).await?,
+        Vec::<AdmissionRow>::new(),
+        "the orphaned announcement leaves no acknowledgement"
+    );
+    scratch.cleanup().await
+}
+
+// The new branch announces the same resolver one block earlier: only the uncovered block before
+// the acknowledged interval is new demand, so the repair runs from it.
+#[tokio::test]
+async fn an_announcement_repeated_earlier_on_the_new_branch_repairs_from_the_earlier_block()
+-> Result<()> {
+    let scratch = ScratchDatabase::create("production_discovery_ingest_repeat_earlier").await?;
+    seed_manifest_configuration(scratch.pool(), Producer::Root).await?;
+    seed_completed_discovery_state(scratch.pool()).await?;
+    let engine = InterpretEngine::new(scratch.pool().clone());
+    let drained = admit_and_drain(scratch.pool(), &engine).await?;
+
+    orphan_announcement(scratch.pool(), RESOLVER).await?;
+    add_discovered_resolver(scratch.pool(), RESOLVER, 0).await?;
+    bump_lineage_orphaning_epoch(scratch.pool()).await?;
+    engine.run_batch(settled_request()).await?;
+    assert_eq!(
+        ingest_redo(scratch.pool()).await?,
+        (drained.0 + 1, true, Some(0), Some(2))
+    );
+    scratch.cleanup().await
+}
+
+// The new branch announces the same resolver one block later: the acknowledged interval already
+// covers it, so nothing is installed and the acknowledgement shrinks to the new interval.
+#[tokio::test]
+async fn an_announcement_repeated_later_on_the_new_branch_installs_nothing() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_discovery_ingest_repeat_later").await?;
+    seed_manifest_configuration(scratch.pool(), Producer::Root).await?;
+    seed_completed_discovery_state(scratch.pool()).await?;
+    let engine = InterpretEngine::new(scratch.pool().clone());
+    let drained = admit_and_drain(scratch.pool(), &engine).await?;
+
+    orphan_announcement(scratch.pool(), RESOLVER).await?;
+    add_discovered_resolver(scratch.pool(), RESOLVER, 2).await?;
+    bump_lineage_orphaning_epoch(scratch.pool()).await?;
+    engine.run_batch(settled_request()).await?;
+    assert_eq!(
+        ingest_redo(scratch.pool()).await?,
+        drained,
+        "a later announcement of an acknowledged resolver installs no Ingest work"
+    );
+    let starts: Vec<i64> = admission_rows(scratch.pool())
+        .await?
+        .into_iter()
+        .map(|row| row.2)
+        .collect();
+    assert!(!starts.is_empty());
+    assert!(
+        starts.iter().all(|start| *start == 2),
+        "the acknowledgement follows the new announcement: {starts:?}"
+    );
+    scratch.cleanup().await
+}
+
+// A resolver first announced on the new branch is new demand from its own block. The resolver
+// acknowledged before the orphaning is not admitted again, so the repair does not start at its
+// block.
+#[tokio::test]
+async fn a_new_announcement_on_the_new_branch_repairs_from_its_own_block() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_discovery_ingest_new_on_branch").await?;
+    seed_manifest_configuration(scratch.pool(), Producer::Root).await?;
+    seed_completed_discovery_state(scratch.pool()).await?;
+    let engine = InterpretEngine::new(scratch.pool().clone());
+    let drained = admit_and_drain(scratch.pool(), &engine).await?;
+
+    bump_lineage_orphaning_epoch(scratch.pool()).await?;
+    add_discovered_resolver(scratch.pool(), SECOND_RESOLVER, 2).await?;
+    engine.run_batch(settled_request()).await?;
+    assert_eq!(
+        ingest_redo(scratch.pool()).await?,
+        (drained.0 + 1, true, Some(2), Some(2))
+    );
     scratch.cleanup().await
 }
 
@@ -1554,6 +1689,121 @@ async fn add_discovered_resolver(pool: &sqlx::PgPool, address: &str, from: i64) 
     }
     sqlx::query("INSERT INTO contract_instance_addresses (contract_instance_id, chain_id, address, active_from_block_number, active_from_block_hash, source_manifest_id, provenance) VALUES ($1,$2,$3,$4,$5,$6,'{}')").bind(target).bind(CHAIN).bind(address).bind(from).bind(block_hash(from)).bind(manifest).execute(pool).await?;
     sqlx::query("INSERT INTO discovery_edges (chain_id, edge_kind, from_contract_instance_id, to_contract_instance_id, discovery_source, admission_basis, source_manifest_id, active_from_block_number, active_from_block_hash, canonicality_state) VALUES ($1,'resolver',$2,$3,'Upgraded','declared_resolver_implementation',$4,$5,$6,'finalized')").bind(CHAIN).bind(implementation).bind(target).bind(manifest).bind(from).bind(block_hash(from)).execute(pool).await?;
+    Ok(())
+}
+
+/// The Ingest row's redo generation, whether it holds a redo, and the redo's range.
+type IngestRedo = (i64, bool, Option<i64>, Option<i64>);
+
+/// One acknowledgement row: address, topic, interval start and end, the lineage-orphaning epoch
+/// it was written under, and when it was written.
+type AdmissionRow = (String, String, i64, i64, i64, String);
+
+/// The completion request of a chain Interpret has already completed through block 2.
+fn settled_request() -> InterpretRequest {
+    InterpretRequest {
+        chain_id: CHAIN.to_owned(),
+        from_block: 0,
+        to_block: 2,
+        resume_current: Some(InterpretMarker {
+            number: 2,
+            hash: BLOCK_2.to_owned(),
+        }),
+        mode: InterpretRunMode::Normal,
+    }
+}
+
+async fn ingest_redo(pool: &sqlx::PgPool) -> Result<IngestRedo> {
+    Ok(sqlx::query_as(
+        "SELECT redo_attempt_generation, redo_in_progress,
+                redo_from_block_number, redo_to_block_number
+         FROM chain_phase_state WHERE chain_id = $1 AND phase_name = 'ingest'",
+    )
+    .bind(CHAIN)
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn admission_rows(pool: &sqlx::PgPool) -> Result<Vec<AdmissionRow>> {
+    Ok(sqlx::query_as(
+        "SELECT lower(address), lower(topic0), active_from_block_number,
+                active_to_block_number, lineage_orphaning_epoch, acknowledged_at::text
+         FROM discovery_watch_admissions WHERE chain_id = $1
+         ORDER BY 1, 2, 3, 4",
+    )
+    .bind(CHAIN)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Runs the first completion over the seeded resolver, which admits it and installs its one
+/// repair from block 1, then completes that repair as the runner's drain would. Returns the
+/// drained Ingest row.
+async fn admit_and_drain(pool: &sqlx::PgPool, engine: &InterpretEngine) -> Result<IngestRedo> {
+    let (generation, _, _, _) = ingest_redo(pool).await?;
+    engine.run_batch(settled_request()).await?;
+    assert_eq!(
+        ingest_redo(pool).await?,
+        (generation + 1, true, Some(1), Some(2)),
+        "the first completion repairs the seeded resolver from its announcement"
+    );
+    sqlx::query(
+        "UPDATE chain_phase_state
+         SET phase_status = 'completed', finished_at = now(), last_error = NULL,
+             redo_in_progress = false, redo_mode = NULL, redo_previous_phase_status = NULL,
+             redo_previous_last_error = NULL, redo_previous_started_at = NULL,
+             redo_previous_finished_at = NULL, redo_from_block_number = NULL,
+             redo_to_block_number = NULL, redo_current_block_number = NULL,
+             redo_current_block_hash = NULL, redo_target_block_number = NULL,
+             redo_target_block_hash = NULL, redo_source_boundary_markers = NULL,
+             redo_manifest_authority_fingerprint = NULL
+         WHERE chain_id = $1 AND phase_name = 'ingest'",
+    )
+    .bind(CHAIN)
+    .execute(pool)
+    .await?;
+    let drained = ingest_redo(pool).await?;
+    assert_eq!(drained, (generation + 1, false, None, None));
+    Ok(drained)
+}
+
+/// Advances the epoch as head publication does when it orphans previously readable blocks.
+async fn bump_lineage_orphaning_epoch(pool: &sqlx::PgPool) -> Result<()> {
+    sqlx::query(
+        "UPDATE chain_heads
+         SET lineage_orphaning_epoch = lineage_orphaning_epoch + 1
+         WHERE chain_id = $1",
+    )
+    .bind(CHAIN)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Orphans the resolver edges that admitted `address` and retires the address row they reach,
+/// so a later announcement of the same address on the new branch is its own row.
+async fn orphan_announcement(pool: &sqlx::PgPool, address: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE discovery_edges
+         SET canonicality_state = 'orphaned', deactivated_at = now()
+         WHERE chain_id = $1 AND edge_kind = 'resolver'
+           AND to_contract_instance_id IN (
+               SELECT contract_instance_id FROM contract_instance_addresses
+               WHERE chain_id = $1 AND lower(address) = lower($2)
+           )",
+    )
+    .bind(CHAIN)
+    .bind(address)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "UPDATE contract_instance_addresses SET deactivated_at = now()
+         WHERE chain_id = $1 AND lower(address) = lower($2) AND deactivated_at IS NULL",
+    )
+    .bind(CHAIN)
+    .bind(address)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
