@@ -806,7 +806,11 @@ A response cut off, reset or timed out while its body is read is a transport
 failure, not a data error. The provider retries it with backoff, as it does a
 failed connection, a rate limit or a provider's "no available upstreams"
 answer, and the runner restarts the phase when those retries run out, so it
-never stops the chain.
+never stops the chain. A cut can depend on the answer's size, such as a
+gateway's size or time limit. So once its retries run out, a JSON-RPC batch
+whose body is cut is sent again as single calls, and a cut block receipt
+lookup falls back to per-transaction receipts, as either does after an error
+that is not retried.
 Database writes, Coinbase SQL intake, and local reth reads are outside this
 recovery loop.
 

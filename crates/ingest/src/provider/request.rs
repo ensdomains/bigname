@@ -88,7 +88,8 @@ impl JsonRpcProvider {
                 Err(error) if super::chain_check::chain_mismatch_in(&error).is_some() => {
                     return Err(error);
                 }
-                Err(error) if !retryable(&error) => {
+                // A cut body can depend on the answer's size, so it ends in the smaller calls too.
+                Err(error) if !retryable(&error) || body_read_failed(&error) => {
                     let mut values = Vec::with_capacity(calls.len());
                     for call in calls {
                         values.push(self.request(call.method, call.params).await.with_context(
@@ -265,12 +266,13 @@ pub(super) fn retryable(error: &anyhow::Error) -> bool {
     if super::chain_check::chain_mismatch_in(error).is_some() {
         return false;
     }
-    if error.chain().any(|cause| {
-        cause.is::<ResponseBodyError>()
-            || cause
+    if body_read_failed(error)
+        || error.chain().any(|cause| {
+            cause
                 .downcast_ref::<reqwest::Error>()
                 .is_some_and(|error| error.is_connect() || error.is_timeout())
-    }) {
+        })
+    {
         return true;
     }
     let message = format!("{error:#}").to_ascii_lowercase();
@@ -308,6 +310,11 @@ pub(super) fn retryable(error: &anyhow::Error) -> bool {
         ]
         .iter()
         .any(|needle| message.contains(needle))
+}
+
+/// Whether the provider's response was cut off, reset or timed out while its body was read.
+pub(super) fn body_read_failed(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<ResponseBodyError>())
 }
 
 /// A fixed label for the retry warning, which never carries the provider's own message.
