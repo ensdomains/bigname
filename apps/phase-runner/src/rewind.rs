@@ -286,16 +286,19 @@ type InterpretRedoRow = (
 /// The resolvers listed by name in a refusal; the rest are counted.
 const LISTED_RETIRED_RESOLVERS: usize = 10;
 
-/// The resolver edges in an Interpret redo's range that this or an earlier redo retired and did
-/// not restore, one row per target instance: retired (`orphaned`) with its announcement inside the
-/// redo's range and its interval reaching above the ancestor, while no single live resolver edge
-/// for the same instance, under the same manifest, covers the retired edge's blocks above the
-/// ancestor, from the later of its start and the ancestor's successor to its end. The same
-/// manifest keeps the probe to edges the watch filter keys under the same family and drops
-/// together when a manifest stops being active. That is the state the redo's preparation leaves
-/// until the batch that reaches the announcement restores the edge. Coverage that only two or more
-/// live edges restore together is refused. `$1` the chain, `$2..=$3` the redo's range, `$4` the
-/// ancestor.
+/// The resolver edges from an Interpret redo's start that this or an earlier redo retired and did
+/// not restore, one row per target instance: retired (`orphaned`), announced at or above the
+/// redo's start, with an interval reaching above the ancestor, and with no single live resolver
+/// edge for the same instance that the watch filter carries over the retired edge's blocks above
+/// the ancestor. A live edge counts only when it is under the same manifest as the retired edge
+/// and that manifest is active on the chain (so the filter keys both under the same family and
+/// carries it at all), when it starts at or below the ancestor (so no replacement block can take
+/// it away) and stays open or ends no earlier than the retired edge, and when the instance has no
+/// address row deactivated with an open end (which carries a closed retired edge but not an open
+/// live one). That is the state the redo's preparation leaves until the batch that reaches the
+/// announcement restores the edge. The redo's start has no upper bound: the preparation retires
+/// up to the readable head. Coverage that only two or more live edges restore together is
+/// refused. `$1` the chain, `$2` the redo's start, `$3` the ancestor.
 const UNRESTORED_RETIRED_RESOLVERS: &str = "
     WITH retired AS (
         SELECT retired.to_contract_instance_id,
@@ -304,8 +307,8 @@ const UNRESTORED_RETIRED_RESOLVERS: &str = "
         WHERE retired.chain_id = $1
           AND retired.edge_kind = 'resolver'
           AND retired.canonicality_state = 'orphaned'
-          AND retired.active_from_block_number BETWEEN $2 AND $3
-          AND (retired.active_to_block_number IS NULL OR retired.active_to_block_number > $4)
+          AND retired.active_from_block_number >= $2
+          AND (retired.active_to_block_number IS NULL OR retired.active_to_block_number > $3)
           AND NOT EXISTS (
               SELECT 1
               FROM discovery_edges live
@@ -314,14 +317,28 @@ const UNRESTORED_RETIRED_RESOLVERS: &str = "
                 AND live.to_contract_instance_id = retired.to_contract_instance_id
                 AND live.canonicality_state <> 'orphaned'
                 AND (live.deactivated_at IS NULL OR live.active_to_block_number IS NOT NULL)
-                AND (live.active_to_block_number IS NULL OR live.active_to_block_number > $4)
+                AND (live.active_to_block_number IS NULL OR live.active_to_block_number > $3)
                 AND live.source_manifest_id IS NOT DISTINCT FROM retired.source_manifest_id
+                AND EXISTS (
+                    SELECT 1
+                    FROM manifest_versions manifest
+                    WHERE manifest.manifest_id = live.source_manifest_id
+                      AND manifest.chain_id = live.chain_id
+                      AND manifest.rollout_status = 'active'
+                )
                 AND (live.active_from_block_number IS NULL
-                     OR live.active_from_block_number
-                        <= GREATEST(retired.active_from_block_number, $4 + 1))
+                     OR live.active_from_block_number <= $3)
                 AND (live.active_to_block_number IS NULL
                      OR (retired.active_to_block_number IS NOT NULL
                          AND live.active_to_block_number >= retired.active_to_block_number))
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM contract_instance_addresses address
+                    WHERE address.chain_id = retired.chain_id
+                      AND address.contract_instance_id = retired.to_contract_instance_id
+                      AND address.deactivated_at IS NOT NULL
+                      AND address.active_to_block_number IS NULL
+                )
           )
         GROUP BY retired.to_contract_instance_id
     )
@@ -380,7 +397,6 @@ async fn require_no_unrestored_interpret_edges(
     let rows: Vec<(String, Option<String>, i64)> = sqlx::query_as(UNRESTORED_RETIRED_RESOLVERS)
         .bind(chain_id)
         .bind(from)
-        .bind(to)
         .bind(ancestor)
         .fetch_all(pool)
         .await
