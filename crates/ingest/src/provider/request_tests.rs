@@ -210,6 +210,29 @@ async fn no_available_upstreams_is_retried() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_gateway_400_saying_no_available_upstreams_is_retried() -> Result<()> {
+    let node = serve(&[Reply::Complete(
+        "400 Bad Request",
+        r#"{"message":"no available upstreams to process a request"}"#,
+    )])
+    .await?;
+    assert_retried_as_transient(&node, "provider request failed with HTTP 400 Bad Request").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_permanent_rejection_that_mentions_upstreams_is_not_retried() -> Result<()> {
+    let node = serve(&[Reply::Complete(
+        "403 Forbidden",
+        "No available upstreams for this API key",
+    )])
+    .await?;
+    assert_terminal_after_one_attempt(&node, "provider request failed with HTTP 403 Forbidden")
+        .await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_complete_body_that_is_not_json_is_not_retried() -> Result<()> {
     for script in [
         &[Reply::Complete("200 OK", "<html>maintenance</html>")],

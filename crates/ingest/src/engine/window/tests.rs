@@ -132,6 +132,37 @@ async fn a_prefetch_whose_body_is_always_cut_falls_back_to_the_window_range() ->
 }
 
 #[tokio::test]
+async fn a_cut_prefetch_no_wider_than_the_window_is_not_read_again() -> Result<()> {
+    // The finalized ceiling stops the prefetch at the window's end, so the prefetch and the
+    // window's own read are the same range.
+    let to = FIRST + 256;
+    let chain = TestChain::synthetic(FIRST, 257, 4);
+    let cut = serve(chain, Tamper::CutWideLogBodies).await?;
+    let provider = Arc::new(cut.provider);
+    let resolved = provider.resolve(&(FIRST..=to).collect::<Vec<_>>()).await?;
+    let cache = Mutex::new(RangeLogCache::default());
+    let prefetch = Prefetcher::new(&cache, "provider".into(), to);
+    let filter = filter(to);
+    let error = prefetch
+        .logs(&provider, &resolved, &filter.queries()[0], FIRST, to)
+        .await
+        .expect_err("a range cut on every read cannot be answered");
+    assert_eq!(error.kind(), ErrorKind::Transient, "{error}");
+    assert_eq!(
+        cut.counts.get(CUT_BODIES),
+        5,
+        "one range's attempts, and no second read of the same range"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("failed to prefetch selected chain logs"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn second_refetch_can_recover_but_persistent_disagreement_is_terminal() -> Result<()> {
     for (tamper, succeeds) in [
         (Tamper::RangeLogIndexDiffers(2), true),
