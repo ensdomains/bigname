@@ -223,6 +223,10 @@ impl JsonRpcProvider {
         let body = response
             .text()
             .await
+            .map_err(|mut error| {
+                redact_url(&mut error);
+                ResponseBodyError(error)
+            })
             .context("failed to read JSON-RPC response")?;
         drop(permit);
         if !status.is_success() {
@@ -262,9 +266,10 @@ pub(super) fn retryable(error: &anyhow::Error) -> bool {
         return false;
     }
     if error.chain().any(|cause| {
-        cause
-            .downcast_ref::<reqwest::Error>()
-            .is_some_and(|error| error.is_connect() || error.is_timeout())
+        cause.is::<ResponseBodyError>()
+            || cause
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|error| error.is_connect() || error.is_timeout())
     }) {
         return true;
     }
@@ -289,6 +294,8 @@ pub(super) fn retryable(error: &anyhow::Error) -> bool {
             "connection closed",
             // dRPC answers HTTP 400 when no node it routes to serves the request right now.
             "route your request to suitable provider",
+            // A hosted gateway's JSON-RPC answer when no node behind it can take the request.
+            "no available upstreams",
             FILTER_POSITION_CAP,
             "provider block hashes changed during range log lookup",
             "provider block disappeared during range log lookup",
@@ -344,6 +351,24 @@ impl std::fmt::Display for HttpStatusError {
 }
 
 impl std::error::Error for HttpStatusError {}
+
+/// A response whose headers arrived but whose body could not be read to its end: cut off,
+/// reset or timed out part-way. It is a transport failure, retried like a failed connection. A
+/// complete body that is not JSON is a different error and is not retried.
+#[derive(Debug)]
+struct ResponseBodyError(reqwest::Error);
+
+impl std::fmt::Display for ResponseBodyError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, formatter)
+    }
+}
+
+impl std::error::Error for ResponseBodyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        std::error::Error::source(&self.0)
+    }
+}
 
 /// A JSON-RPC error's message is provider text that can echo the endpoint's key; redacted
 /// renderings keep only its code and the code's standard meaning.

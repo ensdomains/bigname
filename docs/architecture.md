@@ -798,10 +798,15 @@ any facts from that window. Each retry discards that provider's prefetched log
 ranges and re-reads the window's block identities, logs, headers, transactions,
 and receipts without prefetch. Every attempt must pass the same validation;
 persistent disagreement remains a data-integrity failure. The retried class is
-every provider read failure that ingest does not already treat as transient, so
-it also covers a truncated or otherwise unreadable response: a one-off
-truncation recovers within the same window, and one that outlasts both retries
-is terminal. Each retry logs a warning with the window, attempt, and cause.
+every provider read failure that ingest does not already treat as transient,
+such as a complete response that is not valid JSON-RPC: a one-off bad answer
+recovers within the same window, and one that outlasts both retries is
+terminal. Each retry logs a warning with the window, attempt, and cause.
+A response cut off, reset or timed out while its body is read is a transport
+failure, not a data error. The provider retries it with backoff, as it does a
+failed connection, a rate limit or a provider's "no available upstreams"
+answer, and the runner restarts the phase when those retries run out, so it
+never stops the chain.
 Database writes, Coinbase SQL intake, and local reth reads are outside this
 recovery loop.
 
