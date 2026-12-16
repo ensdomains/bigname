@@ -17,7 +17,7 @@ use tokio::sync::Mutex;
 use crate::{
     Result,
     manifest::WatchQuery,
-    provider::{Log, ResolvedBlock, SharedProvider, provider_error},
+    provider::{Log, ResolvedBlock, SharedProvider, body_read_failed, provider_error},
 };
 
 /// Blocks covered by one wide-range log prefetch.
@@ -153,7 +153,7 @@ impl<'a> Prefetcher<'a> {
             // A window wider than one prefetch range would be served a partial answer.
             return window_logs(provider, resolved, query, from, to).await;
         }
-        let logs = provider
+        let logs = match provider
             .prefetch_range_logs(
                 from,
                 range_to,
@@ -162,7 +162,19 @@ impl<'a> Prefetcher<'a> {
                 &query.topic1s,
             )
             .await
-            .map_err(|error| provider_error("failed to prefetch selected chain logs", error))?;
+        {
+            Ok(logs) => logs,
+            // A cut body can depend on the answer's size, so the window's own range is read.
+            Err(error) if body_read_failed(&error) => {
+                return window_logs(provider, resolved, query, from, to).await;
+            }
+            Err(error) => {
+                return Err(provider_error(
+                    "failed to prefetch selected chain logs",
+                    error,
+                ));
+            }
+        };
         let Some(logs) = logs else {
             return window_logs(provider, resolved, query, from, to).await;
         };

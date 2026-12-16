@@ -313,7 +313,7 @@ pub(super) fn retryable(error: &anyhow::Error) -> bool {
 }
 
 /// Whether the provider's response was cut off, reset or timed out while its body was read.
-pub(super) fn body_read_failed(error: &anyhow::Error) -> bool {
+pub(crate) fn body_read_failed(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.is::<ResponseBodyError>())
 }
 

@@ -43,6 +43,7 @@ pub use types::{
 use chain_check::{ChainGuard, chain_mismatch_in};
 use counters::SourceCounters;
 use http_client::RecoveringHttpClient;
+pub(crate) use request::body_read_failed;
 use request::validate_endpoint;
 pub use reth_db::RETH_DB_OPENED_STORAGE_CHILDREN;
 pub(crate) use reth_db::RethDbProvider;

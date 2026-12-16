@@ -7788,3 +7788,26 @@ else, the token takes a new name, and the stored rows keep the old one.
 - It adds no schema-migration, index, table, manifest or setting. The manifest-authority
   fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
 - The change ships as an image swap.
+
+## A provider that cuts a response mid-body no longer stops the chain
+
+Before this build, a provider that dropped the connection part-way through a response body
+failed the fetch as a data-integrity error on its first attempt. So did a provider's complete
+JSON-RPC answer `no available upstreams to process a request`. On the head fetch that Live and
+Ingest make each round, that stopped the chain. The runner stayed up with no chain running, and
+the head stayed where it was until someone restarted the runner.
+
+- Both are now transient. The provider retries them with backoff, five attempts in all. When
+  those run out, the runner restarts the phase with its usual backoff, without limit. Each
+  retry logs `retrying transient JSON-RPC request` and each restart logs
+  `phase failed with a retryable error`, both at `WARN`. The logged error text is unchanged.
+- A cut can depend on the answer's size, so a cut read whose retries run out falls back to a
+  smaller one. A JSON-RPC batch is sent again as single calls. A block receipt lookup reads
+  per-transaction receipts. A wide-range log prefetch reads the window's own range.
+- A complete response that is not JSON, other JSON-RPC errors and other HTTP statuses are
+  still not retried.
+- Neither content hash rotates. The change is in the RPC provider and the log prefetch, which
+  are inputs of neither. No redo is needed.
+- It adds no schema-migration, index, table, manifest or setting. The manifest-authority
+  fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
+- The change ships as an image swap.
