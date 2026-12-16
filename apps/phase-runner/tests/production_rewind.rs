@@ -79,6 +79,23 @@ impl Fixture {
     }
 
     fn start(&mut self, label: &str, operation: &str, args: &[&str]) -> Result<usize> {
+        let command = self.command(operation, args, "phase_runner=info");
+        let index = self.children.len();
+        self.children
+            .push(OwnedChild::start(command, &self.directory, label)?);
+        Ok(index)
+    }
+
+    /// Starts `operation` with `RUST_LOG=error` and its stderr kept apart from its stdout.
+    fn start_quiet_split(&mut self, label: &str, operation: &str, args: &[&str]) -> Result<usize> {
+        let command = self.command(operation, args, "error");
+        let index = self.children.len();
+        self.children
+            .push(OwnedChild::start_split(command, &self.directory, label)?);
+        Ok(index)
+    }
+
+    fn command(&self, operation: &str, args: &[&str], rust_log: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_phase-runner"));
         // Exclude inherited source/profile/capacity overrides from this controlled run.
         for (key, _) in std::env::vars_os() {
@@ -93,7 +110,7 @@ impl Fixture {
             .env("BIGNAME_DATABASE_URL", &self.writer_url)
             // This fixture reads the child's log as JSON, and JSON output is opt-in.
             .env("BIGNAME_LOG_JSON", "1")
-            .env("RUST_LOG", "phase_runner=info")
+            .env("RUST_LOG", rust_log)
             .env("REDO554_RPC_URL", &self.rpc.endpoint);
         if matches!(operation, "run" | "redo") {
             // The fixture's block 0 is not the pinned Sepolia genesis.
@@ -117,10 +134,7 @@ impl Fixture {
                 &self.reader_url,
             );
         }
-        let index = self.children.len();
-        self.children
-            .push(OwnedChild::start(command, &self.directory, label)?);
-        Ok(index)
+        command
     }
 
     async fn initialize(&mut self) -> Result<()> {
@@ -817,6 +831,22 @@ async fn require_refused(
 /// Requires that a rewind to `ancestor` published it, advanced the epoch once, left the raw facts
 /// as they were and stamped Interpret and Project from the block above it.
 fn require_rewound(before: &Value, after: &Value, ancestor: i64, from: i64) -> Result<()> {
+    require_rewound_stamps(
+        before,
+        after,
+        ancestor,
+        &[("interpret", from), ("project", from)],
+    )
+}
+
+/// As `require_rewound`, with each phase's expected redo start given apart: a rewind merges its
+/// stamp into a redo already in progress, which keeps that redo's lower start.
+fn require_rewound_stamps(
+    before: &Value,
+    after: &Value,
+    ancestor: i64,
+    stamps: &[(&str, i64)],
+) -> Result<()> {
     require_heads(after, ancestor)?;
     let old_epoch = before["chain_heads"][0]["lineage_orphaning_epoch"]
         .as_i64()
@@ -836,11 +866,11 @@ fn require_rewound(before: &Value, after: &Value, ancestor: i64, from: i64) -> R
             "rewind changed immutable {table}"
         );
     }
-    for name in ["interpret", "project"] {
+    for (name, from) in stamps {
         let row = phase(after, name)?;
         ensure!(
             row["redo_in_progress"] == true
-                && row["redo_from_block_number"] == from
+                && row["redo_from_block_number"] == *from
                 && row["redo_to_block_number"] == HEAD
                 && row["redo_current_block_number"].is_null(),
             "rewind did not stamp the {name} suffix from {from}: {row}"
@@ -1094,6 +1124,131 @@ async fn uncheckpointed_interpret_scenario(fixture: &mut Fixture) -> Result<()> 
     )
 }
 
+/// Fails every write to the head row, so a head publication rolls back at its first statement.
+const HOLD_HEAD_PUBLICATION: &str = "
+    CREATE FUNCTION bigname_phase.hold_head_publication() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    BEGIN
+        RAISE EXCEPTION 'head publication held';
+    END
+    $$;
+    CREATE TRIGGER hold_head_publication
+    BEFORE INSERT OR UPDATE OR DELETE ON bigname_phase.chain_heads
+    FOR EACH ROW
+    EXECUTE FUNCTION bigname_phase.hold_head_publication();";
+
+const RELEASE_HEAD_PUBLICATION: &str = "
+    DROP TRIGGER hold_head_publication ON bigname_phase.chain_heads;
+    DROP FUNCTION bigname_phase.hold_head_publication();";
+
+/// Runs `phase-runner rewind --accept-unfetched-discovered-logs` to `ancestor` with
+/// `RUST_LOG=error`, and returns whether it succeeded and its lowercased stderr.
+async fn quiet_accepting_rewind(
+    fixture: &mut Fixture,
+    label: &str,
+    ancestor: i64,
+) -> Result<(bool, String)> {
+    let block = ancestor.to_string();
+    let ancestor_hash = hash(ancestor);
+    let args = [
+        "--chain",
+        CHAIN,
+        "--ancestor-block",
+        block.as_str(),
+        "--ancestor-hash",
+        ancestor_hash.as_str(),
+        ACCEPT_FLAG,
+    ];
+    let index = fixture.start_quiet_split(label, "rewind", &args)?;
+    let status = fixture.children[index].wait().await?;
+    no_writer_sessions(fixture.database.pool(), &fixture.reader_role).await?;
+    let stderr = fixture.children[index]
+        .stderr_log
+        .as_ref()
+        .context("the rewind's stderr was not kept apart")?;
+    Ok((status.success(), fs::read_to_string(stderr)?.to_lowercase()))
+}
+
+/// An operator Interpret redo from block 64 is held after its first checkpoint, with the edge of a
+/// seeded resolver announced at 300 retired. A rewind to 128 with the override flag and
+/// `RUST_LOG=error` runs while every head write fails: it must exit with the held publication's
+/// error, change nothing, and have listed the resolver on stderr before that error. The same
+/// rewind without the hold then succeeds and lists it again.
+async fn override_listing_scenario(fixture: &mut Fixture) -> Result<()> {
+    complete_setup(fixture).await?;
+    derive_to_head(fixture, "derive-before-interpret-redo").await?;
+    let pool = fixture.database.pool().clone();
+    let retired = seed_resolver_edge(&pool, None, 300).await?;
+    hold_interpret_redo(
+        fixture,
+        "interrupted-interpret-redo",
+        HOLD_AFTER_FIRST_CHECKPOINT,
+        async |pool: &sqlx::PgPool| -> Result<bool> {
+            Ok(interpret_redo_checkpoint(pool).await?.is_some())
+        },
+    )
+    .await?;
+    let before = snapshot(&pool, &fixture.directory, "before-held-publication.json").await?;
+
+    sqlx::raw_sql(HOLD_HEAD_PUBLICATION)
+        .execute(&pool)
+        .await
+        .context("prerequisite: hold head publication")?;
+    let held = quiet_accepting_rewind(fixture, "accepting-rewind-held-publication", ANCESTOR).await;
+    sqlx::raw_sql(RELEASE_HEAD_PUBLICATION)
+        .execute(&pool)
+        .await
+        .context("release head publication")?;
+    let (accepted, stderr) = held?;
+    let after = snapshot(&pool, &fixture.directory, "after-held-publication.json").await?;
+    ensure!(
+        !accepted,
+        "prerequisite: the rewind succeeded although every head write failed"
+    );
+    let failure = stderr
+        .find("head publication held")
+        .context("prerequisite: the rewind failed before it reached head publication")?;
+    for fragment in [retired.as_str(), "from block 300", ACCEPT_FLAG] {
+        let listed = stderr.find(fragment).with_context(|| {
+            format!(
+                "the rewind did not print the resolver it proceeds over to stderr before \
+                 publishing heads: missing {fragment}; evidence in {}",
+                fixture.directory.display()
+            )
+        })?;
+        ensure!(
+            listed < failure,
+            "the rewind printed {fragment} only after its head publication failed"
+        );
+    }
+    ensure!(
+        before == after,
+        "the failed head publication changed retained state"
+    );
+
+    let (accepted, stderr) = quiet_accepting_rewind(fixture, "accepting-rewind", ANCESTOR).await?;
+    ensure!(accepted, "the accepting rewind failed; see its child logs");
+    for fragment in [retired.as_str(), "from block 300", ACCEPT_FLAG] {
+        ensure!(
+            stderr.contains(fragment),
+            "the accepted rewind did not print {fragment} to stderr at RUST_LOG=error"
+        );
+    }
+    let rewound = snapshot(&pool, &fixture.directory, "after-accepting-rewind.json").await?;
+    // The rewind merges into the held Interpret redo, which keeps its start at 64.
+    require_rewound_stamps(
+        &before,
+        &rewound,
+        ANCESTOR,
+        &[("interpret", 64), ("project", ANCESTOR + 1)],
+    )?;
+    save(
+        &fixture.directory,
+        "result.json",
+        &json!({"override_listing_before_publication": "passed"}),
+    )
+}
+
 /// Runs one CLI scenario on a fresh fixture within five minutes and records its result.
 async fn run_scenario(
     label: &str,
@@ -1141,6 +1296,15 @@ async fn interpret_redo_without_a_checkpoint_still_refuses_rewind() -> Result<()
         async |fixture: &mut Fixture| -> Result<()> {
             uncheckpointed_interpret_scenario(fixture).await
         },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn override_lists_retired_resolvers_on_stderr_before_the_rewind_publishes() -> Result<()> {
+    run_scenario(
+        "override listing",
+        async |fixture: &mut Fixture| -> Result<()> { override_listing_scenario(fixture).await },
     )
     .await
 }
