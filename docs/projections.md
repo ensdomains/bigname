@@ -2207,12 +2207,7 @@ displaced suffix orphaned through normal head publication, and stamps downstream
 redo. Before changing heads or lineage, it refuses to orphan the retained end
 of an unfinished operator Ingest redo. Complete the reported covering Ingest
 repair with configured sources before retrying; required Ingest work retains
-its [Live recovery path](chain-intake.md#redo-and-rewind). It also refuses
-while an Interpret redo is in progress and discovered resolver edges announced
-at or above the redo's start were retired by this or an earlier redo and not
-restored, because the replacement blocks would be loaded with a watch filter
-missing them; let that redo finish, then rewind
-([redo and rewind](chain-intake.md#redo-and-rewind)).
+its [Live recovery path](chain-intake.md#redo-and-rewind).
 Historical API reads serve only when eligible projection materialization
 exists for the selected positions; they never overwrite newer current rows or
 fall forward to current state.

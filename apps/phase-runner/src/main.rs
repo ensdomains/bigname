@@ -345,13 +345,10 @@ async fn main() -> Result<()> {
             database_url,
             chain_id,
             ancestor,
-            options,
         } => {
             let database = RunnerDatabase::connect(&database_url, 2).await?;
-            let outcome = phase_runner::rewind::rewind_to_ancestor_with(
-                &database, &chain_id, ancestor, options,
-            )
-            .await?;
+            let outcome =
+                phase_runner::rewind::rewind_to_ancestor(&database, &chain_id, ancestor).await?;
             tracing::info!(
                 chain_id,
                 previous_block = outcome.previous.number,

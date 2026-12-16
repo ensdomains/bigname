@@ -243,9 +243,6 @@ fn reply(call: &Value) -> Result<Value> {
 pub struct OwnedChild {
     child: Child,
     pub log: PathBuf,
-    /// The child's stderr alone, when it was started with `start_split`; otherwise stderr shares
-    /// `log` with stdout.
-    pub stderr_log: Option<PathBuf>,
     status: Option<ExitStatus>,
 }
 
@@ -262,32 +259,6 @@ impl OwnedChild {
         let owned = Self {
             child,
             log,
-            stderr_log: None,
-            status: None,
-        };
-        eprintln!(
-            "owned {label} pid {}: {}",
-            owned.child.id(),
-            owned.log.display()
-        );
-        Ok(owned)
-    }
-
-    /// Starts `command` with its stdout in `<label>.log` and its stderr alone in
-    /// `<label>.stderr.log`.
-    pub fn start_split(mut command: Command, directory: &Path, label: &str) -> Result<Self> {
-        let log = directory.join(format!("{label}.log"));
-        let stderr_log = directory.join(format!("{label}.stderr.log"));
-        let child = command
-            .stdin(Stdio::null())
-            .stdout(File::create(&log)?)
-            .stderr(File::create(&stderr_log)?)
-            .spawn()
-            .with_context(|| format!("failed to start {label}"))?;
-        let owned = Self {
-            child,
-            log,
-            stderr_log: Some(stderr_log),
             status: None,
         };
         eprintln!(
@@ -310,15 +281,8 @@ impl OwnedChild {
         while self.running()? {
             ensure!(
                 Instant::now() < until,
-                "child did not exit; last 40 lines of {}:\n{}",
-                self.log.display(),
-                fs::read_to_string(&self.log).map_or_else(
-                    |error| format!("<unreadable: {error}>"),
-                    |log| {
-                        let lines = log.lines().collect::<Vec<_>>();
-                        lines[lines.len().saturating_sub(40)..].join("\n")
-                    },
-                )
+                "child did not exit; see {}",
+                self.log.display()
             );
             tokio::time::sleep(POLL).await;
         }

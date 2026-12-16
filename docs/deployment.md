@@ -1312,22 +1312,10 @@ Project Follow work, whose RPC configuration is
 `--hydration-rpc CHAIN=HTTP_URL`). `phase-runner rewind` moves the
 published latest marker to an exact stored readable ancestor and uses normal
 head publication to orphan the suffix, clear affected divergence observations,
-and stamp downstream redo. It refuses while an Interpret redo is in progress
-and discovered resolver edges announced at or above the redo's start were
-retired by this or an earlier redo and not restored: the replacement blocks
-would be loaded with a watch filter missing the edges that redo's preparation
-retired and has not yet restored. The refusal names the first ten of those
-resolvers and counts the rest. Let the redo finish, then rewind.
-`--accept-unfetched-discovered-logs` rewinds anyway and prints each resolver it
-proceeds over to stderr before it publishes the new head. The logs those
-resolvers emit in the reloaded blocks are not fetched until an Ingest redo run
-after Interpret has completed the redo covers those blocks. When the rewind is
-needed because a pending required Ingest redo cannot complete without it, that
-Ingest redo runs first and does not repair them, so schedule an Ingest redo
-over those blocks after Interpret completes. If the rewind makes the end of an
-uncompleted required Ingest redo unreadable, the next supervised run first uses
-Live intake to publish the winning suffix and then repeats the pending command
-prefix and source instruction. When
+and stamp downstream redo. If the rewind makes the end of an uncompleted
+required Ingest redo unreadable, the next supervised run first uses Live intake
+to publish the winning suffix and then repeats the pending command prefix and
+source instruction. When
 finite Ingest was interrupted before it recorded a handoff, that recovery-only
 Live pass anchors at the published readable ancestor.
 
