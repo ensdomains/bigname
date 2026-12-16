@@ -1758,8 +1758,9 @@ After successful repair, retry the original rewind. Do not clear redo markers,
 edit cursors, or lower the range end to force it through. Required Ingest work
 keeps its documented Live recovery path when rewind moves its end above the
 readable head; this refusal applies to operator Ingest redo. If rewind reports
-resolver edges retired by this or an earlier Interpret redo and not restored,
-let that redo finish first: rerun the reported `phase-runner redo` command for
+resolver edges, announced at or above an Interpret redo's start, that this or
+an earlier redo retired and did not restore (it names the first ten and counts
+the rest), let that redo finish first: rerun the reported `phase-runner redo` command for
 an operator redo, or run the supervised runner until Interpret completes a
 required one and stop it. Then retry the rewind. The rewind refuses meanwhile
 because the replacement blocks would be loaded with a watch filter missing the

@@ -1313,10 +1313,11 @@ Project Follow work, whose RPC configuration is
 published latest marker to an exact stored readable ancestor and uses normal
 head publication to orphan the suffix, clear affected divergence observations,
 and stamp downstream redo. It refuses while an Interpret redo is in progress
-and discovered resolver edges in its range were retired by this or an earlier
-redo and not restored: the replacement blocks would be loaded with a watch
-filter missing the edges that redo's preparation retired and has not yet
-restored. The refusal names those resolvers. Let the redo finish, then rewind.
+and discovered resolver edges announced at or above the redo's start were
+retired by this or an earlier redo and not restored: the replacement blocks
+would be loaded with a watch filter missing the edges that redo's preparation
+retired and has not yet restored. The refusal names the first ten of those
+resolvers and counts the rest. Let the redo finish, then rewind.
 `--accept-unfetched-discovered-logs` rewinds anyway and prints each resolver it
 proceeds over to stderr before it publishes the new head. The logs those
 resolvers emit in the reloaded blocks are not fetched until an Ingest redo run

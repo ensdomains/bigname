@@ -1485,8 +1485,10 @@ async fn deprecated_manifest_id(pool: &sqlx::PgPool) -> Result<i64> {
 }
 
 /// Resolver C: an edge at 320, which the redo's preparation retires, and a live open edge from
-/// block 10, below the redo's range, both under the active `ens_v2_resolver_l1` manifest. The
-/// filter carries the live edge over C's blocks, so C is never named.
+/// block 10, below the redo's range, both under the active `ens_v2_resolver_l1` manifest. C has
+/// no address row, so the watch filter carries neither edge; C is never named because the
+/// guard's twin rule excuses it: the live edge is under the same active manifest, starts at or
+/// below every ancestor used, and stays open.
 async fn seed_covered_resolver(pool: &sqlx::PgPool) -> Result<String> {
     let manifest = active_manifest_id(pool, "ens_v2_resolver_l1").await?;
     let covered = seed_edge(pool, None, (320, None), Some(manifest), false).await?;
