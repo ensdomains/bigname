@@ -259,6 +259,63 @@ fn require_no_stopped_chain(child: &OwnedChild) -> Result<()> {
     Ok(())
 }
 
+/// Waits until a supervised run has logged its metrics listener's address. The run registers its
+/// stop signals (`shutdown::cancel_on_signal`) before it starts the listener, so from then on a
+/// SIGINT stops it cleanly instead of killing it with the default disposition.
+async fn wait_until_started(child: &mut OwnedChild) -> Result<()> {
+    let until = Instant::now() + DEADLINE;
+    loop {
+        // Read the exit before the log, so a child that logged and then exited is seen.
+        let running = child.running()?;
+        if fs::read_to_string(&child.log)?.contains("metrics_bind_addr") {
+            return Ok(());
+        }
+        ensure!(
+            running,
+            "the run exited before it started: {}",
+            child_evidence(child, None)
+        );
+        ensure!(
+            Instant::now() < until,
+            "the run did not start its metrics listener within {DEADLINE:?}: {}",
+            child_evidence(child, None)
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Waits for a redo child to exit for as long as its chain makes progress. It fails only when no
+/// phase row of the chain has changed for `DEADLINE` while the child still runs.
+async fn wait_while_progressing(
+    fixture: &mut Fixture,
+    index: usize,
+) -> Result<std::process::ExitStatus> {
+    let mut last_change: Option<String> = None;
+    let mut since = Instant::now();
+    loop {
+        if !fixture.children[index].running()? {
+            return fixture.children[index].wait().await;
+        }
+        let change: Option<String> = sqlx::query_scalar(
+            "SELECT max(updated_at)::text FROM bigname_phase.chain_phase_state
+             WHERE chain_id = $1",
+        )
+        .bind(CHAIN)
+        .fetch_one(fixture.database.pool())
+        .await?;
+        if change != last_change {
+            last_change = change;
+            since = Instant::now();
+        }
+        ensure!(
+            since.elapsed() < DEADLINE,
+            "the redo changed no phase row for {DEADLINE:?} and did not exit: {}",
+            child_evidence(&fixture.children[index], None)
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
 /// How many trailing log lines a failure message carries.
 const LOG_TAIL_LINES: usize = 40;
 
@@ -389,6 +446,9 @@ async fn complete_setup(fixture: &mut Fixture) -> Result<()> {
 async fn derive_to_head(fixture: &mut Fixture, label: &'static str) -> Result<()> {
     fixture.rpc.stage(label);
     let downstream = fixture.start(label, "run", &[])?;
+    // The work may already be done, so the loop below can end at once. The SIGINT that follows
+    // must not reach the child before it has registered its stop signals.
+    wait_until_started(&mut fixture.children[downstream]).await?;
     let until = Instant::now() + DEADLINE;
     loop {
         let done: i64 = sqlx::query_scalar(
@@ -1067,8 +1127,10 @@ async fn interrupted_interpret_scenario(fixture: &mut Fixture) -> Result<()> {
     .await?;
 
     fixture.rpc.stage("finish-interpret-redo");
+    // The finish runs the remaining Interpret batches, then the Project redo the completion
+    // stamps from 64, which is below the undo journal and so a rebuild from block 0.
     let finish = fixture.start("finish-interpret-redo", "redo", &INTERPRET_REDO_ARGS)?;
-    let status = fixture.children[finish].wait().await?;
+    let status = wait_while_progressing(fixture, finish).await?;
     ensure!(
         status.success(),
         "the interrupted Interpret redo did not finish: {}",
@@ -1405,7 +1467,7 @@ async fn active_manifest_id(pool: &sqlx::PgPool, family: &str) -> Result<i64> {
 /// A deprecated copy of the active Sepolia `ens_v2_resolver_l1` manifest row, as version 999.
 async fn deprecated_manifest_id(pool: &sqlx::PgPool) -> Result<i64> {
     let active = active_manifest_id(pool, "ens_v2_resolver_l1").await?;
-    Ok(sqlx::query_scalar(
+    sqlx::query_scalar(
         "INSERT INTO bigname_phase.manifest_versions (
              manifest_version, namespace, source_family, chain_id, deployment_label,
              rollout_status, normalizer_version, file_path, manifest_payload
@@ -1419,7 +1481,7 @@ async fn deprecated_manifest_id(pool: &sqlx::PgPool) -> Result<i64> {
     .bind(active)
     .fetch_one(pool)
     .await
-    .context("prerequisite: copy the resolver manifest as a deprecated version")?)
+    .context("prerequisite: copy the resolver manifest as a deprecated version")
 }
 
 /// Resolver C: an edge at 320, which the redo's preparation retires, and a live open edge from

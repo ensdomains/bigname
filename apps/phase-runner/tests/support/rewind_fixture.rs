@@ -310,8 +310,15 @@ impl OwnedChild {
         while self.running()? {
             ensure!(
                 Instant::now() < until,
-                "child did not exit; see {}",
-                self.log.display()
+                "child did not exit; last 40 lines of {}:\n{}",
+                self.log.display(),
+                fs::read_to_string(&self.log).map_or_else(
+                    |error| format!("<unreadable: {error}>"),
+                    |log| {
+                        let lines = log.lines().collect::<Vec<_>>();
+                        lines[lines.len().saturating_sub(40)..].join("\n")
+                    },
+                )
             );
             tokio::time::sleep(POLL).await;
         }
