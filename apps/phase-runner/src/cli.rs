@@ -307,10 +307,11 @@ struct RewindArgs {
     #[arg(long)]
     ancestor_hash: String,
 
-    /// Rewind even though an Interpret redo in progress has retired discovered resolver edges it
-    /// has not restored yet. Off by default. The logs those resolvers emit in the reloaded blocks
-    /// are then not fetched until an Ingest redo covers those blocks; the rewind prints each
-    /// resolver it proceeds over.
+    /// Rewind even though discovered resolver edges in the range of the Interpret redo in progress
+    /// were retired by this or an earlier redo and not restored. Off by default. The logs those
+    /// resolvers emit in the reloaded blocks are not fetched until an Ingest redo run after
+    /// Interpret has completed the redo covers those blocks. The rewind prints each resolver it
+    /// proceeds over to stderr before it publishes the new head.
     #[arg(long)]
     accept_unfetched_discovered_logs: bool,
 }

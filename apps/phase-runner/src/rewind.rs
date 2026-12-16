@@ -13,16 +13,23 @@ use crate::{
 /// The command-line flag that accepts a rewind over retired, unrestored resolver edges.
 pub const ACCEPT_UNFETCHED_DISCOVERED_LOGS_FLAG: &str = "--accept-unfetched-discovered-logs";
 
+/// What the override costs, as the refusal, the flag's help and the listing state it.
+const UNFETCHED_COST: &str = "the logs those resolvers emit in the reloaded blocks are not \
+                              fetched until an Ingest redo run after Interpret has completed the \
+                              redo covers those blocks";
+
 /// What a rewind accepts beyond its ordinary checks.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RewindOptions {
-    /// Rewind even though an Interpret redo in progress has retired discovered resolver edges it
-    /// has not restored. The logs those resolvers emit in the reloaded blocks are then not
-    /// fetched until an Ingest redo covers those blocks.
+    /// Rewind even though discovered resolver edges in the range of the Interpret redo in
+    /// progress were retired by this or an earlier redo and not restored: the logs those
+    /// resolvers emit in the reloaded blocks are not fetched until an Ingest redo run after
+    /// Interpret has completed the redo covers those blocks.
     pub accept_unfetched_discovered_logs: bool,
 }
 
-/// A discovered resolver whose edge an Interpret redo in progress retired and has not restored.
+/// A discovered resolver whose edge in the Interpret redo's range was retired by this or an
+/// earlier redo and not restored.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RetiredResolver {
     pub contract_instance_id: String,
@@ -388,7 +395,11 @@ async fn require_no_unrestored_interpret_edges(
             },
         )
         .collect::<Vec<_>>();
-    if retired.is_empty() || options.accept_unfetched_discovered_logs {
+    if retired.is_empty() {
+        return Ok(retired);
+    }
+    if options.accept_unfetched_discovered_logs {
+        list_accepted_unfetched(chain_id, ancestor, &retired);
         return Ok(retired);
     }
     let progress = current.map_or_else(
@@ -416,14 +427,37 @@ async fn require_no_unrestored_interpret_edges(
     }
     Err(RunnerError::data_integrity(format!(
         "cannot rewind chain {chain_id} to ancestor block {ancestor}: Interpret redo \
-         {from}..{to} is in progress ({progress}) and has retired the edges of {count} discovered \
-         resolver(s) without restoring them yet ({listed}), so the replacement blocks would be \
-         loaded with a watch filter missing them; let the redo finish ({finish}), then retry the \
-         rewind. To rewind anyway, add {ACCEPT_UNFETCHED_DISCOVERED_LOGS_FLAG}: the logs these \
-         resolvers emit in the reloaded blocks above {ancestor} are then not fetched until an \
-         Ingest redo covers those blocks",
+         {from}..{to} is in progress ({progress}), and the edges of {count} discovered \
+         resolver(s) in its range were retired by this or an earlier redo and not restored \
+         ({listed}), so the replacement blocks would be loaded with a watch filter missing them; \
+         let the redo finish ({finish}), then retry the rewind. To rewind anyway, add \
+         {ACCEPT_UNFETCHED_DISCOVERED_LOGS_FLAG}: {UNFETCHED_COST}",
         count = retired.len()
     )))
+}
+
+/// Prints every resolver the override proceeds over, before the rewind publishes anything. The
+/// lines go to stderr unconditionally, so no log filter can hide them, and to the log as well.
+fn list_accepted_unfetched(chain_id: &str, ancestor: i64, retired: &[RetiredResolver]) {
+    for resolver in retired {
+        let resolver_text = describe_retired(resolver);
+        eprintln!(
+            "rewind of chain {chain_id} to ancestor block {ancestor} proceeds with \
+             {ACCEPT_UNFETCHED_DISCOVERED_LOGS_FLAG} over discovered resolver {resolver_text}: its \
+             edge was retired by this or an earlier Interpret redo and not restored, and \
+             {UNFETCHED_COST}"
+        );
+        tracing::warn!(
+            chain_id,
+            contract_instance_id = resolver.contract_instance_id,
+            address = resolver.address.as_deref().unwrap_or("unknown"),
+            announced_block = resolver.announced_block,
+            ancestor_block = ancestor,
+            "rewind proceeds with {ACCEPT_UNFETCHED_DISCOVERED_LOGS_FLAG} over a discovered \
+             resolver whose edge was retired by this or an earlier Interpret redo and not \
+             restored; {UNFETCHED_COST}"
+        );
+    }
 }
 
 fn describe_retired(resolver: &RetiredResolver) -> String {

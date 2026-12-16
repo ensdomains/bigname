@@ -352,19 +352,6 @@ async fn main() -> Result<()> {
                 &database, &chain_id, ancestor, options,
             )
             .await?;
-            for resolver in &outcome.accepted_unfetched {
-                tracing::warn!(
-                    chain_id,
-                    contract_instance_id = resolver.contract_instance_id,
-                    address = resolver.address.as_deref().unwrap_or("unknown"),
-                    announced_block = resolver.announced_block,
-                    ancestor_block = outcome.ancestor.number,
-                    "rewound with {}: this discovered resolver's edge was retired by an \
-                     Interpret redo in progress, so its logs in the reloaded blocks are not \
-                     fetched until an Ingest redo covers them",
-                    phase_runner::rewind::ACCEPT_UNFETCHED_DISCOVERED_LOGS_FLAG
-                );
-            }
             tracing::info!(
                 chain_id,
                 previous_block = outcome.previous.number,
