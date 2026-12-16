@@ -810,15 +810,19 @@ failure, not a data error. The provider retries it with backoff, as it does a
 failed connection, a rate limit or a provider's "no available upstreams"
 answer, and the runner restarts the phase when those retries run out, so it
 never stops the chain. A cut can depend on the answer's size, such as a
-gateway's size or time limit. So once its retries run out, a cut read falls
-back to a smaller one:
+gateway's size or time limit. So once their retries run out, three reads
+fall back to a smaller one:
 
 - A JSON-RPC batch is sent again as single calls.
-- A block receipt lookup reads per-transaction receipts, within the usual
-  limit.
+- A block receipt lookup reads per-transaction receipts, for a block of at
+  most 256 transactions.
 - A wide-range log prefetch reads the window's own range instead.
 
-Other transient errors are retried only.
+Other reads have no smaller form. A cut one is retried, and the phase
+restarted, until the provider answers. They include Verify's range log read,
+a window-sized log read, a single call, and the head fetch. A block receipt
+lookup over 256 transactions is retried the same way. Other transient errors
+are retried only, without a fallback.
 
 The phase runner persists exact per-source and per-phase block-hash cursors.
 Historical work is an explicit finite `ingest`, `interpret`, `project`, or
