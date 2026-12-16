@@ -77,6 +77,9 @@ pub(crate) enum Tamper {
     CutBatchBodies,
     /// Every `eth_getBlockReceipts` response is cut part-way through its body.
     CutBlockReceiptsBodies,
+    /// Every range log query over more than 256 blocks, such as a prefetch, is cut part-way
+    /// through its body. Narrower range queries are answered.
+    CutWideLogBodies,
 }
 
 impl Tamper {
@@ -84,6 +87,12 @@ impl Tamper {
         match self {
             Self::CutBatchBodies => request.is_array(),
             Self::CutBlockReceiptsBodies => request["method"] == "eth_getBlockReceipts",
+            Self::CutWideLogBodies => {
+                let bound = |key: &str| request["params"][0][key].as_str().and_then(parse_quantity);
+                request["method"] == "eth_getLogs"
+                    && matches!((bound("fromBlock"), bound("toBlock")),
+                        (Some(from), Some(to)) if to - from >= 256)
+            }
             _ => false,
         }
     }

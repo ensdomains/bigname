@@ -84,6 +84,13 @@ impl RangeLogCache {
     }
 }
 
+#[cfg(test)]
+impl RangeLogCache {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
+    }
+}
+
 /// Consults and fills the cache for one batch's provider.
 pub(crate) struct Prefetcher<'a> {
     cache: &'a Mutex<RangeLogCache>,
