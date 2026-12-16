@@ -291,7 +291,9 @@ async fn observe_cancellation(child: &mut OwnedChild, gate: &Gate) -> Result<()>
     Ok(())
 }
 
-async fn scenario(fixture: &mut Fixture) -> Result<()> {
+/// Runs ordinary Ingest to the fixture head through a SIGINT at its final window, leaving every
+/// downstream phase idle.
+async fn complete_setup(fixture: &mut Fixture) -> Result<()> {
     fixture
         .initialize()
         .await
@@ -331,7 +333,51 @@ async fn scenario(fixture: &mut Fixture) -> Result<()> {
             "setup started downstream phase {name}"
         );
     }
+    Ok(())
+}
 
+/// Runs the supervised runner until Interpret and Project stand completed at the fixture head with
+/// no redo, then stops it.
+async fn derive_to_head(fixture: &mut Fixture, label: &'static str) -> Result<()> {
+    fixture.rpc.stage(label);
+    let downstream = fixture.start(label, "run", &[])?;
+    let until = Instant::now() + DEADLINE;
+    loop {
+        let done: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM bigname_phase.chain_phase_state
+            WHERE chain_id = $1 AND phase_name IN ('interpret', 'project')
+            AND current_block_number = $2 AND NOT redo_in_progress",
+        )
+        .bind(CHAIN)
+        .bind(HEAD)
+        .fetch_one(fixture.database.pool())
+        .await?;
+        if done == 2 {
+            break;
+        }
+        ensure!(
+            fixture.children[downstream].running()?,
+            "ordinary downstream run exited before processing suffix"
+        );
+        // A chain that stops leaves the runner up, so the stop's log line is the signal.
+        require_no_stopped_chain(&fixture.children[downstream])?;
+        ensure!(
+            Instant::now() < until,
+            "ordinary downstream processing did not finish"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+    fixture.children[downstream].interrupt().await?;
+    ensure!(
+        fixture.children[downstream].wait().await?.success(),
+        "downstream run did not stop cleanly"
+    );
+    require_no_stopped_chain(&fixture.children[downstream])?;
+    no_writer_sessions(fixture.database.pool(), &fixture.reader_role).await
+}
+
+async fn scenario(fixture: &mut Fixture) -> Result<()> {
+    complete_setup(fixture).await?;
     let redo_args = [
         "--phase",
         "ingest",
@@ -435,41 +481,7 @@ async fn scenario(fixture: &mut Fixture) -> Result<()> {
         phase(&repaired, "ingest")?["redo_in_progress"] == false,
         "repair retained Ingest work"
     );
-    fixture.rpc.stage("downstream");
-    let downstream = fixture.start("downstream", "run", &[])?;
-    let until = Instant::now() + DEADLINE;
-    loop {
-        let done: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM bigname_phase.chain_phase_state
-            WHERE chain_id = $1 AND phase_name IN ('interpret', 'project')
-            AND current_block_number = $2 AND NOT redo_in_progress",
-        )
-        .bind(CHAIN)
-        .bind(HEAD)
-        .fetch_one(fixture.database.pool())
-        .await?;
-        if done == 2 {
-            break;
-        }
-        ensure!(
-            fixture.children[downstream].running()?,
-            "ordinary downstream run exited before processing suffix"
-        );
-        // A chain that stops leaves the runner up, so the stop's log line is the signal.
-        require_no_stopped_chain(&fixture.children[downstream])?;
-        ensure!(
-            Instant::now() < until,
-            "ordinary downstream processing did not finish"
-        );
-        tokio::time::sleep(POLL).await;
-    }
-    fixture.children[downstream].interrupt().await?;
-    ensure!(
-        fixture.children[downstream].wait().await?.success(),
-        "downstream run did not stop cleanly"
-    );
-    require_no_stopped_chain(&fixture.children[downstream])?;
-    no_writer_sessions(fixture.database.pool(), &fixture.reader_role).await?;
+    derive_to_head(fixture, "downstream").await?;
     let resolved = snapshot(
         fixture.database.pool(),
         &fixture.directory,
@@ -568,4 +580,567 @@ async fn ordinary_ingest_checkpoint_refuses_end_orphaning_rewind_then_repairs() 
         (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
         (Ok(()), Ok(())) => Ok(()),
     }
+}
+
+/// Holds an Interpret redo after its first checkpoint: once the Interpret row records a redo
+/// checkpoint, every later write to that row fails, so the redo stops with the checkpoint and its
+/// first batch's writes and records nothing after them.
+const HOLD_AFTER_FIRST_CHECKPOINT: &str = "
+    CREATE FUNCTION bigname_phase.hold_interpret_redo() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    BEGIN
+        RAISE EXCEPTION 'Interpret redo held';
+    END
+    $$;
+    CREATE TRIGGER hold_interpret_redo
+    BEFORE UPDATE ON bigname_phase.chain_phase_state
+    FOR EACH ROW
+    WHEN (OLD.phase_name = 'interpret' AND OLD.redo_in_progress
+          AND OLD.redo_current_block_number IS NOT NULL)
+    EXECUTE FUNCTION bigname_phase.hold_interpret_redo();";
+
+/// Opens the window between a batch's commit and its checkpoint: the write that would record an
+/// Interpret redo's first checkpoint fails, so the first batch's writes, its preparation included,
+/// are committed while the row keeps no checkpoint.
+const HOLD_FIRST_CHECKPOINT: &str = "
+    CREATE FUNCTION bigname_phase.hold_interpret_redo() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    BEGIN
+        RAISE EXCEPTION 'Interpret redo held';
+    END
+    $$;
+    CREATE TRIGGER hold_interpret_redo
+    BEFORE UPDATE ON bigname_phase.chain_phase_state
+    FOR EACH ROW
+    WHEN (OLD.phase_name = 'interpret' AND OLD.redo_in_progress
+          AND OLD.redo_current_block_number IS NULL
+          AND NEW.redo_current_block_number IS NOT NULL)
+    EXECUTE FUNCTION bigname_phase.hold_interpret_redo();";
+
+const RELEASE_INTERPRET_REDO: &str = "
+    DROP TRIGGER hold_interpret_redo ON bigname_phase.chain_phase_state;
+    DROP FUNCTION bigname_phase.hold_interpret_redo();";
+
+/// The operator Interpret redo both scenarios hold: from block 64, so an edge announced below it
+/// is outside its range, in 128-block batches.
+const INTERPRET_REDO_ARGS: [&str; 8] = [
+    "--phase",
+    "interpret",
+    "--from-block",
+    "64",
+    "--to-block",
+    "511",
+    "--interpret-blocks-per-batch",
+    "128",
+];
+
+const ACCEPT_FLAG: &str = "--accept-unfetched-discovered-logs";
+
+/// The Interpret redo checkpoint, when an Interpret redo is in progress and has recorded one.
+async fn interpret_redo_checkpoint(pool: &sqlx::PgPool) -> Result<Option<i64>> {
+    let checkpoint: Option<Option<i64>> = sqlx::query_scalar(
+        "SELECT redo_current_block_number FROM bigname_phase.chain_phase_state
+         WHERE chain_id = $1 AND phase_name = 'interpret' AND redo_in_progress",
+    )
+    .bind(CHAIN)
+    .fetch_optional(pool)
+    .await?;
+    Ok(checkpoint.flatten())
+}
+
+/// Seeds a resolver discovery edge announced at `block`, on the readable path, towards `target`
+/// or towards a new contract instance, and returns the target instance id. The fixture's node
+/// serves no logs, so no Interpret batch re-stages it: once a redo's preparation retires it, it
+/// stays retired.
+async fn seed_resolver_edge(
+    pool: &sqlx::PgPool,
+    target: Option<&str>,
+    block: i64,
+) -> Result<String> {
+    let source = Uuid::new_v4().to_string();
+    let target = target.map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
+    for instance in [source.as_str(), target.as_str()] {
+        sqlx::query(
+            "INSERT INTO bigname_phase.contract_instances
+                 (contract_instance_id, chain_id, contract_kind)
+             VALUES ($1::uuid, $2, 'contract')
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(instance)
+        .bind(CHAIN)
+        .execute(pool)
+        .await
+        .context("seed contract instance")?;
+    }
+    sqlx::query(
+        "INSERT INTO bigname_phase.discovery_edges (
+             chain_id, edge_kind, from_contract_instance_id, to_contract_instance_id,
+             discovery_source, admission_basis, active_from_block_number,
+             active_from_block_hash, canonicality_state
+         ) VALUES ($1, 'resolver', $2::uuid, $3::uuid, 'Upgraded',
+                   'declared_resolver_implementation', $4, $5, 'canonical')",
+    )
+    .bind(CHAIN)
+    .bind(&source)
+    .bind(&target)
+    .bind(block)
+    .bind(hash(block))
+    .execute(pool)
+    .await
+    .context("seed resolver edge")?;
+    Ok(target)
+}
+
+/// The canonicality of every resolver edge towards `target`, by announcement block.
+async fn edge_states(pool: &sqlx::PgPool, target: &str) -> Result<Vec<(i64, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT active_from_block_number, canonicality_state::text
+         FROM bigname_phase.discovery_edges
+         WHERE chain_id = $1 AND edge_kind = 'resolver' AND to_contract_instance_id = $2::uuid
+         ORDER BY active_from_block_number",
+    )
+    .bind(CHAIN)
+    .bind(target)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Starts the operator Interpret redo under `hold`, waits until `held` reports the state the hold
+/// produces, then stops the redo and removes the hold.
+async fn hold_interpret_redo(
+    fixture: &mut Fixture,
+    label: &'static str,
+    hold: &'static str,
+    held: impl AsyncFn(&sqlx::PgPool) -> Result<bool>,
+) -> Result<()> {
+    sqlx::raw_sql(hold)
+        .execute(fixture.database.pool())
+        .await
+        .context("prerequisite: install the Interpret redo hold")?;
+    fixture.rpc.stage(label);
+    let redo = fixture.start(label, "redo", &INTERPRET_REDO_ARGS)?;
+    let until = Instant::now() + DEADLINE;
+    loop {
+        // Read the exit before the rows, so a redo that exited after reaching the state is seen.
+        let running = fixture.children[redo].running()?;
+        if held(fixture.database.pool()).await? {
+            break;
+        }
+        ensure!(
+            running,
+            "prerequisite: Interpret redo exited before the held state; see {}",
+            fixture.children[redo].log.display()
+        );
+        ensure!(
+            Instant::now() < until,
+            "prerequisite: Interpret redo did not reach the held state"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+    fixture.children[redo].terminate().await?;
+    sqlx::raw_sql(RELEASE_INTERPRET_REDO)
+        .execute(fixture.database.pool())
+        .await
+        .context("release the Interpret redo hold")?;
+    no_writer_sessions(fixture.database.pool(), &fixture.reader_role).await?;
+    fixture.rpc.require_expected_requests()
+}
+
+/// Runs `phase-runner rewind` to the fixture block `ancestor`, with `extra` arguments, and returns
+/// whether it succeeded and its lowercased log.
+async fn rewind_to(
+    fixture: &mut Fixture,
+    label: &str,
+    ancestor: i64,
+    extra: &[&str],
+) -> Result<(bool, String)> {
+    let block = ancestor.to_string();
+    let ancestor_hash = hash(ancestor);
+    let mut args = vec![
+        "--chain",
+        CHAIN,
+        "--ancestor-block",
+        block.as_str(),
+        "--ancestor-hash",
+        ancestor_hash.as_str(),
+    ];
+    args.extend_from_slice(extra);
+    let index = fixture.start(label, "rewind", &args)?;
+    let status = fixture.children[index].wait().await?;
+    no_writer_sessions(fixture.database.pool(), &fixture.reader_role).await?;
+    let log = fs::read_to_string(&fixture.children[index].log)?.to_lowercase();
+    Ok((status.success(), log))
+}
+
+/// Requires that a rewind to `ancestor` was refused for the retired edges with every `required`
+/// fragment and no `absent` one in its log, and left `before` unchanged.
+async fn require_refused(
+    fixture: &mut Fixture,
+    label: &str,
+    ancestor: i64,
+    before: &Value,
+    required: &[&str],
+    absent: &[&str],
+) -> Result<()> {
+    let (accepted, log) = rewind_to(fixture, label, ancestor, &[]).await?;
+    let after = snapshot(
+        fixture.database.pool(),
+        &fixture.directory,
+        &format!("after-{label}.json"),
+    )
+    .await?;
+    // On a build without the refusal this is the controlling failing-first assertion.
+    ensure!(
+        !accepted,
+        "{label}: rewind was accepted over retired, unrestored resolver edges; evidence in {}",
+        fixture.directory.display()
+    );
+    for fragment in required {
+        ensure!(
+            log.contains(fragment),
+            "{label}: rewind failed for another reason: missing {fragment}; see child log"
+        );
+    }
+    for fragment in absent {
+        ensure!(
+            !log.contains(fragment),
+            "{label}: refusal names {fragment}, whose edge is restored or covered"
+        );
+    }
+    ensure!(
+        before == &after,
+        "{label}: refused rewind mutated retained state"
+    );
+    Ok(())
+}
+
+/// Requires that a rewind to `ancestor` published it, advanced the epoch once, left the raw facts
+/// as they were and stamped Interpret and Project from the block above it.
+fn require_rewound(before: &Value, after: &Value, ancestor: i64, from: i64) -> Result<()> {
+    require_heads(after, ancestor)?;
+    let old_epoch = before["chain_heads"][0]["lineage_orphaning_epoch"]
+        .as_i64()
+        .context("epoch absent")?;
+    ensure!(
+        after["chain_heads"][0]["lineage_orphaning_epoch"] == old_epoch + 1,
+        "orphaning epoch did not advance once"
+    );
+    for table in [
+        "chain_header_audit",
+        "raw_transactions",
+        "raw_receipts",
+        "raw_logs",
+    ] {
+        ensure!(
+            before[table] == after[table],
+            "rewind changed immutable {table}"
+        );
+    }
+    for name in ["interpret", "project"] {
+        let row = phase(after, name)?;
+        ensure!(
+            row["redo_in_progress"] == true
+                && row["redo_from_block_number"] == from
+                && row["redo_to_block_number"] == HEAD
+                && row["redo_current_block_number"].is_null(),
+            "rewind did not stamp the {name} suffix from {from}: {row}"
+        );
+    }
+    Ok(())
+}
+
+/// Runs a rewind to `ancestor` that must be accepted, with `extra` arguments, and requires its
+/// published state. Returns the snapshot after it and its lowercased log.
+async fn require_accepted(
+    fixture: &mut Fixture,
+    label: &str,
+    ancestor: i64,
+    extra: &[&str],
+    before: &Value,
+) -> Result<(Value, String)> {
+    let (accepted, log) = rewind_to(fixture, label, ancestor, extra).await?;
+    ensure!(
+        accepted,
+        "{label}: rewind to {ancestor} was refused; see child log"
+    );
+    let after = snapshot(
+        fixture.database.pool(),
+        &fixture.directory,
+        &format!("after-{label}.json"),
+    )
+    .await?;
+    require_rewound(before, &after, ancestor, ancestor + 1)?;
+    Ok((after, log))
+}
+
+/// An operator Interpret redo from block 64, stopped after its first checkpoint. Its preparation
+/// retired the edges of two seeded resolvers: one announced at 300 with no other edge, and one
+/// announced at 320 whose instance keeps a live edge from block 10, below the redo's range.
+///
+/// Rewinds to 128 and to 480 are refused, name the first resolver and not the second, and change
+/// nothing. Once the redo has finished, rewinds to 400, 350 and 128 are accepted: the stamped
+/// Interpret redos they leave have no retired edge in their ranges. The rewind to 128 leaves a
+/// stamped redo over 129..511, whose range holds the first resolver's edge, retired for good by
+/// the completed redo, so a rewind to 100 is refused until it is run with the override flag, which
+/// then proceeds and prints that resolver.
+async fn interrupted_interpret_scenario(fixture: &mut Fixture) -> Result<()> {
+    complete_setup(fixture).await?;
+    derive_to_head(fixture, "derive-before-interpret-redo").await?;
+    let pool = fixture.database.pool().clone();
+    let retired = seed_resolver_edge(&pool, None, 300).await?;
+    let covered = seed_resolver_edge(&pool, None, 320).await?;
+    seed_resolver_edge(&pool, Some(&covered), 10).await?;
+
+    hold_interpret_redo(
+        fixture,
+        "interrupted-interpret-redo",
+        HOLD_AFTER_FIRST_CHECKPOINT,
+        async |pool: &sqlx::PgPool| -> Result<bool> {
+            Ok(interpret_redo_checkpoint(pool).await?.is_some())
+        },
+    )
+    .await?;
+    let before = snapshot(&pool, &fixture.directory, "before-interpret-refusal.json").await?;
+    require_heads(&before, HEAD)?;
+    let interpret = phase(&before, "interpret")?;
+    ensure!(
+        interpret["redo_in_progress"] == true
+            && interpret["redo_from_block_number"] == 64
+            && interpret["redo_to_block_number"] == HEAD
+            && interpret["redo_current_block_number"]
+                .as_i64()
+                .is_some_and(|checkpoint| checkpoint < HEAD)
+            && !interpret["last_error"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("required downstream redo"),
+        "prerequisite: operator Interpret redo has no non-final checkpoint: {interpret}"
+    );
+    ensure!(
+        edge_states(&pool, &retired).await? == [(300, "orphaned".to_owned())],
+        "prerequisite: the redo's preparation did not retire the edge announced at 300"
+    );
+    ensure!(
+        edge_states(&pool, &covered).await?
+            == [(10, "canonical".to_owned()), (320, "orphaned".to_owned())],
+        "prerequisite: the covered resolver lost its edge below the redo's range"
+    );
+
+    let operator_refusal = [
+        "interpret redo 64..511 is in progress",
+        "stopped at block",
+        retired.as_str(),
+        "from block 300",
+        "watch filter",
+        "let the redo finish",
+        "redo --chain ethereum-sepolia --phase interpret --from-block 64 --to-block 511",
+        ACCEPT_FLAG,
+    ];
+    require_refused(
+        fixture,
+        "interpret-rewind-refusal",
+        ANCESTOR,
+        &before,
+        &[
+            operator_refusal.as_slice(),
+            ["ancestor block 128"].as_slice(),
+        ]
+        .concat(),
+        &[covered.as_str()],
+    )
+    .await?;
+    require_refused(
+        fixture,
+        "rewind-above-retired-announcement",
+        480,
+        &before,
+        &[
+            operator_refusal.as_slice(),
+            ["ancestor block 480"].as_slice(),
+        ]
+        .concat(),
+        &[covered.as_str()],
+    )
+    .await?;
+
+    fixture.rpc.stage("finish-interpret-redo");
+    let finish = fixture.start("finish-interpret-redo", "redo", &INTERPRET_REDO_ARGS)?;
+    ensure!(
+        fixture.children[finish].wait().await?.success(),
+        "the interrupted Interpret redo did not finish"
+    );
+    no_writer_sessions(&pool, &fixture.reader_role).await?;
+    derive_to_head(fixture, "derive-after-interpret-redo").await?;
+    let finished = snapshot(
+        &pool,
+        &fixture.directory,
+        "before-rewind-after-interpret-redo.json",
+    )
+    .await?;
+    require_heads(&finished, HEAD)?;
+    ensure!(
+        phase(&finished, "interpret")?["redo_in_progress"] == false,
+        "the finished Interpret redo is still in progress"
+    );
+    ensure!(
+        edge_states(&pool, &retired).await? == [(300, "orphaned".to_owned())],
+        "prerequisite: the completed redo restored an edge the fixture has no log for"
+    );
+
+    let (at_400, _) =
+        require_accepted(fixture, "rewind-after-interpret-redo", 400, &[], &finished).await?;
+    let (at_350, _) =
+        require_accepted(fixture, "rewind-over-stamped-redo", 350, &[], &at_400).await?;
+    let (at_128, _) =
+        require_accepted(fixture, "rewind-below-stamped-redo", ANCESTOR, &[], &at_350).await?;
+
+    require_refused(
+        fixture,
+        "rewind-over-stale-retired-edge",
+        100,
+        &at_128,
+        &[
+            "interpret redo 129..511 is in progress",
+            "no checkpoint recorded yet",
+            "ancestor block 100",
+            retired.as_str(),
+            "from block 300",
+            "watch filter",
+            "let the redo finish",
+            "phase-runner run",
+            ACCEPT_FLAG,
+        ],
+        &[covered.as_str()],
+    )
+    .await?;
+    let (_, log) = require_accepted(
+        fixture,
+        "rewind-accepting-unfetched-logs",
+        100,
+        &[ACCEPT_FLAG],
+        &at_128,
+    )
+    .await?;
+    for fragment in [retired.as_str(), "300", ACCEPT_FLAG] {
+        ensure!(
+            log.contains(fragment),
+            "the accepted rewind did not print {fragment} for the resolver it proceeded over"
+        );
+    }
+    ensure!(
+        !log.contains(covered.as_str()),
+        "the accepted rewind printed a resolver whose edge is covered"
+    );
+    fixture.rpc.require_expected_requests()?;
+    save(
+        &fixture.directory,
+        "result.json",
+        &json!({"interrupted_interpret_refusal_then_rewinds": "passed"}),
+    )
+}
+
+/// The first batch of an operator Interpret redo commits, preparation included, and the write of
+/// its first checkpoint fails. The row keeps no checkpoint, and the rewind is refused all the
+/// same, because the retired edge is in `discovery_edges`.
+async fn uncheckpointed_interpret_scenario(fixture: &mut Fixture) -> Result<()> {
+    complete_setup(fixture).await?;
+    derive_to_head(fixture, "derive-before-interpret-redo").await?;
+    let pool = fixture.database.pool().clone();
+    let retired = seed_resolver_edge(&pool, None, 300).await?;
+    let probe = retired.clone();
+    hold_interpret_redo(
+        fixture,
+        "uncheckpointed-interpret-redo",
+        HOLD_FIRST_CHECKPOINT,
+        async move |pool: &sqlx::PgPool| -> Result<bool> {
+            Ok(edge_states(pool, &probe).await? == [(300, "orphaned".to_owned())])
+        },
+    )
+    .await?;
+    let before = snapshot(
+        &pool,
+        &fixture.directory,
+        "before-uncheckpointed-refusal.json",
+    )
+    .await?;
+    let interpret = phase(&before, "interpret")?;
+    ensure!(
+        interpret["redo_in_progress"] == true
+            && interpret["redo_from_block_number"] == 64
+            && interpret["redo_current_block_number"].is_null(),
+        "prerequisite: the Interpret redo recorded a checkpoint: {interpret}"
+    );
+    require_refused(
+        fixture,
+        "uncheckpointed-interpret-rewind-refusal",
+        ANCESTOR,
+        &before,
+        &[
+            "interpret redo 64..511 is in progress",
+            "no checkpoint recorded yet",
+            "ancestor block 128",
+            retired.as_str(),
+            "from block 300",
+            "let the redo finish",
+            "redo --chain ethereum-sepolia --phase interpret --from-block 64 --to-block 511",
+        ],
+        &[],
+    )
+    .await?;
+    save(
+        &fixture.directory,
+        "result.json",
+        &json!({"uncheckpointed_interpret_refusal": "passed"}),
+    )
+}
+
+/// Runs one CLI scenario on a fresh fixture within five minutes and records its result.
+async fn run_scenario(
+    label: &str,
+    scenario: impl AsyncFnOnce(&mut Fixture) -> Result<()>,
+) -> Result<()> {
+    let mut fixture = Fixture::create().await?;
+    eprintln!("{label} evidence: {}", fixture.directory.display());
+    let result = tokio::time::timeout(std::time::Duration::from_secs(300), scenario(&mut fixture))
+        .await
+        .with_context(|| format!("{label} scenario exceeded its five-minute deadline"))
+        .and_then(|result| result);
+    let recorded = save(
+        &fixture.directory,
+        "scenario-result.json",
+        &json!({
+            "success": result.is_ok(), "error": result.as_ref().err().map(|error| format!("{error:#}"))
+        }),
+    );
+    let cleanup = fixture.cleanup().await;
+    recorded?;
+    match (result, cleanup) {
+        (Err(error), Err(cleanup)) => {
+            Err(error.context(format!("cleanup also failed: {cleanup:#}")))
+        }
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+
+#[tokio::test]
+async fn interrupted_interpret_redo_refuses_rewind_until_the_redo_finishes() -> Result<()> {
+    run_scenario(
+        "interrupted Interpret",
+        async |fixture: &mut Fixture| -> Result<()> {
+            interrupted_interpret_scenario(fixture).await
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn interpret_redo_without_a_checkpoint_still_refuses_rewind() -> Result<()> {
+    run_scenario(
+        "uncheckpointed Interpret",
+        async |fixture: &mut Fixture| -> Result<()> {
+            uncheckpointed_interpret_scenario(fixture).await
+        },
+    )
+    .await
 }
