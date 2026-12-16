@@ -671,6 +671,17 @@ async fn seed_resolver_edge(
     target: Option<&str>,
     block: i64,
 ) -> Result<String> {
+    seed_edge(pool, target, (block, None), None).await
+}
+
+/// As `seed_resolver_edge`, for the interval `from..=to` (open when `to` is `None`; a closed edge
+/// is deactivated, as a closure leaves it) under the manifest row `manifest`, if any.
+async fn seed_edge(
+    pool: &sqlx::PgPool,
+    target: Option<&str>,
+    (block, to): (i64, Option<i64>),
+    manifest: Option<i64>,
+) -> Result<String> {
     let source = Uuid::new_v4().to_string();
     let target = target.map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
     for instance in [source.as_str(), target.as_str()] {
@@ -689,16 +700,21 @@ async fn seed_resolver_edge(
     sqlx::query(
         "INSERT INTO bigname_phase.discovery_edges (
              chain_id, edge_kind, from_contract_instance_id, to_contract_instance_id,
-             discovery_source, admission_basis, active_from_block_number,
-             active_from_block_hash, canonicality_state
+             discovery_source, admission_basis, source_manifest_id,
+             active_from_block_number, active_from_block_hash,
+             active_to_block_number, active_to_block_hash, canonicality_state, deactivated_at
          ) VALUES ($1, 'resolver', $2::uuid, $3::uuid, 'Upgraded',
-                   'declared_resolver_implementation', $4, $5, 'canonical')",
+                   'declared_resolver_implementation', $6, $4, $5, $7, $8, 'canonical',
+                   CASE WHEN $7::bigint IS NULL THEN NULL ELSE now() END)",
     )
     .bind(CHAIN)
     .bind(&source)
     .bind(&target)
     .bind(block)
     .bind(hash(block))
+    .bind(manifest)
+    .bind(to)
+    .bind(to.map(hash))
     .execute(pool)
     .await
     .context("seed resolver edge")?;
@@ -727,12 +743,23 @@ async fn hold_interpret_redo(
     hold: &'static str,
     held: impl AsyncFn(&sqlx::PgPool) -> Result<bool>,
 ) -> Result<()> {
+    hold_interpret_redo_with(fixture, label, hold, &INTERPRET_REDO_ARGS, held).await
+}
+
+/// As `hold_interpret_redo`, for the redo `redo_args` names.
+async fn hold_interpret_redo_with(
+    fixture: &mut Fixture,
+    label: &'static str,
+    hold: &'static str,
+    redo_args: &[&str],
+    held: impl AsyncFn(&sqlx::PgPool) -> Result<bool>,
+) -> Result<()> {
     sqlx::raw_sql(hold)
         .execute(fixture.database.pool())
         .await
         .context("prerequisite: install the Interpret redo hold")?;
     fixture.rpc.stage(label);
-    let redo = fixture.start(label, "redo", &INTERPRET_REDO_ARGS)?;
+    let redo = fixture.start(label, "redo", redo_args)?;
     let until = Instant::now() + DEADLINE;
     loop {
         // Read the exit before the rows, so a redo that exited after reaching the state is seen.
@@ -1249,6 +1276,122 @@ async fn override_listing_scenario(fixture: &mut Fixture) -> Result<()> {
     )
 }
 
+/// An operator Interpret redo from block 250: it holds the retired edges at 300 and 320 and
+/// leaves an edge closed at 200 outside its range, so its preparation does not reopen it.
+const INTERPRET_REDO_FROM_250_ARGS: [&str; 8] = [
+    "--phase",
+    "interpret",
+    "--from-block",
+    "250",
+    "--to-block",
+    "511",
+    "--interpret-blocks-per-batch",
+    "128",
+];
+
+/// A live edge towards a retired edge's resolver that the watch filter does not carry over the
+/// retired edge's blocks above the ancestor.
+#[derive(Clone, Copy)]
+enum UncarriedTwin {
+    /// Written under another manifest, of another family: the filter keys it under that family's
+    /// topics, and not at all once that manifest is inactive.
+    OtherManifest,
+    /// Closed at block 200, above the ancestor but before the retired edge's open interval ends.
+    ClosedEarlier,
+}
+
+/// The id of the active Sepolia manifest of `family` the fixture's runs synchronized.
+async fn active_manifest_id(pool: &sqlx::PgPool, family: &str) -> Result<i64> {
+    sqlx::query_scalar(
+        "SELECT manifest_id FROM bigname_phase.manifest_versions
+         WHERE chain_id = $1 AND source_family = $2 AND rollout_status = 'active'
+         ORDER BY manifest_id DESC LIMIT 1",
+    )
+    .bind(CHAIN)
+    .bind(family)
+    .fetch_optional(pool)
+    .await?
+    .with_context(|| format!("prerequisite: no active {family} manifest was synchronized"))
+}
+
+/// An operator Interpret redo from block 250 is held after its first checkpoint. Resolver R's edge
+/// at 300 is retired, and R keeps a live edge from block 10 that the filter does not carry above
+/// the ancestor, as `twin` describes. Resolver C's edge at 320 is retired too, beside a live open
+/// edge from block 10 under the same (absent) manifest, which carries it. A rewind to 128 must be
+/// refused, name R and not C, and change nothing.
+async fn uncarried_twin_scenario(fixture: &mut Fixture, twin: UncarriedTwin) -> Result<()> {
+    complete_setup(fixture).await?;
+    derive_to_head(fixture, "derive-before-interpret-redo").await?;
+    let pool = fixture.database.pool().clone();
+    let retired = match twin {
+        UncarriedTwin::OtherManifest => {
+            let resolver = active_manifest_id(&pool, "ens_v2_resolver_l1").await?;
+            let registry = active_manifest_id(&pool, "ens_v1_registry_l1").await?;
+            let retired = seed_edge(&pool, None, (300, None), Some(resolver)).await?;
+            seed_edge(&pool, Some(&retired), (10, None), Some(registry)).await?;
+            retired
+        }
+        UncarriedTwin::ClosedEarlier => {
+            let retired = seed_resolver_edge(&pool, None, 300).await?;
+            seed_edge(&pool, Some(&retired), (10, Some(200)), None).await?;
+            retired
+        }
+    };
+    let covered = seed_resolver_edge(&pool, None, 320).await?;
+    seed_resolver_edge(&pool, Some(&covered), 10).await?;
+    hold_interpret_redo_with(
+        fixture,
+        "interrupted-interpret-redo",
+        HOLD_AFTER_FIRST_CHECKPOINT,
+        &INTERPRET_REDO_FROM_250_ARGS,
+        async |pool: &sqlx::PgPool| -> Result<bool> {
+            Ok(interpret_redo_checkpoint(pool).await?.is_some())
+        },
+    )
+    .await?;
+    let before = snapshot(&pool, &fixture.directory, "before-uncarried-twin.json").await?;
+    let interpret = phase(&before, "interpret")?;
+    ensure!(
+        interpret["redo_in_progress"] == true
+            && interpret["redo_from_block_number"] == 250
+            && interpret["redo_current_block_number"]
+                .as_i64()
+                .is_some_and(|checkpoint| checkpoint < HEAD),
+        "prerequisite: operator Interpret redo has no non-final checkpoint: {interpret}"
+    );
+    ensure!(
+        edge_states(&pool, &retired).await?
+            == [(10, "canonical".to_owned()), (300, "orphaned".to_owned())],
+        "prerequisite: the redo's preparation did not retire R at 300 and keep its edge at 10"
+    );
+    ensure!(
+        edge_states(&pool, &covered).await?
+            == [(10, "canonical".to_owned()), (320, "orphaned".to_owned())],
+        "prerequisite: the redo's preparation did not retire C at 320 and keep its edge at 10"
+    );
+    require_refused(
+        fixture,
+        "uncarried-twin-rewind-refusal",
+        ANCESTOR,
+        &before,
+        &[
+            "interpret redo 250..511 is in progress",
+            "ancestor block 128",
+            retired.as_str(),
+            "from block 300",
+            "let the redo finish",
+            "redo --chain ethereum-sepolia --phase interpret --from-block 250 --to-block 511",
+        ],
+        &[covered.as_str()],
+    )
+    .await?;
+    save(
+        &fixture.directory,
+        "result.json",
+        &json!({"uncarried_twin_refusal": "passed"}),
+    )
+}
+
 /// Runs one CLI scenario on a fresh fixture within five minutes and records its result.
 async fn run_scenario(
     label: &str,
@@ -1305,6 +1448,28 @@ async fn override_lists_retired_resolvers_on_stderr_before_the_rewind_publishes(
     run_scenario(
         "override listing",
         async |fixture: &mut Fixture| -> Result<()> { override_listing_scenario(fixture).await },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_twin_under_another_manifest_leaves_the_rewind_refused() -> Result<()> {
+    run_scenario(
+        "twin under another manifest",
+        async |fixture: &mut Fixture| -> Result<()> {
+            uncarried_twin_scenario(fixture, UncarriedTwin::OtherManifest).await
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_twin_closed_before_the_retired_edge_ends_leaves_the_rewind_refused() -> Result<()> {
+    run_scenario(
+        "twin closed before the retired edge ends",
+        async |fixture: &mut Fixture| -> Result<()> {
+            uncarried_twin_scenario(fixture, UncarriedTwin::ClosedEarlier).await
+        },
     )
     .await
 }
