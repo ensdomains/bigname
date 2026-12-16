@@ -253,10 +253,44 @@ fn require_no_stopped_chain(child: &OwnedChild) -> Result<()> {
     let log = fs::read_to_string(&child.log)?;
     ensure!(
         !log.contains("chain supervisor stopped after a terminal error"),
-        "a {CHAIN} chain stopped on a terminal error; log {:?}",
-        child.log
+        "a {CHAIN} chain stopped on a terminal error; {}",
+        child_evidence(child, None)
     );
     Ok(())
+}
+
+/// How many trailing log lines a failure message carries.
+const LOG_TAIL_LINES: usize = 40;
+
+/// The last `LOG_TAIL_LINES` lines of `log`.
+fn log_tail(log: &str) -> String {
+    let lines = log.lines().collect::<Vec<_>>();
+    lines[lines.len().saturating_sub(LOG_TAIL_LINES)..].join("\n")
+}
+
+/// A child's exit status and the tail of its log (and of its stderr, when kept apart), so a red
+/// carries its evidence after the run's evidence directory is gone.
+fn child_evidence(child: &OwnedChild, status: Option<std::process::ExitStatus>) -> String {
+    let read = |path: &std::path::Path| {
+        fs::read_to_string(path).map_or_else(
+            |error| format!("<{} unreadable: {error}>", path.display()),
+            |log| log_tail(&log),
+        )
+    };
+    let status = status.map_or_else(|| "not reaped".to_owned(), |status| status.to_string());
+    let mut evidence = format!(
+        "exit {status}; last {LOG_TAIL_LINES} lines of {}:\n{}",
+        child.log.display(),
+        read(&child.log)
+    );
+    if let Some(stderr) = &child.stderr_log {
+        evidence.push_str(&format!(
+            "\nlast {LOG_TAIL_LINES} lines of {}:\n{}",
+            stderr.display(),
+            read(stderr)
+        ));
+    }
+    evidence
 }
 
 async fn observe_cancellation(child: &mut OwnedChild, gate: &Gate) -> Result<()> {
@@ -371,7 +405,8 @@ async fn derive_to_head(fixture: &mut Fixture, label: &'static str) -> Result<()
         }
         ensure!(
             fixture.children[downstream].running()?,
-            "ordinary downstream run exited before processing suffix"
+            "ordinary downstream run exited before processing suffix: {}",
+            child_evidence(&fixture.children[downstream], None)
         );
         // A chain that stops leaves the runner up, so the stop's log line is the signal.
         require_no_stopped_chain(&fixture.children[downstream])?;
@@ -382,9 +417,11 @@ async fn derive_to_head(fixture: &mut Fixture, label: &'static str) -> Result<()
         tokio::time::sleep(POLL).await;
     }
     fixture.children[downstream].interrupt().await?;
+    let status = fixture.children[downstream].wait().await?;
     ensure!(
-        fixture.children[downstream].wait().await?.success(),
-        "downstream run did not stop cleanly"
+        status.success(),
+        "downstream run did not stop cleanly: {}",
+        child_evidence(&fixture.children[downstream], Some(status))
     );
     require_no_stopped_chain(&fixture.children[downstream])?;
     no_writer_sessions(fixture.database.pool(), &fixture.reader_role).await
@@ -671,16 +708,18 @@ async fn seed_resolver_edge(
     target: Option<&str>,
     block: i64,
 ) -> Result<String> {
-    seed_edge(pool, target, (block, None), None).await
+    seed_edge(pool, target, (block, None), None, false).await
 }
 
 /// As `seed_resolver_edge`, for the interval `from..=to` (open when `to` is `None`; a closed edge
-/// is deactivated, as a closure leaves it) under the manifest row `manifest`, if any.
+/// is deactivated, as a closure leaves it) under the manifest row `manifest`, if any. A `retired`
+/// edge is seeded `orphaned` and deactivated, as a redo's preparation leaves it.
 async fn seed_edge(
     pool: &sqlx::PgPool,
     target: Option<&str>,
     (block, to): (i64, Option<i64>),
     manifest: Option<i64>,
+    retired: bool,
 ) -> Result<String> {
     let source = Uuid::new_v4().to_string();
     let target = target.map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
@@ -697,27 +736,34 @@ async fn seed_edge(
         .await
         .context("seed contract instance")?;
     }
-    sqlx::query(
+    let state = if retired { "orphaned" } else { "canonical" };
+    let deactivated = if retired || to.is_some() {
+        "now()"
+    } else {
+        "NULL"
+    };
+    let insert = format!(
         "INSERT INTO bigname_phase.discovery_edges (
              chain_id, edge_kind, from_contract_instance_id, to_contract_instance_id,
              discovery_source, admission_basis, source_manifest_id,
              active_from_block_number, active_from_block_hash,
              active_to_block_number, active_to_block_hash, canonicality_state, deactivated_at
          ) VALUES ($1, 'resolver', $2::uuid, $3::uuid, 'Upgraded',
-                   'declared_resolver_implementation', $6, $4, $5, $7, $8, 'canonical',
-                   CASE WHEN $7::bigint IS NULL THEN NULL ELSE now() END)",
-    )
-    .bind(CHAIN)
-    .bind(&source)
-    .bind(&target)
-    .bind(block)
-    .bind(hash(block))
-    .bind(manifest)
-    .bind(to)
-    .bind(to.map(hash))
-    .execute(pool)
-    .await
-    .context("seed resolver edge")?;
+                   'declared_resolver_implementation', $6, $4, $5, $7, $8, '{state}',
+                   {deactivated})"
+    );
+    sqlx::query(&insert)
+        .bind(CHAIN)
+        .bind(&source)
+        .bind(&target)
+        .bind(block)
+        .bind(hash(block))
+        .bind(manifest)
+        .bind(to)
+        .bind(to.map(hash))
+        .execute(pool)
+        .await
+        .context("seed resolver edge")?;
     Ok(target)
 }
 
@@ -769,8 +815,8 @@ async fn hold_interpret_redo_with(
         }
         ensure!(
             running,
-            "prerequisite: Interpret redo exited before the held state; see {}",
-            fixture.children[redo].log.display()
+            "prerequisite: Interpret redo exited before the held state: {}",
+            child_evidence(&fixture.children[redo], None)
         );
         ensure!(
             Instant::now() < until,
@@ -918,7 +964,8 @@ async fn require_accepted(
     let (accepted, log) = rewind_to(fixture, label, ancestor, extra).await?;
     ensure!(
         accepted,
-        "{label}: rewind to {ancestor} was refused; see child log"
+        "{label}: rewind to {ancestor} was refused; last {LOG_TAIL_LINES} lines of its log:\n{}",
+        log_tail(&log)
     );
     let after = snapshot(
         fixture.database.pool(),
@@ -945,8 +992,7 @@ async fn interrupted_interpret_scenario(fixture: &mut Fixture) -> Result<()> {
     derive_to_head(fixture, "derive-before-interpret-redo").await?;
     let pool = fixture.database.pool().clone();
     let retired = seed_resolver_edge(&pool, None, 300).await?;
-    let covered = seed_resolver_edge(&pool, None, 320).await?;
-    seed_resolver_edge(&pool, Some(&covered), 10).await?;
+    let covered = seed_covered_resolver(&pool).await?;
 
     hold_interpret_redo(
         fixture,
@@ -1022,9 +1068,11 @@ async fn interrupted_interpret_scenario(fixture: &mut Fixture) -> Result<()> {
 
     fixture.rpc.stage("finish-interpret-redo");
     let finish = fixture.start("finish-interpret-redo", "redo", &INTERPRET_REDO_ARGS)?;
+    let status = fixture.children[finish].wait().await?;
     ensure!(
-        fixture.children[finish].wait().await?.success(),
-        "the interrupted Interpret redo did not finish"
+        status.success(),
+        "the interrupted Interpret redo did not finish: {}",
+        child_evidence(&fixture.children[finish], Some(status))
     );
     no_writer_sessions(&pool, &fixture.reader_role).await?;
     derive_to_head(fixture, "derive-after-interpret-redo").await?;
@@ -1254,7 +1302,11 @@ async fn override_listing_scenario(fixture: &mut Fixture) -> Result<()> {
     );
 
     let (accepted, stderr) = quiet_accepting_rewind(fixture, "accepting-rewind", ANCESTOR).await?;
-    ensure!(accepted, "the accepting rewind failed; see its child logs");
+    ensure!(
+        accepted,
+        "the accepting rewind failed; last {LOG_TAIL_LINES} lines of its stderr:\n{}",
+        log_tail(&stderr)
+    );
     for fragment in [retired.as_str(), "from block 300", ACCEPT_FLAG] {
         ensure!(
             stderr.contains(fragment),
@@ -1290,7 +1342,8 @@ const INTERPRET_REDO_FROM_250_ARGS: [&str; 8] = [
 ];
 
 /// A live edge towards a retired edge's resolver that the watch filter does not carry over the
-/// retired edge's blocks above the ancestor.
+/// retired edge's blocks above the ancestor, or a retired edge the filter would carry that lies
+/// where the probe used not to look.
 #[derive(Clone, Copy)]
 enum UncarriedTwin {
     /// Written under another manifest, of another family: the filter keys it under that family's
@@ -1298,6 +1351,41 @@ enum UncarriedTwin {
     OtherManifest,
     /// Closed at block 200, above the ancestor but before the retired edge's open interval ends.
     ClosedEarlier,
+    /// Written, like the retired edge, under a manifest version that is no longer active.
+    InactiveManifest,
+    /// Beside a retired edge closed at 600, when the resolver's address row is deactivated with an
+    /// open end: the filter carries the closed retired edge through that row but not the open twin.
+    DeactivatedOpenAddress,
+    /// Starting at block 200, above the ancestor, where a replacement block could take it away.
+    StartsAboveAncestor,
+    /// No twin: the retired edge starts at block 600, above the redo's recorded end.
+    RetiredAboveRedoEnd,
+}
+
+impl UncarriedTwin {
+    /// The rows seeded after the redo is held, as retired rows, so its preparation and its
+    /// manifest synchronization never see them.
+    fn seeded_after_hold(self) -> bool {
+        !matches!(self, Self::OtherManifest | Self::ClosedEarlier)
+    }
+
+    fn announced(self) -> i64 {
+        match self {
+            Self::RetiredAboveRedoEnd => 600,
+            _ => 300,
+        }
+    }
+
+    /// Every resolver edge towards R once the redo is held, by announcement block.
+    fn held_states(self) -> Vec<(i64, String)> {
+        let live = |block: i64| (block, "canonical".to_owned());
+        let retired = |block: i64| (block, "orphaned".to_owned());
+        match self {
+            Self::StartsAboveAncestor => vec![live(200), retired(300)],
+            Self::RetiredAboveRedoEnd => vec![retired(600)],
+            _ => vec![live(10), retired(300)],
+        }
+    }
 }
 
 /// The id of the active Sepolia manifest of `family` the fixture's runs synchronized.
@@ -1314,31 +1402,100 @@ async fn active_manifest_id(pool: &sqlx::PgPool, family: &str) -> Result<i64> {
     .with_context(|| format!("prerequisite: no active {family} manifest was synchronized"))
 }
 
-/// An operator Interpret redo from block 250 is held after its first checkpoint. Resolver R's edge
-/// at 300 is retired, and R keeps a live edge from block 10 that the filter does not carry above
-/// the ancestor, as `twin` describes. Resolver C's edge at 320 is retired too, beside a live open
-/// edge from block 10 under the same (absent) manifest, which carries it. A rewind to 128 must be
-/// refused, name R and not C, and change nothing.
+/// A deprecated copy of the active Sepolia `ens_v2_resolver_l1` manifest row, as version 999.
+async fn deprecated_manifest_id(pool: &sqlx::PgPool) -> Result<i64> {
+    let active = active_manifest_id(pool, "ens_v2_resolver_l1").await?;
+    Ok(sqlx::query_scalar(
+        "INSERT INTO bigname_phase.manifest_versions (
+             manifest_version, namespace, source_family, chain_id, deployment_label,
+             rollout_status, normalizer_version, file_path, manifest_payload
+         )
+         SELECT 999, namespace, source_family, chain_id, deployment_label, 'deprecated',
+                normalizer_version, file_path || '#deprecated-fixture', manifest_payload
+         FROM bigname_phase.manifest_versions
+         WHERE manifest_id = $1
+         RETURNING manifest_id",
+    )
+    .bind(active)
+    .fetch_one(pool)
+    .await
+    .context("prerequisite: copy the resolver manifest as a deprecated version")?)
+}
+
+/// Resolver C: an edge at 320, which the redo's preparation retires, and a live open edge from
+/// block 10, below the redo's range, both under the active `ens_v2_resolver_l1` manifest. The
+/// filter carries the live edge over C's blocks, so C is never named.
+async fn seed_covered_resolver(pool: &sqlx::PgPool) -> Result<String> {
+    let manifest = active_manifest_id(pool, "ens_v2_resolver_l1").await?;
+    let covered = seed_edge(pool, None, (320, None), Some(manifest), false).await?;
+    seed_edge(pool, Some(&covered), (10, None), Some(manifest), false).await?;
+    Ok(covered)
+}
+
+/// Seeds resolver R and its twin as `twin` describes, and returns R's instance id.
+async fn seed_uncarried(pool: &sqlx::PgPool, twin: UncarriedTwin) -> Result<String> {
+    let resolver = active_manifest_id(pool, "ens_v2_resolver_l1").await?;
+    let retired = match twin {
+        UncarriedTwin::OtherManifest => {
+            let registry = active_manifest_id(pool, "ens_v1_registry_l1").await?;
+            let retired = seed_edge(pool, None, (300, None), Some(resolver), false).await?;
+            seed_edge(pool, Some(&retired), (10, None), Some(registry), false).await?;
+            retired
+        }
+        UncarriedTwin::ClosedEarlier => {
+            let retired = seed_edge(pool, None, (300, None), Some(resolver), false).await?;
+            seed_edge(pool, Some(&retired), (10, Some(200)), Some(resolver), false).await?;
+            retired
+        }
+        UncarriedTwin::InactiveManifest => {
+            let deprecated = deprecated_manifest_id(pool).await?;
+            let retired = seed_edge(pool, None, (300, None), Some(deprecated), true).await?;
+            seed_edge(pool, Some(&retired), (10, None), Some(deprecated), false).await?;
+            retired
+        }
+        UncarriedTwin::DeactivatedOpenAddress => {
+            let retired = seed_edge(pool, None, (300, Some(600)), Some(resolver), true).await?;
+            seed_edge(pool, Some(&retired), (10, None), Some(resolver), false).await?;
+            sqlx::query(
+                "INSERT INTO bigname_phase.contract_instance_addresses (
+                     contract_instance_id, chain_id, address, active_from_block_number,
+                     active_from_block_hash, deactivated_at, provenance
+                 ) VALUES ($1::uuid, $2, '0x00000000000000000000000000000000000000c2', 10, $3,
+                           now(), '{}')",
+            )
+            .bind(&retired)
+            .bind(CHAIN)
+            .bind(hash(10))
+            .execute(pool)
+            .await
+            .context("seed a deactivated address row with an open end")?;
+            retired
+        }
+        UncarriedTwin::StartsAboveAncestor => {
+            let retired = seed_edge(pool, None, (300, None), Some(resolver), true).await?;
+            seed_edge(pool, Some(&retired), (200, None), Some(resolver), false).await?;
+            retired
+        }
+        UncarriedTwin::RetiredAboveRedoEnd => {
+            seed_edge(pool, None, (600, None), Some(resolver), true).await?
+        }
+    };
+    Ok(retired)
+}
+
+/// An operator Interpret redo from block 250 is held after its first checkpoint, with resolver R
+/// retired and the twin `twin` describes. Resolver C (`seed_covered_resolver`) is retired too and
+/// covered. A rewind to 128 must be refused, name R and not C, and change nothing.
 async fn uncarried_twin_scenario(fixture: &mut Fixture, twin: UncarriedTwin) -> Result<()> {
     complete_setup(fixture).await?;
     derive_to_head(fixture, "derive-before-interpret-redo").await?;
     let pool = fixture.database.pool().clone();
-    let retired = match twin {
-        UncarriedTwin::OtherManifest => {
-            let resolver = active_manifest_id(&pool, "ens_v2_resolver_l1").await?;
-            let registry = active_manifest_id(&pool, "ens_v1_registry_l1").await?;
-            let retired = seed_edge(&pool, None, (300, None), Some(resolver)).await?;
-            seed_edge(&pool, Some(&retired), (10, None), Some(registry)).await?;
-            retired
-        }
-        UncarriedTwin::ClosedEarlier => {
-            let retired = seed_resolver_edge(&pool, None, 300).await?;
-            seed_edge(&pool, Some(&retired), (10, Some(200)), None).await?;
-            retired
-        }
+    let covered = seed_covered_resolver(&pool).await?;
+    let early = if twin.seeded_after_hold() {
+        None
+    } else {
+        Some(seed_uncarried(&pool, twin).await?)
     };
-    let covered = seed_resolver_edge(&pool, None, 320).await?;
-    seed_resolver_edge(&pool, Some(&covered), 10).await?;
     hold_interpret_redo_with(
         fixture,
         "interrupted-interpret-redo",
@@ -1349,6 +1506,10 @@ async fn uncarried_twin_scenario(fixture: &mut Fixture, twin: UncarriedTwin) -> 
         },
     )
     .await?;
+    let retired = match early {
+        Some(retired) => retired,
+        None => seed_uncarried(&pool, twin).await?,
+    };
     let before = snapshot(&pool, &fixture.directory, "before-uncarried-twin.json").await?;
     let interpret = phase(&before, "interpret")?;
     ensure!(
@@ -1360,15 +1521,15 @@ async fn uncarried_twin_scenario(fixture: &mut Fixture, twin: UncarriedTwin) -> 
         "prerequisite: operator Interpret redo has no non-final checkpoint: {interpret}"
     );
     ensure!(
-        edge_states(&pool, &retired).await?
-            == [(10, "canonical".to_owned()), (300, "orphaned".to_owned())],
-        "prerequisite: the redo's preparation did not retire R at 300 and keep its edge at 10"
+        edge_states(&pool, &retired).await? == twin.held_states(),
+        "prerequisite: R's edges are not in the held state the row needs"
     );
     ensure!(
         edge_states(&pool, &covered).await?
             == [(10, "canonical".to_owned()), (320, "orphaned".to_owned())],
         "prerequisite: the redo's preparation did not retire C at 320 and keep its edge at 10"
     );
+    let announced = format!("from block {}", twin.announced());
     require_refused(
         fixture,
         "uncarried-twin-rewind-refusal",
@@ -1378,7 +1539,7 @@ async fn uncarried_twin_scenario(fixture: &mut Fixture, twin: UncarriedTwin) -> 
             "interpret redo 250..511 is in progress",
             "ancestor block 128",
             retired.as_str(),
-            "from block 300",
+            announced.as_str(),
             "let the redo finish",
             "redo --chain ethereum-sepolia --phase interpret --from-block 250 --to-block 511",
         ],
@@ -1469,6 +1630,50 @@ async fn a_twin_closed_before_the_retired_edge_ends_leaves_the_rewind_refused() 
         "twin closed before the retired edge ends",
         async |fixture: &mut Fixture| -> Result<()> {
             uncarried_twin_scenario(fixture, UncarriedTwin::ClosedEarlier).await
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_twin_under_an_inactive_manifest_leaves_the_rewind_refused() -> Result<()> {
+    run_scenario(
+        "twin under an inactive manifest",
+        async |fixture: &mut Fixture| -> Result<()> {
+            uncarried_twin_scenario(fixture, UncarriedTwin::InactiveManifest).await
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_deactivated_open_address_row_leaves_the_rewind_refused() -> Result<()> {
+    run_scenario(
+        "deactivated open address row",
+        async |fixture: &mut Fixture| -> Result<()> {
+            uncarried_twin_scenario(fixture, UncarriedTwin::DeactivatedOpenAddress).await
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_twin_starting_above_the_ancestor_leaves_the_rewind_refused() -> Result<()> {
+    run_scenario(
+        "twin starting above the ancestor",
+        async |fixture: &mut Fixture| -> Result<()> {
+            uncarried_twin_scenario(fixture, UncarriedTwin::StartsAboveAncestor).await
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_retired_edge_above_the_redo_end_leaves_the_rewind_refused() -> Result<()> {
+    run_scenario(
+        "retired edge above the redo end",
+        async |fixture: &mut Fixture| -> Result<()> {
+            uncarried_twin_scenario(fixture, UncarriedTwin::RetiredAboveRedoEnd).await
         },
     )
     .await
