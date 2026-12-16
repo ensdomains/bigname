@@ -1757,7 +1757,17 @@ checkpoint lets that repair resume without restarting the completed prefix.
 After successful repair, retry the original rewind. Do not clear redo markers,
 edit cursors, or lower the range end to force it through. Required Ingest work
 keeps its documented Live recovery path when rewind moves its end above the
-readable head; this refusal applies to operator Ingest redo.
+readable head; this refusal applies to operator Ingest redo. If rewind reports
+resolver edges an Interpret redo retired and has not restored, let that redo
+finish first: rerun the reported `phase-runner redo` command for an operator
+redo, or run the supervised runner until Interpret completes a required one and
+stop it. Then retry the rewind. The rewind refuses meanwhile because the
+replacement blocks would be loaded with a watch filter missing the edges that
+redo's preparation retired and has not yet restored. Use
+`--accept-unfetched-discovered-logs` only when the redo cannot finish first:
+the rewind then prints each listed resolver, and their logs in the reloaded
+blocks are not fetched until a `phase-runner redo --phase ingest` covers those
+blocks.
 
 Verification mismatches require
 the chain-scoped repair procedure in

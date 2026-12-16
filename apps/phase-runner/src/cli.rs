@@ -306,6 +306,13 @@ struct RewindArgs {
 
     #[arg(long)]
     ancestor_hash: String,
+
+    /// Rewind even though an Interpret redo in progress has retired discovered resolver edges it
+    /// has not restored yet. Off by default. The logs those resolvers emit in the reloaded blocks
+    /// are then not fetched until an Ingest redo covers those blocks; the rewind prints each
+    /// resolver it proceeds over.
+    #[arg(long)]
+    accept_unfetched_discovered_logs: bool,
 }
 
 pub enum ResolvedCommand {
@@ -352,6 +359,7 @@ pub enum ResolvedCommand {
         database_url: String,
         chain_id: String,
         ancestor: crate::heads::BlockMarker,
+        options: crate::rewind::RewindOptions,
     },
     Inspect {
         database_url: String,

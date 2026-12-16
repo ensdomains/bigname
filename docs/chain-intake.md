@@ -693,8 +693,16 @@ Ingest redo command. Complete that repair with the configured sources before
 retrying the rewind; an interrupted repair resumes from its retained checkpoint.
 This check does not depend on whether a checkpoint has already been saved or on
 the phase's lifecycle status. It does not repair state stranded by an earlier
-rewind. It does not write raw facts or normalized events. An uncompleted
-required Ingest redo remains stamped if its end moves above the readable head.
+rewind. The rewind also refuses while an Interpret redo in progress has
+retired discovered resolver edges and not yet restored them, because the
+replacement blocks would be loaded with a watch filter missing the edges that
+redo's preparation retired and has not yet restored. Let that redo finish, then
+rewind. `--accept-unfetched-discovered-logs` proceeds anyway, and the logs of
+the resolvers it lists in the reloaded blocks are then not fetched until an
+Ingest redo covers those blocks. The rewind does not write raw facts or
+normalized events. An
+uncompleted required Ingest redo remains stamped if its end moves above the
+readable head.
 The next supervised run uses Live intake to publish the winning suffix under
 the current watch plan, then repeats the required Ingest command prefix and
 source instruction; it does not perform that operator-owned historical fetch

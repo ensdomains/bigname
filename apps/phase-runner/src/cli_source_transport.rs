@@ -32,5 +32,8 @@ pub(super) fn resolve_rewind(args: RewindArgs) -> RunnerResult<ResolvedCommand> 
         database_url: args.connection.database_url,
         chain_id: args.chain,
         ancestor: crate::heads::BlockMarker::new(args.ancestor_block, args.ancestor_hash)?,
+        options: crate::rewind::RewindOptions {
+            accept_unfetched_discovered_logs: args.accept_unfetched_discovered_logs,
+        },
     })
 }
