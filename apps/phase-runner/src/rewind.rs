@@ -286,12 +286,16 @@ type InterpretRedoRow = (
 /// The resolvers listed by name in a refusal; the rest are counted.
 const LISTED_RETIRED_RESOLVERS: usize = 10;
 
-/// The resolver edges an Interpret redo in progress retired and has not restored, one row per
-/// target instance: retired (`orphaned`) with its announcement inside the redo's range and its
-/// interval reaching above the ancestor, while no live resolver edge for the same instance covers
-/// the blocks above the ancestor from the retired edge's start. That is the state the redo's
-/// preparation leaves until the batch that reaches the announcement restores the edge as a new
-/// live row. `$1` the chain, `$2..=$3` the redo's range, `$4` the ancestor.
+/// The resolver edges in an Interpret redo's range that this or an earlier redo retired and did
+/// not restore, one row per target instance: retired (`orphaned`) with its announcement inside the
+/// redo's range and its interval reaching above the ancestor, while no single live resolver edge
+/// for the same instance, under the same manifest, covers the retired edge's blocks above the
+/// ancestor, from the later of its start and the ancestor's successor to its end. The same
+/// manifest keeps the probe to edges the watch filter keys under the same family and drops
+/// together when a manifest stops being active. That is the state the redo's preparation leaves
+/// until the batch that reaches the announcement restores the edge. Coverage that only two or more
+/// live edges restore together is refused. `$1` the chain, `$2..=$3` the redo's range, `$4` the
+/// ancestor.
 const UNRESTORED_RETIRED_RESOLVERS: &str = "
     WITH retired AS (
         SELECT retired.to_contract_instance_id,
@@ -311,9 +315,13 @@ const UNRESTORED_RETIRED_RESOLVERS: &str = "
                 AND live.canonicality_state <> 'orphaned'
                 AND (live.deactivated_at IS NULL OR live.active_to_block_number IS NOT NULL)
                 AND (live.active_to_block_number IS NULL OR live.active_to_block_number > $4)
+                AND live.source_manifest_id IS NOT DISTINCT FROM retired.source_manifest_id
                 AND (live.active_from_block_number IS NULL
                      OR live.active_from_block_number
                         <= GREATEST(retired.active_from_block_number, $4 + 1))
+                AND (live.active_to_block_number IS NULL
+                     OR (retired.active_to_block_number IS NOT NULL
+                         AND live.active_to_block_number >= retired.active_to_block_number))
           )
         GROUP BY retired.to_contract_instance_id
     )
