@@ -8,7 +8,7 @@ use tokio::{
 };
 
 use super::*;
-use crate::test_chain::read_request_body;
+use crate::test_chain::{self, CUT_BODIES, Tamper, TestChain, read_request_body};
 
 /// Every attempt the provider makes before it returns a retryable error.
 const ATTEMPTS: usize = 5;
@@ -289,5 +289,40 @@ async fn a_complete_answer_without_the_latest_block_is_not_retried() -> Result<(
     )])
     .await?;
     assert_terminal_after_one_attempt(&node, "provider did not return a latest block").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_batch_whose_body_is_always_cut_falls_back_to_single_calls() -> Result<()> {
+    let chain = TestChain::synthetic(1_000, 4, 1);
+    let node = test_chain::serve(chain.clone(), Tamper::CutBatchBodies).await?;
+    let numbers = (1_000..1_004).collect::<Vec<_>>();
+    assert_eq!(node.provider.resolve(&numbers).await?, chain.resolved());
+    assert_eq!(
+        node.counts.get(CUT_BODIES),
+        ATTEMPTS,
+        "batch attempts before the fallback"
+    );
+    assert_eq!(node.counts.get("eth_getBlockByNumber"), numbers.len());
+    Ok(())
+}
+
+#[tokio::test]
+async fn block_receipts_whose_body_is_always_cut_fall_back_to_transaction_receipts() -> Result<()> {
+    let chain = TestChain::synthetic(1_000, 1, 1);
+    let resolved = chain.resolved();
+    let reference = test_chain::serve(chain.clone(), Tamper::None).await?;
+    let expected = reference.provider.bundles(&resolved).await?;
+    let node = test_chain::serve(chain, Tamper::CutBlockReceiptsBodies).await?;
+    assert_eq!(node.provider.bundles(&resolved).await?, expected);
+    assert_eq!(
+        node.counts.get(CUT_BODIES),
+        ATTEMPTS,
+        "block receipt attempts before the fallback"
+    );
+    assert_eq!(
+        node.counts.get("eth_getTransactionReceipt"),
+        expected[0].transactions.len()
+    );
     Ok(())
 }

@@ -73,6 +73,20 @@ pub(crate) enum Tamper {
     /// Range queries that list this address and span more than one block answer a block-range
     /// refusal.
     RangeLimitedFor(&'static str),
+    /// Every batch's response is cut part-way through its body. Single calls are answered.
+    CutBatchBodies,
+    /// Every `eth_getBlockReceipts` response is cut part-way through its body.
+    CutBlockReceiptsBodies,
+}
+
+impl Tamper {
+    fn cuts(self, request: &Value) -> bool {
+        match self {
+            Self::CutBatchBodies => request.is_array(),
+            Self::CutBlockReceiptsBodies => request["method"] == "eth_getBlockReceipts",
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -667,6 +681,8 @@ pub(crate) const WIDEST_FILTER_POSITION: &str = "widest filter position";
 pub(crate) const NULL_RECEIPT_ANSWERS: &str = "null receipt answers";
 /// Label for each null transaction a `Null*Answers` tamper gave.
 pub(crate) const NULL_TRANSACTION_ANSWERS: &str = "null transaction answers";
+/// Label for each response a `Cut*Bodies` tamper cut after its headers.
+pub(crate) const CUT_BODIES: &str = "cut bodies";
 
 pub(crate) struct TestEndpoint {
     pub(crate) endpoint: String,
@@ -698,6 +714,20 @@ pub(crate) async fn serve_with_config(
             let node = Arc::clone(&node);
             tokio::spawn(async move {
                 while let Some(body) = read_request_body(&mut socket).await {
+                    let request = serde_json::from_str::<Value>(&body).unwrap_or(Value::Null);
+                    if node.tamper.cuts(&request) {
+                        node.counts.record(CUT_BODIES);
+                        // The headers and one whole chunk, then a close where the next
+                        // chunk-size line belongs.
+                        let chunk = r#"{"jsonrpc":"2.0","id":1,"#;
+                        let cut = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                             transfer-encoding: chunked\r\n\r\n{:x}\r\n{chunk}\r\n",
+                            chunk.len()
+                        );
+                        let _ = socket.write_all(cut.as_bytes()).await;
+                        break;
+                    }
                     let response =
                         serde_json::from_str::<Value>(&body).map_or(Value::Null, |request| {
                             match request {
