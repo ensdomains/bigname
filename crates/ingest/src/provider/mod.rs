@@ -23,6 +23,8 @@ mod log_filter_split;
 #[cfg(test)]
 mod log_filter_split_tests;
 mod request;
+#[cfg(test)]
+mod request_tests;
 mod reth_db;
 mod rpc;
 #[cfg(test)]

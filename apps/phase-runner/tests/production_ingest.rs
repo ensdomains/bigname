@@ -1,6 +1,10 @@
 #[allow(dead_code)]
 mod support;
 
+#[allow(dead_code)]
+#[path = "support/cut_head_fetch.rs"]
+mod cut_head_fetch;
+
 use std::{
     collections::VecDeque,
     fs,
@@ -170,6 +174,39 @@ async fn persistent_filter_position_cap_restarts_ingest_instead_of_stopping_the_
         0,
         "all six refusals were answered"
     );
+    let logs: i64 = sqlx::query_scalar("SELECT count(*) FROM raw_logs WHERE chain_id = $1")
+        .bind(chain_id)
+        .fetch_one(scratch.pool())
+        .await?;
+    assert_eq!(logs, 2);
+    scratch.cleanup().await
+}
+
+/// A provider that drops the connection part-way through the ingest head fetch's response body
+/// must not stop the chain. The fetch is retried and Ingest reaches the provider's head.
+#[tokio::test]
+async fn a_head_fetch_cut_after_its_headers_does_not_stop_ingest() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_ingest_cut_head_fetch").await?;
+    let chain_id = "ethereum-mainnet";
+    seed_watch_set(scratch.pool(), chain_id).await?;
+    let (upstream, server) = spawn_rpc(true, false).await?;
+    let front = cut_head_fetch::CutHeadFetch::spawn(&upstream, 1).await?;
+    let chain = ChainConfig::new(
+        chain_id,
+        vec![SourceConfig::new(
+            chain_id,
+            "rpc",
+            "drpc",
+            SeedBasis::EthereumHead,
+            0,
+            front.endpoint.clone(),
+        )?],
+        false,
+    )?;
+    let runner = production_ingest_runner(scratch.runner(), "cut-head-fetch")?;
+    run_until_ingest_handoff(runner, chain, scratch.pool(), BLOCK_1).await?;
+    server.abort();
+    assert_eq!(front.cuts_left(), 0, "the head fetch was cut");
     let logs: i64 = sqlx::query_scalar("SELECT count(*) FROM raw_logs WHERE chain_id = $1")
         .bind(chain_id)
         .fetch_one(scratch.pool())

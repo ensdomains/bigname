@@ -1,6 +1,9 @@
 #[allow(dead_code)]
 mod support;
 
+#[path = "support/cut_head_fetch.rs"]
+mod cut_head_fetch;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -2619,6 +2622,37 @@ async fn live_retries_when_a_resolved_height_disappears_after_empty_logs() -> Re
     assert_eq!(recovered.current.number, 3);
     assert_eq!(recovered.current.hash, block_hash(2, 3));
     publish_ingest_heads(scratch.pool(), chain, recovered.heads).await?;
+    fixture.server.abort();
+    scratch.cleanup().await
+}
+
+/// A provider that drops the connection part-way through a head fetch's response body. The
+/// fetch is retried, and Live keeps following the chain.
+#[tokio::test]
+async fn live_follows_through_head_fetches_cut_after_their_headers() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_live_cut_head_fetch").await?;
+    let chain = "live-cut-head-fetch";
+    seed_branch(scratch.pool(), chain, 1, 0, None).await?;
+    publish(scratch.pool(), chain, 1, 0, 0, 0).await?;
+    seed_empty_watch_manifest(scratch.pool(), chain).await?;
+    let fixture = RpcFixture::spawn(1, 4).await?;
+    let front = cut_head_fetch::CutHeadFetch::spawn(&fixture.endpoint, 1).await?;
+    let engine = Engine::new(scratch.pool().clone());
+    let request = || live_request(chain, &front.endpoint, 0, block_hash(1, 0));
+
+    let first = engine.run_live_batch(request()).await?;
+    assert_eq!(front.cuts_left(), 0, "the first head fetch was cut");
+    assert!(first.caught_up);
+    assert_eq!(first.current.hash, block_hash(1, 4));
+    publish_ingest_heads(scratch.pool(), chain, first.heads).await?;
+
+    fixture.reorg(1, 4, 6).await;
+    front.cut_next(1);
+    let second = engine.run_live_batch(request()).await?;
+    assert_eq!(front.cuts_left(), 0, "the second head fetch was cut");
+    assert!(second.caught_up);
+    assert_eq!(second.current.hash, block_hash(1, 6));
+    publish_ingest_heads(scratch.pool(), chain, second.heads).await?;
     fixture.server.abort();
     scratch.cleanup().await
 }
