@@ -296,8 +296,10 @@ pub(super) fn retryable(error: &anyhow::Error) -> bool {
             "connection closed",
             // dRPC answers HTTP 400 when no node it routes to serves the request right now.
             "route your request to suitable provider",
-            // A hosted gateway's JSON-RPC answer when no node behind it can take the request.
-            "no available upstreams",
+            // A hosted gateway's answer when no node behind it can take the request right now.
+            // The full sentence is matched so that a permanent rejection that only mentions
+            // upstreams is not retried.
+            "no available upstreams to process a request",
             FILTER_POSITION_CAP,
             "provider block hashes changed during range log lookup",
             "provider block disappeared during range log lookup",

@@ -7809,7 +7809,7 @@ no chain running, and the head stayed where it was until someone restarted the r
   - A JSON-RPC batch is sent again as single calls.
   - A block receipt lookup reads per-transaction receipts, for a block of at most 256
     transactions. Above that, the lookup stays retryable and is retried only.
-  - A wide-range log prefetch reads the window's own range.
+  - A wide-range log prefetch reads the window's own range when that is narrower.
 - Reads with no smaller form, such as Verify's range log read, a window-sized log read, a
   single call and the head fetch, are retried until the provider answers. Before, a cut that
   ended early stopped the chain there.

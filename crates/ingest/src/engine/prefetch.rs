@@ -164,8 +164,9 @@ impl<'a> Prefetcher<'a> {
             .await
         {
             Ok(logs) => logs,
-            // A cut body can depend on the answer's size, so the window's own range is read.
-            Err(error) if body_read_failed(&error) => {
+            // A cut body can depend on the answer's size, so the window's own range is read
+            // when it is narrower.
+            Err(error) if body_read_failed(&error) && range_to > to => {
                 return window_logs(provider, resolved, query, from, to).await;
             }
             Err(error) => {
