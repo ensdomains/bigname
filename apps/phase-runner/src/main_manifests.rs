@@ -2,10 +2,8 @@
 //! is never held by the filesystem, then synchronized into the database.
 
 use anyhow::{Context, Result, bail, ensure};
-use phase_runner::config::{
-    COMPILED_CHAIN_NAMESPACES, DEV_ALLOW_SEPOLIA_START_ENV, dev_sepolia_start_allowed,
-    validate_deployment_table_set,
-};
+use phase_runner::config::{COMPILED_CHAIN_NAMESPACES, validate_deployment_table_set};
+use phase_runner::dev_sepolia_start::{DEV_ALLOW_SEPOLIA_START_ENV, dev_sepolia_start_allowed};
 
 /// Hash the manifest tree on a detached OS thread and await the result.
 ///

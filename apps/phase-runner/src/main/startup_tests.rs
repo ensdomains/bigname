@@ -1,5 +1,6 @@
 use super::*;
-use phase_runner::config::{ChainConfig, DEV_ALLOW_SEPOLIA_START_ENV, SeedBasis, SourceConfig};
+use phase_runner::config::{ChainConfig, SeedBasis, SourceConfig};
+use phase_runner::dev_sepolia_start::DEV_ALLOW_SEPOLIA_START_ENV;
 
 #[test]
 fn runtime_manifest_startup_admits_official_sepolia_and_preserves_source_identity() {

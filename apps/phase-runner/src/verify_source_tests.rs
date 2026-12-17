@@ -385,8 +385,10 @@ fn dev_sepolia_start_switch_admits_a_later_sepolia_start_and_leaves_mainnet_alon
             .args(["--exact", NAME, "--nocapture"])
             .env(CHILD, expected);
         match value {
-            Some(value) => command.env(crate::config::DEV_ALLOW_SEPOLIA_START_ENV, value),
-            None => command.env_remove(crate::config::DEV_ALLOW_SEPOLIA_START_ENV),
+            Some(value) => {
+                command.env(crate::dev_sepolia_start::DEV_ALLOW_SEPOLIA_START_ENV, value)
+            }
+            None => command.env_remove(crate::dev_sepolia_start::DEV_ALLOW_SEPOLIA_START_ENV),
         };
         let output = command.output().unwrap();
         let standard_output = String::from_utf8_lossy(&output.stdout);
