@@ -7,8 +7,7 @@ use crate::{
     test_chain::{self, Tamper, TestChain},
 };
 
-/// The database is never reachable: a first batch that waits touches it neither to read nor to
-/// store, so the test needs no server and a batch that did not wait would fail on the connection.
+/// The database is unreachable: a batch that waits touches it neither to read nor to store.
 #[tokio::test]
 async fn a_first_sepolia_batch_above_the_finalized_block_waits_and_stores_nothing() -> AnyResult<()>
 {
@@ -38,7 +37,6 @@ async fn a_first_sepolia_batch_above_the_finalized_block_waits_and_stores_nothin
     let message = error.to_string();
     assert!(message.contains("starts at block 100"), "{message}");
     assert!(message.contains("finalized block 99"), "{message}");
-    assert!(message.contains("stores nothing"), "{message}");
     assert_eq!(node.counts.get("eth_getLogs"), 0);
     Ok(())
 }

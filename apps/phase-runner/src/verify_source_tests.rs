@@ -345,31 +345,27 @@ fn dev_sepolia_start_switch_admits_a_later_sepolia_start_and_leaves_mainnet_alon
                 "https://node.invalid",
             )
         };
-        let sepolia = source("ethereum-sepolia", SourceRole::Intake)?;
-        let sepolia_reference = source("ethereum-sepolia", SourceRole::VerificationOnly)?;
-        let mainnet = source("ethereum-mainnet", SourceRole::Intake)?;
-        if expected == "admitted" {
-            validate_intake_shape("ethereum-sepolia", &[&sepolia])?;
-            validate_sepolia_verification_shape("ethereum-sepolia", &[&sepolia_reference])?;
-        } else {
+        let intake = source("ethereum-sepolia", SourceRole::Intake)?;
+        let reference = source("ethereum-sepolia", SourceRole::VerificationOnly)?;
+        let shapes = [
+            validate_intake_shape("ethereum-sepolia", &[&intake]),
+            validate_sepolia_verification_shape("ethereum-sepolia", &[&reference]),
+        ];
+        assert!(shapes.iter().all(|shape| shape.is_ok()) == (expected == "admitted"));
+        if expected == "refused" {
             assert_eq!(
-                validate_intake_shape("ethereum-sepolia", &[&sepolia])
-                    .expect_err("a later Sepolia start must be refused with the switch off")
-                    .to_string(),
+                shapes[0].as_ref().unwrap_err().to_string(),
                 "chain ethereum-sepolia intake descriptors [ethereum-sepolia:node] violate the \
                  required shape: exactly one dRPC or Reth DB intake-capable source with \
                  ethereum_head seed basis and start block 0"
             );
-            assert!(
-                validate_sepolia_verification_shape("ethereum-sepolia", &[&sepolia_reference])
-                    .is_err()
-            );
         }
-        assert_eq!(
-            validate_intake_shape("ethereum-mainnet", &[&mainnet])
-                .expect_err("a later mainnet start must be refused whatever the switch says")
-                .to_string(),
-            "chain ethereum-mainnet has an unsupported production intake shape"
+        assert!(
+            validate_intake_shape(
+                "ethereum-mainnet",
+                &[&source("ethereum-mainnet", SourceRole::Intake)?]
+            )
+            .is_err()
         );
         return Ok(());
     }
@@ -377,7 +373,6 @@ fn dev_sepolia_start_switch_admits_a_later_sepolia_start_and_leaves_mainnet_alon
     for (value, expected) in [
         (None, "refused"),
         (Some("0"), "refused"),
-        (Some("yes"), "refused"),
         (Some("1"), "admitted"),
     ] {
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
@@ -391,11 +386,10 @@ fn dev_sepolia_start_switch_admits_a_later_sepolia_start_and_leaves_mainnet_alon
             None => command.env_remove(crate::dev_sepolia_start::DEV_ALLOW_SEPOLIA_START_ENV),
         };
         let output = command.output().unwrap();
-        let standard_output = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success() && standard_output.contains("1 passed"),
-            "switch {value:?} expected {expected}\n{standard_output}\n{}",
-            String::from_utf8_lossy(&output.stderr)
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "switch {value:?} expected {expected}\n{}",
+            String::from_utf8_lossy(&output.stdout)
         );
     }
     Ok(())

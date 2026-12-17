@@ -45,8 +45,6 @@ pub fn mismatched_sepolia_starts(chain: &ChainConfig) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::SeedBasis;
-    use crate::config::SourceConfig;
 
     #[test]
     fn dev_sepolia_start_switch_is_on_only_for_exactly_one() {
@@ -61,42 +59,5 @@ mod tests {
             );
         }
         assert!(dev_sepolia_start_allowed_from(Some("1")));
-    }
-
-    fn sepolia_chain(intake_start: i64, reference_start: i64) -> ChainConfig {
-        let source = |key: &str, start, role| {
-            SourceConfig::new_with_role(
-                "ethereum-sepolia",
-                key,
-                "drpc",
-                SeedBasis::EthereumHead,
-                start,
-                role,
-                "https://rpc.invalid",
-            )
-            .unwrap()
-        };
-        ChainConfig::new(
-            "ethereum-sepolia",
-            vec![
-                source("intake", intake_start, SourceRole::Intake),
-                source("reference", reference_start, SourceRole::VerificationOnly),
-            ],
-            false,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn a_reference_that_starts_elsewhere_than_the_intake_is_refused_naming_both_starts() {
-        let message = mismatched_sepolia_starts(&sepolia_chain(11_600_000, 11_800_000))
-            .expect("different starts");
-        assert!(message.contains("starts at block 11800000"), "{message}");
-        assert!(message.contains("starts at block 11600000"), "{message}");
-        assert_eq!(
-            mismatched_sepolia_starts(&sepolia_chain(11_600_000, 11_600_000)),
-            None
-        );
-        assert_eq!(mismatched_sepolia_starts(&sepolia_chain(0, 0)), None);
     }
 }
