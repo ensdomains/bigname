@@ -54,12 +54,10 @@ pub(super) async fn finalize(
          FROM discovery_watch_admissions
          WHERE chain_id = $1
            AND manifest_authority_fingerprint = $2
-           AND lineage_orphaning_epoch = $3
          ORDER BY 1, 2, 3, 4, 5, 6, 7",
     )
     .bind(chain_id)
     .bind(&coverage.authority_fingerprint)
-    .bind(coverage.lineage_orphaning_epoch)
     .fetch_all(&mut **transaction)
     .await
     .map_err(|error| {
