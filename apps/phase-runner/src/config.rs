@@ -108,7 +108,11 @@ impl SourceConfig {
     }
 
     pub fn sepolia_start_is_admitted(&self) -> bool {
-        self.start_block_number == 0 || crate::dev_sepolia_start::dev_sepolia_start_allowed()
+        self.sepolia_start_is_admitted_with(crate::dev_sepolia_start::dev_sepolia_start_allowed())
+    }
+
+    pub fn sepolia_start_is_admitted_with(&self, dev_start: bool) -> bool {
+        self.start_block_number == 0 || dev_start
     }
 
     fn validate(&self) -> RunnerResult<()> {

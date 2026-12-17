@@ -3,7 +3,9 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use phase_runner::config::{COMPILED_CHAIN_NAMESPACES, validate_deployment_table_set};
-use phase_runner::dev_sepolia_start::{DEV_ALLOW_SEPOLIA_START_ENV, dev_sepolia_start_allowed};
+use phase_runner::dev_sepolia_start::{
+    DEV_ALLOW_SEPOLIA_START_ENV, dev_sepolia_start_allowed, mismatched_sepolia_starts,
+};
 
 /// Hash the manifest tree on a detached OS thread and await the result.
 ///
@@ -60,7 +62,15 @@ pub(super) fn bind_runtime_manifests(
     _profile: &'static str,
     chains: &mut [phase_runner::config::ChainConfig],
 ) -> Result<()> {
-    if dev_sepolia_start_allowed() {
+    let dev_start = dev_sepolia_start_allowed();
+    bind_runtime_manifests_with(chains, dev_start)
+}
+
+fn bind_runtime_manifests_with(
+    chains: &mut [phase_runner::config::ChainConfig],
+    dev_start: bool,
+) -> Result<()> {
+    if dev_start {
         tracing::warn!(
             event = "dev_sepolia_start_allowed",
             setting = DEV_ALLOW_SEPOLIA_START_ENV,
@@ -72,9 +82,12 @@ pub(super) fn bind_runtime_manifests(
             && chain
                 .sources
                 .iter()
-                .any(|source| !source.sepolia_start_is_admitted())
+                .any(|source| !source.sepolia_start_is_admitted_with(dev_start))
     }) {
         bail!("Sepolia intake must start at block zero");
+    }
+    if dev_start && let Some(message) = chains.iter().find_map(mismatched_sepolia_starts) {
+        bail!(message);
     }
     validate_deployment_table_set(chains, COMPILED_CHAIN_NAMESPACES.iter().copied())?;
     Ok(())
@@ -86,7 +99,18 @@ pub(super) fn prepare_runtime_manifests(
     root: &std::path::Path,
     chains: &mut [phase_runner::config::ChainConfig],
 ) -> Result<(bigname_manifests::ManifestRepository, &'static str)> {
+    prepare_runtime_manifests_with(root, chains, dev_sepolia_start_allowed())
+}
+
+/// [`prepare_runtime_manifests`] with the dev switch given, so a test does not read the
+/// environment it runs in.
+#[cfg(test)]
+pub(super) fn prepare_runtime_manifests_with(
+    root: &std::path::Path,
+    chains: &mut [phase_runner::config::ChainConfig],
+    dev_start: bool,
+) -> Result<(bigname_manifests::ManifestRepository, &'static str)> {
     let (repository, profile) = load_hashed_manifest_repository(root)?;
-    bind_runtime_manifests(&repository, profile, chains)?;
+    bind_runtime_manifests_with(chains, dev_start)?;
     Ok((repository, profile))
 }

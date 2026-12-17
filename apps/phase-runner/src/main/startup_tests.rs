@@ -1,5 +1,5 @@
 use super::*;
-use phase_runner::config::{ChainConfig, SeedBasis, SourceConfig};
+use phase_runner::config::{ChainConfig, SeedBasis, SourceConfig, SourceRole};
 use phase_runner::dev_sepolia_start::DEV_ALLOW_SEPOLIA_START_ENV;
 
 #[test]
@@ -104,4 +104,40 @@ fn runtime_manifest_startup_admits_a_later_sepolia_start_only_with_the_dev_switc
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+#[test]
+fn runtime_manifest_startup_refuses_a_sepolia_reference_that_starts_after_the_intake() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests/sepolia");
+    let chain = |reference_start| {
+        let source = |key, role, start| {
+            SourceConfig::new_with_role(
+                "ethereum-sepolia",
+                key,
+                "drpc",
+                SeedBasis::EthereumHead,
+                start,
+                role,
+                "https://rpc.invalid",
+            )
+            .unwrap()
+        };
+        ChainConfig::new(
+            "ethereum-sepolia",
+            vec![
+                source("intake", SourceRole::Intake, 11_600_000),
+                source("reference", SourceRole::VerificationOnly, reference_start),
+            ],
+            false,
+        )
+        .unwrap()
+    };
+    let mut chains = vec![chain(11_800_000)];
+    let message = prepare_runtime_manifests_with(&root, &mut chains, true)
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("starts at block 11800000"), "{message}");
+    assert!(message.contains("starts at block 11600000"), "{message}");
+    let mut chains = vec![chain(11_600_000)];
+    prepare_runtime_manifests_with(&root, &mut chains, true).unwrap();
 }

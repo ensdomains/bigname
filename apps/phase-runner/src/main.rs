@@ -25,7 +25,9 @@ use tokio_util::sync::CancellationToken;
 mod manifests;
 use manifests::{bind_runtime_manifests, hash_manifests_off_runtime};
 #[cfg(test)]
-use manifests::{load_hashed_manifest_repository, prepare_runtime_manifests};
+use manifests::{
+    load_hashed_manifest_repository, prepare_runtime_manifests, prepare_runtime_manifests_with,
+};
 #[cfg(test)]
 use phase_runner::config::{COMPILED_CHAIN_NAMESPACES, validate_deployment_table_set};
 use phase_runner::manifest_startup::sync_loaded_manifests;
