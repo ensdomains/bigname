@@ -345,10 +345,11 @@ async fn transient_provider_faults_and_partial_receipts_recover_to_control() -> 
     proxy.add_faults([
         FaultSpec::error_once(&fixture.receipt.tx_hash, -32005, "injected capacity limit"),
         FaultSpec::delay_timeout_once(&fixture.receipt.tx_hash, Duration::from_millis(20)),
-        FaultSpec::truncate_times(&fixture.receipt.tx_hash, 8, WINDOW_READ_ATTEMPTS),
+        FaultSpec::malformed_times(&fixture.receipt.tx_hash, 8, WINDOW_READ_ATTEMPTS),
     ]);
 
-    // Leg 1: truncation that outlasts ingest's bounded window re-fetch is terminal.
+    // Leg 1: a complete response that is not valid JSON, on every read of the
+    // window, outlasts ingest's bounded window re-fetch and is terminal.
     let faulted = prepare_corpus(&fixture.deployment).await?;
     // The redo helper records ordinary ingest progress at `head` before it runs
     // the command, so that seeded state is the baseline, not "below the fault".
@@ -359,7 +360,7 @@ async fn transient_provider_faults_and_partial_receipts_recover_to_control() -> 
     for (kind, expected) in [
         (FaultKind::ErrorOnce, 1),
         (FaultKind::DelayTimeout, 1),
-        (FaultKind::Truncate, WINDOW_READ_ATTEMPTS),
+        (FaultKind::Malformed, WINDOW_READ_ATTEMPTS),
     ] {
         ensure!(
             proxy.hit_count(kind) == expected,
@@ -368,16 +369,16 @@ async fn transient_provider_faults_and_partial_receipts_recover_to_control() -> 
         );
     }
     let Err(first_error) = first_attempt else {
-        bail!("truncated JSON on every read of the window should terminate the first bounded redo");
+        bail!("malformed JSON on every read of the window should terminate the first bounded redo");
     };
     ensure!(
         format!("{first_error:#}").contains("JSON-RPC response"),
-        "the first redo failed for a reason other than the truncated response: {first_error:#}"
+        "the first redo failed for a reason other than the malformed response: {first_error:#}"
     );
     ensure!(
         raw_log_count(&faulted.db.pool, &fixture.receipt.tx_hash).await? == 0
             && raw_receipt_count(&faulted.db.pool, &fixture.receipt.tx_hash).await? == 0,
-        "the persistently truncated window unexpectedly retained target facts"
+        "the persistently malformed window unexpectedly retained target facts"
     );
     let failed = ingest_progress(&faulted.db.pool).await?;
     let fault_block = i64::try_from(fixture.receipt.block_number)?;
@@ -400,16 +401,16 @@ async fn transient_provider_faults_and_partial_receipts_recover_to_control() -> 
         "the failed redo published a chain head\nbefore: {baseline:?}\nafter: {failed:?}"
     );
 
-    // Leg 2: a one-off truncated response is rejected, the window is read again by
+    // Leg 2: a one-off malformed response is rejected, the window is read again by
     // the same command, and the re-fetch is visible to the operator.
-    proxy.add_fault(FaultSpec::truncate_once(&fixture.receipt.tx_hash, 8));
+    proxy.add_fault(FaultSpec::malformed_once(&fixture.receipt.tx_hash, 8));
     let recovered_output = rpc_ingest(&faulted, &proxy.url, head)
         .await
-        .context("a one-off truncated response should be re-fetched by the same redo")?;
+        .context("a one-off malformed response should be re-fetched by the same redo")?;
     ensure!(
-        proxy.hit_count(FaultKind::Truncate) == WINDOW_READ_ATTEMPTS + 1,
-        "phase-runner ingest observed {} Truncate hits instead of {}",
-        proxy.hit_count(FaultKind::Truncate),
+        proxy.hit_count(FaultKind::Malformed) == WINDOW_READ_ATTEMPTS + 1,
+        "phase-runner ingest observed {} Malformed hits instead of {}",
+        proxy.hit_count(FaultKind::Malformed),
         WINDOW_READ_ATTEMPTS + 1
     );
     ensure!(
@@ -442,7 +443,56 @@ async fn transient_provider_faults_and_partial_receipts_recover_to_control() -> 
         projected_text(&control.db.pool, &fixture.name).await?
     );
 
-    // Leg 3: a temporarily missing selected receipt is retryable: the same
+    // Leg 3: a response body cut short is a transport failure, retried by the
+    // provider itself. Every earlier fault is spent, so only these cuts fault the
+    // target's log read: three cut attempts and a fourth that answers fit within
+    // the provider's five, and the redo completes without a second pass.
+    // A clean pass first counts the log reads one redo makes.
+    let logs_before_clean = proxy.method_request_count("eth_getLogs");
+    rpc_ingest(&faulted, &proxy.url, head).await?;
+    let clean_log_reads = proxy.method_request_count("eth_getLogs") - logs_before_clean;
+    proxy.add_fault(FaultSpec::truncate_times(
+        &fixture.receipt.tx_hash,
+        8,
+        WINDOW_READ_ATTEMPTS,
+    ));
+    let logs_before_cuts = proxy.method_request_count("eth_getLogs");
+    let absorbed_output = rpc_ingest(&faulted, &proxy.url, head)
+        .await
+        .context("cut response bodies within the provider's attempts should be absorbed")?;
+    ensure!(
+        proxy.hit_count(FaultKind::Truncate) == WINDOW_READ_ATTEMPTS,
+        "phase-runner ingest observed {} Truncate hits instead of {WINDOW_READ_ATTEMPTS}",
+        proxy.hit_count(FaultKind::Truncate)
+    );
+    let cut_log_reads = proxy.method_request_count("eth_getLogs") - logs_before_cuts;
+    ensure!(
+        cut_log_reads == clean_log_reads + WINDOW_READ_ATTEMPTS,
+        "the redo made {cut_log_reads} log reads, not one pass of {clean_log_reads} plus \
+         {WINDOW_READ_ATTEMPTS} retried cuts"
+    );
+    ensure!(
+        absorbed_output.contains("retrying transient JSON-RPC request")
+            && !absorbed_output.contains("re-fetching ingest window")
+            && !absorbed_output.contains("phase failed with a retryable error"),
+        "the cut bodies were not retried by the provider alone: {absorbed_output}"
+    );
+    ensure!(
+        !ingest_progress(&faulted.db.pool).await?.redo_in_progress,
+        "the redo did not complete after the cut bodies were retried"
+    );
+    ensure!(
+        raw_log_count(&faulted.db.pool, &fixture.receipt.tx_hash).await? == 1
+            && raw_receipt_count(&faulted.db.pool, &fixture.receipt.tx_hash).await? == 1,
+        "the redo that absorbed the cut bodies did not retain the target log and receipt"
+    );
+    ensure_raw_rows_match_control(
+        &canonical_raw_rows(&faulted.db.pool).await?,
+        &control_raw_rows,
+        "after the cut bodies were retried",
+    )?;
+
+    // Leg 4: a temporarily missing selected receipt is retryable: the same
     // command must refetch it and finish without an explicit repair.
     let receipt_requests = proxy.transaction_receipt_request_count(&fixture.receipt.tx_hash);
     proxy.add_fault(FaultSpec::drop_receipts_once(&fixture.receipt.tx_hash, 1));

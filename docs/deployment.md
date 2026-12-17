@@ -7788,3 +7788,38 @@ else, the token takes a new name, and the stored rows keep the old one.
 - It adds no schema-migration, index, table, manifest or setting. The manifest-authority
   fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
 - The change ships as an image swap.
+
+## A provider that cuts a response mid-body no longer stops the chain
+
+Before this build, a provider that dropped the connection part-way through a response body
+could stop the chain. A body that ended early, such as a chunked body cut at a chunk-size line
+or one shorter than its `Content-Length`, failed the fetch as a data-integrity error on its
+first attempt. A reset mid-body was already retried. A provider's complete JSON-RPC answer
+`no available upstreams to process a request` was also a data-integrity error. On the head
+fetch that Live and Ingest make each round, either stopped the chain. The runner stayed up with
+no chain running, and the head stayed where it was until someone restarted the runner.
+
+- Both are now transient. The provider retries them with backoff, five attempts in all. When
+  those run out, the runner restarts the phase with its usual backoff, without limit. Each
+  retry logs at `WARN`, as `retrying transient JSON-RPC request` for a single call and
+  `retrying transient JSON-RPC batch` for a batch. Each restart logs
+  `phase failed with a retryable error` at `WARN`. The logged error text is unchanged.
+- A cut can depend on the answer's size, so three reads fall back to a smaller one once their
+  retries run out:
+  - A JSON-RPC batch is sent again as single calls.
+  - A block receipt lookup reads per-transaction receipts, for a block of at most 256
+    transactions. Above that, the lookup stays retryable and is retried only.
+  - A wide-range log prefetch reads the window's own range when that is narrower.
+- Reads with no smaller form, such as Verify's range log read, a window-sized log read, a
+  single call and the head fetch, are retried until the provider answers. Before, a cut that
+  ended early stopped the chain there.
+- An operator redo treats a cut response like any other transient provider failure, retrying
+  with a `WARN` each cycle until the provider answers or the operator interrupts, and an
+  interrupted redo stays resumable.
+- A complete response that is not JSON, other JSON-RPC errors and other HTTP statuses are
+  still not retried.
+- Neither content hash rotates. The change is in the RPC provider and the log prefetch, which
+  are inputs of neither. No redo is needed.
+- It adds no schema-migration, index, table, manifest or setting. The manifest-authority
+  fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
+- The change ships as an image swap.

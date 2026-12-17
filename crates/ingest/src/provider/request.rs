@@ -88,7 +88,8 @@ impl JsonRpcProvider {
                 Err(error) if super::chain_check::chain_mismatch_in(&error).is_some() => {
                     return Err(error);
                 }
-                Err(error) if !retryable(&error) => {
+                // A cut body can depend on the answer's size, so it ends in the smaller calls too.
+                Err(error) if !retryable(&error) || body_read_failed(&error) => {
                     let mut values = Vec::with_capacity(calls.len());
                     for call in calls {
                         values.push(self.request(call.method, call.params).await.with_context(
@@ -223,6 +224,10 @@ impl JsonRpcProvider {
         let body = response
             .text()
             .await
+            .map_err(|mut error| {
+                redact_url(&mut error);
+                ResponseBodyError(error)
+            })
             .context("failed to read JSON-RPC response")?;
         drop(permit);
         if !status.is_success() {
@@ -261,11 +266,13 @@ pub(super) fn retryable(error: &anyhow::Error) -> bool {
     if super::chain_check::chain_mismatch_in(error).is_some() {
         return false;
     }
-    if error.chain().any(|cause| {
-        cause
-            .downcast_ref::<reqwest::Error>()
-            .is_some_and(|error| error.is_connect() || error.is_timeout())
-    }) {
+    if body_read_failed(error)
+        || error.chain().any(|cause| {
+            cause
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|error| error.is_connect() || error.is_timeout())
+        })
+    {
         return true;
     }
     let message = format!("{error:#}").to_ascii_lowercase();
@@ -289,6 +296,10 @@ pub(super) fn retryable(error: &anyhow::Error) -> bool {
             "connection closed",
             // dRPC answers HTTP 400 when no node it routes to serves the request right now.
             "route your request to suitable provider",
+            // A hosted gateway's answer when no node behind it can take the request right now.
+            // The full sentence is matched so that a permanent rejection that only mentions
+            // upstreams is not retried.
+            "no available upstreams to process a request",
             FILTER_POSITION_CAP,
             "provider block hashes changed during range log lookup",
             "provider block disappeared during range log lookup",
@@ -301,6 +312,11 @@ pub(super) fn retryable(error: &anyhow::Error) -> bool {
         ]
         .iter()
         .any(|needle| message.contains(needle))
+}
+
+/// Whether the provider's response was cut off, reset or timed out while its body was read.
+pub(crate) fn body_read_failed(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<ResponseBodyError>())
 }
 
 /// A fixed label for the retry warning, which never carries the provider's own message.
@@ -344,6 +360,24 @@ impl std::fmt::Display for HttpStatusError {
 }
 
 impl std::error::Error for HttpStatusError {}
+
+/// A response whose headers arrived but whose body could not be read to its end: cut off,
+/// reset or timed out part-way. It is a transport failure, retried like a failed connection. A
+/// complete body that is not JSON is a different error and is not retried.
+#[derive(Debug)]
+struct ResponseBodyError(reqwest::Error);
+
+impl std::fmt::Display for ResponseBodyError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, formatter)
+    }
+}
+
+impl std::error::Error for ResponseBodyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        std::error::Error::source(&self.0)
+    }
+}
 
 /// A JSON-RPC error's message is provider text that can echo the endpoint's key; redacted
 /// renderings keep only its code and the code's standard meaning.

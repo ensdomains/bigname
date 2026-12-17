@@ -376,7 +376,13 @@ impl JsonRpcProvider {
                 .map(Receipt::from_value)
                 .collect::<Result<Vec<_>>>()?,
             Ok(Some(_)) => bail!("provider returned non-array block receipts"),
-            Err(error) if super::request::retryable(&error) => {
+            // A cut body can depend on the answer's size, so it falls back to the smaller
+            // per-transaction lookups when there are few enough of them.
+            Err(error)
+                if super::request::retryable(&error)
+                    && !(super::request::body_read_failed(&error)
+                        && bundle.transactions.len() <= MAX_RECEIPT_FALLBACK) =>
+            {
                 return Err(error).context("block receipt lookup exhausted transient retries");
             }
             Ok(None) | Err(_) if bundle.transactions.len() <= MAX_RECEIPT_FALLBACK => {

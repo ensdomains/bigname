@@ -20,6 +20,7 @@ pub enum FaultKind {
     DropLogs,
     DelayTimeout,
     Truncate,
+    Malformed,
     ErrorOnce,
     DropReceipts,
     PrunedState,
@@ -46,6 +47,10 @@ enum FaultAction {
         delay: Duration,
     },
     Truncate {
+        transaction_hash: String,
+        trailing_bytes: usize,
+    },
+    Malformed {
         transaction_hash: String,
         trailing_bytes: usize,
     },
@@ -123,6 +128,27 @@ impl FaultSpec {
             kind: FaultKind::Truncate,
             remaining: Some(times),
             action: FaultAction::Truncate {
+                transaction_hash: normalize_hex(transaction_hash),
+                trailing_bytes,
+            },
+        }
+    }
+
+    pub fn malformed_once(transaction_hash: impl Into<String>, trailing_bytes: usize) -> Self {
+        Self::malformed_times(transaction_hash, trailing_bytes, 1)
+    }
+
+    /// Cut the next `times` matching log responses short and declare the shortened
+    /// length, so the client reads a complete body that is not valid JSON.
+    pub fn malformed_times(
+        transaction_hash: impl Into<String>,
+        trailing_bytes: usize,
+        times: usize,
+    ) -> Self {
+        Self {
+            kind: FaultKind::Malformed,
+            remaining: Some(times),
+            action: FaultAction::Malformed {
                 transaction_hash: normalize_hex(transaction_hash),
                 trailing_bytes,
             },
@@ -365,6 +391,16 @@ impl FaultProxy {
             .len()
     }
 
+    pub fn method_request_count(&self, method: &str) -> usize {
+        self.state
+            .calls
+            .lock()
+            .expect("provider-fault calls lock must not be poisoned")
+            .iter()
+            .filter(|call| call.method == method)
+            .count()
+    }
+
     pub fn transaction_receipt_request_count(&self, transaction_hash: &str) -> usize {
         self.state
             .calls
@@ -465,6 +501,11 @@ async fn serve_connection(
         Some(FaultDirective::Truncate { trailing_bytes }) => {
             let retained = response_body.len().saturating_sub(trailing_bytes).max(1);
             response_body.truncate(retained);
+        }
+        Some(FaultDirective::Malformed { trailing_bytes }) => {
+            let retained = response_body.len().saturating_sub(trailing_bytes).max(1);
+            response_body.truncate(retained);
+            declared_length = response_body.len();
         }
         Some(FaultDirective::Mutated) | None => {}
     }
@@ -586,6 +627,7 @@ enum FaultDirective {
     Mutated,
     DelayTimeout { wait: Duration },
     Truncate { trailing_bytes: usize },
+    Malformed { trailing_bytes: usize },
 }
 
 fn apply_next_fault(
@@ -649,6 +691,15 @@ fn apply_fault_action(
         } => Ok(
             response_contains_transaction(request, response, "eth_getLogs", transaction_hash)
                 .then_some(FaultDirective::Truncate {
+                    trailing_bytes: *trailing_bytes,
+                }),
+        ),
+        FaultAction::Malformed {
+            transaction_hash,
+            trailing_bytes,
+        } => Ok(
+            response_contains_transaction(request, response, "eth_getLogs", transaction_hash)
+                .then_some(FaultDirective::Malformed {
                     trailing_bytes: *trailing_bytes,
                 }),
         ),
@@ -973,6 +1024,7 @@ mod tests {
                 FaultSpec::error_once(transaction_hash, -32005, "retry"),
                 FaultSpec::delay_timeout_once(transaction_hash, Duration::from_millis(1)),
                 FaultSpec::truncate_once(transaction_hash, 1),
+                FaultSpec::malformed_once(transaction_hash, 1),
             ] {
                 rules.push(FaultRule { spec, hits: 0 });
             }
@@ -985,7 +1037,9 @@ mod tests {
         let third = apply_next_fault(&state, &log_request(), &mut log_response(transaction_hash))?;
         assert!(matches!(third, Some(FaultDirective::Truncate { .. })));
         let fourth = apply_next_fault(&state, &log_request(), &mut log_response(transaction_hash))?;
-        assert!(fourth.is_none());
+        assert!(matches!(fourth, Some(FaultDirective::Malformed { .. })));
+        let fifth = apply_next_fault(&state, &log_request(), &mut log_response(transaction_hash))?;
+        assert!(fifth.is_none());
         Ok(())
     }
 

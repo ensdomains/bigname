@@ -8,8 +8,9 @@ use crate::{
     IngestConfig,
     engine::prefetch::RangeLogCache,
     test_chain::{
-        NOISE_ADDRESS, NOISE_TOPIC, Tamper, TestBlock, TestChain, TestLog, TestTransaction,
-        WATCHED_ADDRESS, WATCHED_TOPIC, WIDEST_FILTER_POSITION, hash_of, serve, serve_with_config,
+        CUT_BODIES, NOISE_ADDRESS, NOISE_TOPIC, Tamper, TestBlock, TestChain, TestLog,
+        TestTransaction, WATCHED_ADDRESS, WATCHED_TOPIC, WIDEST_FILTER_POSITION, hash_of, serve,
+        serve_with_config,
     },
 };
 
@@ -86,6 +87,77 @@ async fn poisoned_prefetch_is_discarded_and_fresh_window_matches_clean_facts() -
         bad.counts.get("window_logs"),
         1,
         "the next window should need no recovery"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_prefetch_whose_body_is_always_cut_falls_back_to_the_window_range() -> Result<()> {
+    let chain = TestChain::synthetic(FIRST, 256, 4);
+    let cut = serve(chain.clone(), Tamper::CutWideLogBodies).await?;
+    let good = serve(chain, Tamper::None).await?;
+    let provider = Arc::new(cut.provider);
+    let clean_provider = Arc::new(good.provider);
+    let cache = Mutex::new(RangeLogCache::default());
+    let prefetch = Prefetcher::new(&cache, "provider".into(), FIRST + 9_999);
+    let filter = filter(FIRST + 255);
+    let actual = WindowReader {
+        provider: &provider,
+        coinbase: None,
+        prefetch: Some(&prefetch),
+        filter: &filter,
+    }
+    .fetch(FIRST, FIRST + 255)
+    .await?;
+    let clean = WindowReader {
+        provider: &clean_provider,
+        coinbase: None,
+        prefetch: None,
+        filter: &filter,
+    }
+    .fetch(FIRST, FIRST + 255)
+    .await?;
+    assert_eq!(actual.facts.logs, clean.facts.logs);
+    assert!(
+        cache.lock().await.is_empty(),
+        "the cut prefetch cached nothing"
+    );
+    assert_eq!(cut.counts.get("window_logs"), 1, "the window's own range");
+    assert_eq!(
+        cut.counts.get(CUT_BODIES),
+        5,
+        "prefetch attempts before the fallback"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cut_prefetch_no_wider_than_the_window_is_not_read_again() -> Result<()> {
+    // The finalized ceiling stops the prefetch at the window's end, so the prefetch and the
+    // window's own read are the same range.
+    let to = FIRST + 256;
+    let chain = TestChain::synthetic(FIRST, 257, 4);
+    let cut = serve(chain, Tamper::CutWideLogBodies).await?;
+    let provider = Arc::new(cut.provider);
+    let resolved = provider.resolve(&(FIRST..=to).collect::<Vec<_>>()).await?;
+    let cache = Mutex::new(RangeLogCache::default());
+    let prefetch = Prefetcher::new(&cache, "provider".into(), to);
+    let filter = filter(to);
+    let error = prefetch
+        .logs(&provider, &resolved, &filter.queries()[0], FIRST, to)
+        .await
+        .expect_err("a range cut on every read cannot be answered");
+    assert_eq!(error.kind(), ErrorKind::Transient, "{error}");
+    assert_eq!(
+        cut.counts.get(CUT_BODIES),
+        5,
+        "one range's attempts, and no second read of the same range"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("failed to prefetch selected chain logs"),
+        "{error}"
     );
     Ok(())
 }
