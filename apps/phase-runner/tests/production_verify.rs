@@ -2360,6 +2360,11 @@ async fn sepolia_rejects_an_observed_cursor_tip() -> Result<()> {
 
 #[tokio::test]
 async fn sepolia_rejects_unreviewed_intake_source_shapes_before_verification() -> Result<()> {
+    const NAME: &str = "sepolia_rejects_unreviewed_intake_source_shapes_before_verification";
+    // Its starts of 1 are refused only while the dev switch is off.
+    if phase_runner::dev_sepolia_start::dev_sepolia_start_allowed() {
+        return support::rerun_without_dev_sepolia_start(NAME);
+    }
     let scratch = ScratchDatabase::create("production_verify_sepolia_source_shape").await?;
     let phase = VerifyPhase::with_reference_provider(
         scratch.verification_database(1).await?,

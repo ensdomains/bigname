@@ -41,7 +41,7 @@ fn runtime_manifest_startup_rejects_nonzero_floor_for_other_approved_profile() {
     )
     .unwrap();
     let mut chains = vec![ChainConfig::new("ethereum-sepolia", vec![source], false).unwrap()];
-    let error = prepare_runtime_manifests(&root, &mut chains).unwrap_err();
+    let error = prepare_runtime_manifests_with(&root, &mut chains, false).unwrap_err();
     assert!(
         error
             .to_string()
