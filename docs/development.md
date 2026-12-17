@@ -229,6 +229,13 @@ export BIGNAME_PHASE_RUNNER_SOURCES=ethereum-mainnet:rpc:drpc:ethereum_head:0=ET
 export BIGNAME_PHASE_RUNNER_HYDRATION_RPC_URLS=ethereum-mainnet=http://127.0.0.1:8545
 ```
 
+To run Sepolia from a copy on a local test chain whose history starts after block zero,
+set `BIGNAME_DEV_ALLOW_SEPOLIA_START=1` for the phase runner.
+Only the exact value `1` turns it on. It admits a later start for `ethereum-sepolia` and nothing else.
+A verification-only source must have the same start as the intake, and the first batch waits until
+the finalized block reaches that start ([chain intake](chain-intake.md)).
+Never set it in a deployment.
+
 Then `./scripts/dev-up` launches the phase runner alongside the API. The
 writer phases use `BIGNAME_DATABASE_URL`; verification uses the separately
 credentialed URL and refuses a role that can write application relations. Both
