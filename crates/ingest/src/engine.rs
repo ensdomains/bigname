@@ -7,14 +7,16 @@ use crate::{
     IngestConfig, IngestError, Result,
     coinbase_sql::CoinbaseSqlSource,
     plan::{
-        BASE_COINBASE_SEAM_BLOCK, effective_redo_start, primary_source, publishable_heads,
-        redo_source_target, sort_sources, target_number, validate_request,
+        BASE_COINBASE_SEAM_BLOCK, effective_redo_start, first_batch_finality_wait, primary_source,
+        publishable_heads, redo_source_target, sort_sources, target_number, validate_request,
     },
     provider::{
         ChainProvider, ProviderKind, RpcCounters, SharedProvider, normalized_kind, provider_error,
     },
 };
 
+#[cfg(test)]
+mod finality_wait_tests;
 mod live;
 mod live_plan;
 pub(crate) mod prefetch;
@@ -171,6 +173,20 @@ impl Engine {
             .iter()
             .map(|cursor| (cursor.key.as_str(), cursor))
             .collect::<BTreeMap<_, _>>();
+        let finalized = head_snapshot
+            .finalized
+            .as_ref()
+            .map_or(i64::MAX, |block| block.number);
+        for source in &request.sources {
+            let stored_nothing = cursor_by_key
+                .get(source.key.as_str())
+                .is_none_or(|cursor| cursor.last_processed.is_none());
+            if let Some(message) =
+                first_batch_finality_wait(&request.chain_id, source, stored_nothing, finalized)
+            {
+                return Err(IngestError::transient(message));
+            }
+        }
         let mut states = Vec::with_capacity(request.sources.len());
         for source in &request.sources {
             let cursor = cursor_by_key.get(source.key.as_str()).copied();
