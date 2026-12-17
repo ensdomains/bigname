@@ -234,6 +234,7 @@ set `BIGNAME_DEV_ALLOW_SEPOLIA_START=1` for the phase runner.
 Only the exact value `1` turns it on. It admits a later start for `ethereum-sepolia` and nothing else.
 A verification-only source must have the same start as the intake, and the first batch waits until
 the finalized block reaches that start ([chain intake](chain-intake.md)).
+On a local Anvil with 32-slot epochs the finalized block is 64 behind the latest, so start at the fork block, or mine 65 blocks first.
 Never set it in a deployment.
 
 Then `./scripts/dev-up` launches the phase runner alongside the API. The

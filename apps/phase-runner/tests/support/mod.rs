@@ -475,6 +475,9 @@ pub fn rerun_without_dev_sepolia_start(name: &str) -> Result<()> {
         .args(["--exact", name, "--nocapture"])
         .env_remove(phase_runner::dev_sepolia_start::DEV_ALLOW_SEPOLIA_START_ENV)
         .output()?;
-    anyhow::ensure!(output.status.success(), "{name} failed without the switch");
+    anyhow::ensure!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{name} did not pass once without the switch"
+    );
     Ok(())
 }

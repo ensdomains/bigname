@@ -318,7 +318,8 @@ The switch lifts only the start condition, and only for `ethereum-sepolia`. It h
 - The verification-only source must start at the same block as the intake source.
   Start-up refuses a pair whose starts differ and names both.
 - The first batch waits until the finalized block reaches the start. It stores nothing
-  and logs the wait. Head publication needs stored ancestry down to the finalized block.
+  and records a retryable failure of the Ingest phase, with a warning at each try.
+  Head publication needs stored ancestry down to the finalized block.
 - The history is partial. Never set it in a deployment.
 
 The target-covering Sepolia intake cursor must match the configured intake
