@@ -1553,9 +1553,17 @@ For an existing API role, after applying
 additional SELECT grants before serving the new API binary. On a serving standby, wait for
 the schema-migration and grants applied on the primary to replay there. The API startup check
 refuses to start if any of the four catalogue relations is absent or unreadable. The list also
-carries `project_event_count`, which needs `20261104130000_project_event_count.sql` and which
-the startup check does not require (see
-[serving the stored event counts](#serving-the-stored-event-counts)).
+carries the four stored-family tables the API reads. Each is created by its own
+schema-migration, which must be applied first:
+
+- `project_child_listing` and `project_child_listing_count`, from
+  `20261103120000_project_child_listing.sql`. Without the grant the API starts and logs one
+  `WARN`, and the subnames and registry labels pages and `include=counts` answer
+  `internal_error` (see [the child listing family](#the-child-listing-family-and-its-counts)).
+- `project_address_listing`, from `20261104140000_project_address_listing.sql`. The startup
+  check refuses to start without it (see [the address listing family](#the-address-listing-family)).
+- `project_event_count`, from `20261104130000_project_event_count.sql`. The startup check does
+  not require it (see [serving the stored event counts](#serving-the-stored-event-counts)).
 
 ```sql
 GRANT SELECT ON TABLE
@@ -1563,6 +1571,9 @@ GRANT SELECT ON TABLE
     bigname_phase.project_history_source,
     bigname_phase.project_history_source_edge,
     bigname_phase.project_history_catalogue_marker,
+    bigname_phase.project_child_listing,
+    bigname_phase.project_child_listing_count,
+    bigname_phase.project_address_listing,
     bigname_phase.project_event_count
 TO bigname_api;
 ```
@@ -5480,7 +5491,14 @@ concurrently under the same name before the release. A missing index is built wi
 ordinary `CREATE INDEX`, which holds a SHARE lock on its table until the schema-migration
 commits and blocks the table's writers. Apply the schema-migration with the phase runner,
 redo processes and API stopped, with the same `lock_timeout`, `statement_timeout` and retry
-procedure as the other index schema-migrations and `--target-version 20261028120000`.
+procedure as the other index schema-migrations.
+
+- On a database whose newest applied version is below `20261028120000`,
+  `--target-version 20261028120000` applies the versions up to it and this one last.
+- On a database that already has a later version applied, pass no `--target-version`.
+  `sqlx migrate run` applies every pending version in ascending order, including versions
+  below the newest applied one. It refuses a `--target-version` below the newest applied
+  version and applies nothing.
 
 On a large initialized database, prebuild the missing indexes concurrently first, outside a
 transaction. The phase runner and API can keep running while they build. The
@@ -7328,10 +7346,14 @@ observations and updates the targets by name, so no plan of it joins every surfa
   `name_surfaces (chain_id, logical_name_id)`. Each is a plain `CREATE INDEX` with a SHARE
   lock on `name_surfaces` until the schema-migration commits, which blocks Interpret's writes
   to it. Apply it with the phase runner, redo processes and API stopped, with the
-  `lock_timeout`, `statement_timeout` and retry procedure of [Server Compose](#server-compose)
-  and `--target-version 20261027140000`. On a large initialized database, prebuild both
-  concurrently first, outside a transaction, so the schema-migration finds them and skips the
-  builds:
+  `lock_timeout`, `statement_timeout` and retry procedure of [Server Compose](#server-compose).
+  On a database whose newest applied version is below `20261027140000`, pass
+  `--target-version 20261027140000`. On a database that already has a later version applied,
+  pass no `--target-version`. `sqlx migrate run` applies every pending version in ascending
+  order, including versions below the newest applied one, and refuses a `--target-version`
+  below the newest applied version without applying anything. On a large initialized
+  database, prebuild both concurrently first, outside a transaction, so the schema-migration
+  finds them and skips the builds:
 
 ```sql
 CREATE INDEX CONCURRENTLY IF NOT EXISTS name_surfaces_released_witness_idx
