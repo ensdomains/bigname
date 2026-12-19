@@ -327,3 +327,74 @@ fn sepolia_direct_intake_keeps_rpc_reference_and_provider_trust() -> RunnerResul
     }
     Ok(())
 }
+
+#[test]
+fn dev_sepolia_start_switch_admits_a_later_sepolia_start_and_leaves_mainnet_alone()
+-> RunnerResult<()> {
+    const CHILD: &str = "BIGNAME_TEST_DEV_SEPOLIA_START_SHAPE_CHILD";
+    const NAME: &str = "verify_phase::source_roles::tests::dev_sepolia_start_switch_admits_a_later_sepolia_start_and_leaves_mainnet_alone";
+    if let Some(expected) = std::env::var_os(CHILD) {
+        let source = |chain_id: &str, role| {
+            SourceConfig::new_with_role(
+                chain_id,
+                "node",
+                "drpc",
+                SeedBasis::EthereumHead,
+                11_626_442,
+                role,
+                "https://node.invalid",
+            )
+        };
+        let intake = source("ethereum-sepolia", SourceRole::Intake)?;
+        let reference = source("ethereum-sepolia", SourceRole::VerificationOnly)?;
+        let shapes = [
+            validate_intake_shape("ethereum-sepolia", &[&intake]),
+            validate_sepolia_verification_shape("ethereum-sepolia", &[&reference]),
+        ];
+        assert!(
+            shapes
+                .iter()
+                .all(|shape| shape.is_ok() == (expected == "admitted"))
+        );
+        if expected == "refused" {
+            assert_eq!(
+                shapes[0].as_ref().unwrap_err().to_string(),
+                "chain ethereum-sepolia intake descriptors [ethereum-sepolia:node] violate the \
+                 required shape: exactly one dRPC or Reth DB intake-capable source with \
+                 ethereum_head seed basis and start block 0"
+            );
+        }
+        assert!(
+            validate_intake_shape(
+                "ethereum-mainnet",
+                &[&source("ethereum-mainnet", SourceRole::Intake)?]
+            )
+            .is_err()
+        );
+        return Ok(());
+    }
+    // A child process reads the switch from its own environment without mutating this one.
+    for (value, expected) in [
+        (None, "refused"),
+        (Some("0"), "refused"),
+        (Some("1"), "admitted"),
+    ] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", NAME, "--nocapture"])
+            .env(CHILD, expected);
+        match value {
+            Some(value) => {
+                command.env(crate::dev_sepolia_start::DEV_ALLOW_SEPOLIA_START_ENV, value)
+            }
+            None => command.env_remove(crate::dev_sepolia_start::DEV_ALLOW_SEPOLIA_START_ENV),
+        };
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "switch {value:?} expected {expected}\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+    Ok(())
+}

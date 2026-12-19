@@ -467,3 +467,23 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLogs {
         self.clone()
     }
 }
+
+/// Runs the named test of the calling binary again in a child process with the dev Sepolia start
+/// switch set to `switch`, or unset for `None`, for a test whose result depends on the switch.
+pub fn rerun_with_dev_sepolia_start(name: &str, switch: Option<&str>) -> Result<()> {
+    let variable = phase_runner::dev_sepolia_start::DEV_ALLOW_SEPOLIA_START_ENV;
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(["--exact", name, "--nocapture"]);
+    match switch {
+        Some(value) => command.env(variable, value),
+        None => command.env_remove(variable),
+    };
+    let output = command.output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    anyhow::ensure!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{name} did not pass once with the switch {switch:?}\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}

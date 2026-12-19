@@ -142,6 +142,26 @@ pub fn redo_source_target(source: &SourceDescriptor, range_to: i64) -> i64 {
     }
 }
 
+/// The message of the wait a first Sepolia batch makes while its source starts above the finalized
+/// block, or `None`. Publishing heads needs stored ancestry down to the finalized block, so
+/// storing from above it would end in a lineage gap that no retry ends. A start of zero never waits.
+pub fn first_batch_finality_wait(
+    chain_id: &str,
+    source: &SourceDescriptor,
+    stored_nothing: bool,
+    finalized: i64,
+) -> Option<String> {
+    (chain_id == "ethereum-sepolia" && stored_nothing && source.start_block > finalized).then(
+        || {
+            format!(
+                "source {} starts at block {}, above the finalized block {finalized}: the first \
+             batch waits for finality to reach the start and stores nothing until then",
+                source.key, source.start_block
+            )
+        },
+    )
+}
+
 pub fn publishable_heads(current: &Marker, snapshot: &HeadSnapshot) -> HeadMarkers {
     let safe = snapshot
         .safe
@@ -197,6 +217,18 @@ mod tests {
             endpoint: "test".to_owned(),
             recorded_genesis: None,
         }
+    }
+
+    #[test]
+    fn a_first_sepolia_batch_waits_while_its_start_is_above_the_finalized_block() {
+        let wait = |chain: &str, start, stored_nothing, finalized| {
+            first_batch_finality_wait(chain, &source("drpc", start), stored_nothing, finalized)
+        };
+        assert!(wait("ethereum-sepolia", 100, true, 99).is_some());
+        assert_eq!(wait("ethereum-sepolia", 100, true, 100), None);
+        assert_eq!(wait("ethereum-sepolia", 0, true, 0), None);
+        assert_eq!(wait("ethereum-sepolia", 100, false, 99), None);
+        assert_eq!(wait("ethereum-mainnet", 100, true, 99), None);
     }
 
     #[test]
