@@ -320,7 +320,9 @@ The switch lifts only the start condition, and only for `ethereum-sepolia`. It h
   Start-up refuses a pair whose starts differ and names both.
 - The first batch waits until the finalized block reaches the start. Until then Ingest
   stores no block. Each try records a retryable failure of the Ingest phase and logs a warning.
+  A start the chain has not reached yet waits the same way.
   Head publication needs stored ancestry down to the finalized block.
+- `phase-runner source-transport` still requires a start of zero.
 - The history is partial. Never set it in a deployment.
 
 The target-covering Sepolia intake cursor must match the configured intake
