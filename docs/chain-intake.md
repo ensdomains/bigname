@@ -310,6 +310,7 @@ Base-aware local database verification is tracked by
 enforcement, a distinct verification-only Sepolia dRPC records
 `cross_checked`; without one, Verify records `quick_synced` and never compares
 intake with itself.
+
 Development exception: with `BIGNAME_DEV_ALLOW_SEPOLIA_START` set to exactly `1`,
 a Sepolia source may start after block zero. A copy of Sepolia on a local test chain
 needs this. Unset, or with any other value, the rules above apply unchanged.
@@ -317,8 +318,8 @@ The switch lifts only the start condition, and only for `ethereum-sepolia`. It h
 
 - The verification-only source must start at the same block as the intake source.
   Start-up refuses a pair whose starts differ and names both.
-- The first batch waits until the finalized block reaches the start. It stores nothing
-  and records a retryable failure of the Ingest phase, with a warning at each try.
+- The first batch waits until the finalized block reaches the start. Until then Ingest
+  stores no block. Each try records a retryable failure of the Ingest phase and logs a warning.
   Head publication needs stored ancestry down to the finalized block.
 - The history is partial. Never set it in a deployment.
 
