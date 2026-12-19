@@ -2363,7 +2363,7 @@ async fn sepolia_rejects_unreviewed_intake_source_shapes_before_verification() -
     const NAME: &str = "sepolia_rejects_unreviewed_intake_source_shapes_before_verification";
     // Its starts of 1 are refused only while the dev switch is off.
     if phase_runner::dev_sepolia_start::dev_sepolia_start_allowed() {
-        return support::rerun_without_dev_sepolia_start(NAME);
+        return support::rerun_with_dev_sepolia_start(NAME, None);
     }
     let scratch = ScratchDatabase::create("production_verify_sepolia_source_shape").await?;
     let phase = VerifyPhase::with_reference_provider(
