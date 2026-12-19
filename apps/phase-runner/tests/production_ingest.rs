@@ -182,6 +182,46 @@ async fn persistent_filter_position_cap_restarts_ingest_instead_of_stopping_the_
     scratch.cleanup().await
 }
 
+/// A Sepolia source that starts above the finalized block must not store blocks the head
+/// publication cannot reach.
+///
+/// The source starts at block 1. The provider reports block 0 as finalized three times. Ingest
+/// waits through them, then stores from its start and publishes the heads.
+#[tokio::test]
+async fn a_sepolia_start_above_the_finalized_block_waits_then_publishes_the_heads() -> Result<()> {
+    const NAME: &str = "a_sepolia_start_above_the_finalized_block_waits_then_publishes_the_heads";
+    // The runner admits a start of 1 only while the dev switch is on.
+    if !phase_runner::dev_sepolia_start::dev_sepolia_start_allowed() {
+        return support::rerun_with_dev_sepolia_start(NAME, Some("1"));
+    }
+    let scratch = ScratchDatabase::create("production_ingest_finality_wait").await?;
+    seed_watch_set(scratch.pool(), SEPOLIA).await?;
+    let lagging = Arc::new(AtomicUsize::new(3));
+    let (endpoint, server) = spawn_lagging_finality_rpc(Arc::clone(&lagging)).await?;
+    let chain = sepolia_ingest_chain_with("intake", "drpc", SeedBasis::EthereumHead, 1, &endpoint)?;
+    let runner = production_ingest_runner(scratch.runner(), "finality-wait")?;
+    run_until_ingest_handoff(runner, chain, scratch.pool(), BLOCK_1).await?;
+    server.abort();
+    assert_eq!(
+        lagging.load(Ordering::SeqCst),
+        0,
+        "all three lagging answers were given"
+    );
+    let stored: (i64, Option<i64>) =
+        sqlx::query_as("SELECT count(*), min(block_number) FROM chain_lineage WHERE chain_id = $1")
+            .bind(SEPOLIA)
+            .fetch_one(scratch.pool())
+            .await?;
+    assert_eq!(stored, (1, Some(1)));
+    let finalized: Option<i64> =
+        sqlx::query_scalar("SELECT finalized_block_number FROM chain_heads WHERE chain_id = $1")
+            .bind(SEPOLIA)
+            .fetch_one(scratch.pool())
+            .await?;
+    assert_eq!(finalized, Some(1));
+    scratch.cleanup().await
+}
+
 /// A provider that drops the connection part-way through the ingest head fetch's response body
 /// must not stop the chain. The fetch is retried and Ingest reaches the provider's head.
 #[tokio::test]
@@ -5285,6 +5325,51 @@ async fn filter_cap_rpc(
                     "message": "exceed max addresses or topics per search position"
                 }
             });
+        }
+        rpc_response(request, true, false)
+    };
+    match request.as_array() {
+        Some(requests) => Json(Value::Array(requests.iter().map(respond).collect())),
+        None => Json(respond(&request)),
+    }
+}
+
+/// [`spawn_rpc`]'s chain, whose `finalized` tag answers block 0 while `lagging` is above zero.
+async fn spawn_lagging_finality_rpc(
+    lagging: Arc<AtomicUsize>,
+) -> Result<(String, tokio::task::JoinHandle<()>)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new()
+                .route("/", post(lagging_finality_rpc))
+                .with_state(lagging),
+        )
+        .await
+        .expect("lagging-finality test RPC server");
+    });
+    Ok((format!("http://{address}/"), server))
+}
+
+async fn lagging_finality_rpc(
+    State(lagging): State<Arc<AtomicUsize>>,
+    Json(request): Json<Value>,
+) -> Json<Value> {
+    let respond = |request: &Value| {
+        let finalized = request["method"] == "eth_getBlockByNumber"
+            && request.pointer("/params/0") == Some(&json!("finalized"));
+        if finalized
+            && lagging
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+        {
+            let mut block_zero = request.clone();
+            block_zero["params"][0] = json!("0x0");
+            return rpc_response(&block_zero, true, false);
         }
         rpc_response(request, true, false)
     };

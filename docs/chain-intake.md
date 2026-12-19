@@ -292,7 +292,7 @@ Existing database source bindings still apply: changing a stored source kind or
 key is not an automatic transport migration. `base-mainnet` has one Coinbase
 SQL historical source and one dRPC source meeting at block `48,428,000`. Each
 chain may add one distinct verification-only source of its supported kind. `ethereum-sepolia` has exactly one
-dRPC or local Reth DB intake source with `ethereum_head` seed basis and start block zero, plus zero or one verification-only dRPC with the same seed basis and start. The
+dRPC or local Reth DB intake source with `ethereum_head` seed basis and start block zero, plus zero or one verification-only dRPC with the same seed basis and start (a development exception follows below). The
 runner will validate the Sepolia rule before Ingest creates a source cursor,
 contacts the provider, or writes raw facts. Live follow uses only the chain
 block provider from that
@@ -310,6 +310,21 @@ Base-aware local database verification is tracked by
 enforcement, a distinct verification-only Sepolia dRPC records
 `cross_checked`; without one, Verify records `quick_synced` and never compares
 intake with itself.
+
+Development exception: with `BIGNAME_DEV_ALLOW_SEPOLIA_START` set to exactly `1`,
+a Sepolia source may start after block zero. A copy of Sepolia on a local test chain
+needs this. Unset, or with any other value, the rules above apply unchanged.
+The switch lifts only the start condition, and only for `ethereum-sepolia`. It has limits:
+
+- The verification-only source must start at the same block as the intake source.
+  Start-up refuses a pair whose starts differ and names both.
+- The first batch waits until the finalized block reaches the start. Until then Ingest
+  stores no block. Each try records a retryable failure of the Ingest phase and logs a warning.
+  A start the chain has not reached yet waits the same way.
+  Head publication needs stored ancestry down to the finalized block.
+- `phase-runner source-transport` still requires a start of zero.
+- The history is partial. Never set it in a deployment.
+
 The target-covering Sepolia intake cursor must match the configured intake
 source key, kind, seed basis, and start block and must cover the finalized
 verification target. Verify checks

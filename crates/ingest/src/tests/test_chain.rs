@@ -46,6 +46,8 @@ pub(crate) enum Tamper {
     /// A receipt that claims a block this window did not resolve.
     ReceiptBlockHashMoved(i64),
     EmptyRangeAfterReorg(i64),
+    /// The `finalized` tag answers this block, not the newest one.
+    FinalizedAt(i64),
     /// A receipt the provider no longer has.
     NullReceipt(i64),
     /// A transaction the provider no longer has.
@@ -342,6 +344,10 @@ impl TestNode {
             .first()
             .and_then(Value::as_str)
             .and_then(|tag| match tag {
+                "finalized" if matches!(self.tamper, Tamper::FinalizedAt(_)) => match self.tamper {
+                    Tamper::FinalizedAt(number) => Some(number),
+                    _ => None,
+                },
                 "latest" | "safe" | "finalized" => {
                     self.chain.blocks.last().map(|block| block.number)
                 }

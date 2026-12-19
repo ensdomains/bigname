@@ -1275,6 +1275,7 @@ in the same step.
    reset, then run Sepolia through Verify before Live. Require
    `cross_checked`, confirm
    exactly one intake dRPC uses `ethereum_head` and start block zero, confirm
+   `BIGNAME_DEV_ALLOW_SEPOLIA_START` is not set, confirm
    only its cursor exists and the finalized Verify target is covered, and use
    provider/operator request accounting to confirm the verification-only key
    received zero Ingest/Live requests. For every affected chain, require the
