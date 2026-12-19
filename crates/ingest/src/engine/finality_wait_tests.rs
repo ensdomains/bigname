@@ -22,21 +22,32 @@ async fn a_first_sepolia_batch_above_the_finalized_block_waits_and_stores_nothin
         recorded_genesis: None,
     };
 
-    let error = engine
-        .run_batch(BatchRequest {
-            chain_id: "ethereum-sepolia".to_owned(),
-            sources: vec![source],
-            cursors: Vec::new(),
-            redo_range: None,
-            resume_current: None,
-        })
-        .await
-        .expect_err("a start above the finalized block must wait");
+    // The runner stores a source's cursor before its first batch, so its request carries one with
+    // nothing processed.
+    let bound_cursor = SourceCursor {
+        key: source.key.clone(),
+        next_block: 100,
+        target_block: None,
+        last_processed: None,
+        redo_loaded_boundary: None,
+    };
+    for cursors in [Vec::new(), vec![bound_cursor]] {
+        let error = engine
+            .run_batch(BatchRequest {
+                chain_id: "ethereum-sepolia".to_owned(),
+                sources: vec![source.clone()],
+                cursors,
+                redo_range: None,
+                resume_current: None,
+            })
+            .await
+            .expect_err("a start above the finalized block must wait");
 
-    assert_eq!(error.kind(), ErrorKind::Transient);
-    let message = error.to_string();
-    assert!(message.contains("starts at block 100"), "{message}");
-    assert!(message.contains("finalized block 99"), "{message}");
+        assert_eq!(error.kind(), ErrorKind::Transient);
+        let message = error.to_string();
+        assert!(message.contains("starts at block 100"), "{message}");
+        assert!(message.contains("finalized block 99"), "{message}");
+    }
     assert_eq!(node.counts.get("eth_getLogs"), 0);
     Ok(())
 }

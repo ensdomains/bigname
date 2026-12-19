@@ -351,7 +351,11 @@ fn dev_sepolia_start_switch_admits_a_later_sepolia_start_and_leaves_mainnet_alon
             validate_intake_shape("ethereum-sepolia", &[&intake]),
             validate_sepolia_verification_shape("ethereum-sepolia", &[&reference]),
         ];
-        assert!(shapes.iter().all(|shape| shape.is_ok()) == (expected == "admitted"));
+        assert!(
+            shapes
+                .iter()
+                .all(|shape| shape.is_ok() == (expected == "admitted"))
+        );
         if expected == "refused" {
             assert_eq!(
                 shapes[0].as_ref().unwrap_err().to_string(),
