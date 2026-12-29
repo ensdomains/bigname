@@ -7846,3 +7846,29 @@ no chain running, and the head stayed where it was until someone restarted the r
 - It adds no schema-migration, index, table, manifest or setting. The manifest-authority
   fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
 - The change ships as an image swap.
+
+## A newest block the provider leaves out no longer stops the chain
+
+Before this build, a provider that announced a head and then answered a read of that block by
+number with nothing could stop the chain. A gateway whose nodes are not equally far gives such
+an answer, above all right after a reorganization, when one node has dropped the old block and
+does not have the new one yet. One such answer was enough in two reads: Live's walk from the
+published head back to a block the provider still holds, and Ingest's read of its target block
+at the start of a batch. In the window reads of both phases it took three in a row. The runner
+stayed up with no chain running until someone restarted it.
+
+- A missing block above the finalized head is now transient. The runner restarts the phase with
+  its usual backoff, without limit, and each attempt reads the provider's heads again. Each
+  restart logs `phase failed with a retryable error` at `WARN`. The logged error text is
+  unchanged, such as `failed to walk live head ancestry 101..=164: provider omitted block 164`.
+- While the answer does not change, the phase row alternates between `running` and `failed`, so
+  `BignamePhaseFailed` pages as it does for any other transient error that lasts.
+- Ingest takes the finalized head from the provider, Live from the published heads. A missing
+  finalized block is lost history and still stops the chain.
+- An Ingest redo, Verify and the direct reader of a local node's database are unchanged. They
+  treat any missing block as a data-integrity error.
+- Neither content hash rotates. The change is in Ingest's and Live's provider reads, which are
+  inputs of neither. No redo is needed.
+- It adds no schema-migration, index, table, manifest or setting. The manifest-authority
+  fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
+- The change ships as an image swap.

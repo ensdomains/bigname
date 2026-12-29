@@ -36,6 +36,7 @@ pub use chain_check::{
     ExpectedRpcChain, ObservedRpcChain, RPC_CHAIN_RECHECK_INTERVAL, RpcChainCheck, RpcChainMismatch,
 };
 pub use counters::{RpcCount, RpcCountKind, RpcCounters};
+pub(crate) use types::OmittedBlock;
 pub use types::{
     Block, BlockBundle, HeadSnapshot, Log, Receipt, ResolvedBlock, Transaction, TransactionPayload,
 };
@@ -452,6 +453,9 @@ pub fn provider_error(context: &str, error: anyhow::Error) -> crate::IngestError
             context,
             mismatch.clone(),
         );
+    }
+    if let Some(omitted) = error.downcast_ref::<OmittedBlock>() {
+        return crate::IngestError::with_source(crate::ErrorKind::DataIntegrity, context, *omitted);
     }
     let kind = if is_retryable(&error) {
         crate::ErrorKind::Transient

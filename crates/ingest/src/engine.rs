@@ -211,7 +211,9 @@ impl Engine {
             let resolver = self
                 .resolver(&request.chain_id, source, &request.sources)
                 .await?;
-            let target = resolve_marker(&resolver, target_number).await?;
+            let target = resolve_marker(&resolver, target_number)
+                .await
+                .map_err(|error| error.retry_omitted_above(finalized))?;
             states.push(NormalSourceState {
                 source,
                 next: cursor.map_or(source.start_block, |cursor| cursor.next_block),
@@ -249,7 +251,8 @@ impl Engine {
                     to,
                     prefetch_ceiling,
                 )
-                .await?;
+                .await
+                .map_err(|error| error.retry_omitted_above(finalized))?;
             state.current = Some(result.marker);
             state.next = to.saturating_add(1);
             written_bytes = result.estimated_write_bytes;

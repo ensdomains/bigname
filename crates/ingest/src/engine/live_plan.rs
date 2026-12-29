@@ -163,6 +163,7 @@ async fn find_common_ancestor(
                 &format!("failed to walk live head ancestry {chunk_floor}..={from}"),
                 error,
             )
+            .retry_omitted_above(floor)
         })?;
         let stored = load_readable_hashes(pool, chain_id, chunk_floor, from).await?;
         if let Some(block) = resolved

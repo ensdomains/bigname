@@ -60,7 +60,8 @@ impl Engine {
                     // prefetched range could be read before the reorg that changes it.
                     None,
                 )
-                .await?;
+                .await
+                .map_err(|error| error.retry_omitted_above(common.number))?;
             self.require_loaded_suffix_descends_from(&request.chain_id, &loaded.marker, &common)
                 .await?;
             (loaded.marker, loaded.estimated_write_bytes)
