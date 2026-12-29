@@ -2626,6 +2626,112 @@ async fn live_retries_when_a_resolved_height_disappears_after_empty_logs() -> Re
     scratch.cleanup().await
 }
 
+/// A one-block reorganization replaces the published head while the node that answers the reads by
+/// number has dropped the old block and does not have the new one yet. The chain keeps running
+/// and follows to the new head.
+#[tokio::test]
+async fn live_follows_through_a_replaced_head_block_a_node_lacks() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_live_lacking_node").await?;
+    let chain = "live-lacking-node";
+    seed_branch(scratch.pool(), chain, 1, 0, None).await?;
+    publish(scratch.pool(), chain, 1, 0, 0, 0).await?;
+    seed_completed_spine(scratch.pool(), chain, 0, &block_hash(1, 0)).await?;
+    seed_empty_watch_manifest(scratch.pool(), chain).await?;
+    let fixture = RpcFixture::spawn(1, 4).await?;
+    let engine = Arc::new(Engine::new(scratch.pool().clone()));
+    let runner = production_runner(&scratch, engine, chain)?;
+    let configured_chain = live_chain(chain, &fixture.endpoint)?;
+    let cancellation = CancellationToken::new();
+    let run_cancellation = cancellation.clone();
+    let mut task =
+        tokio::spawn(async move { runner.run_chain(&configured_chain, run_cancellation).await });
+    wait_for_rederived_or_runner_stop(scratch.pool(), chain, 4, &block_hash(1, 4), &mut task)
+        .await?;
+
+    {
+        let mut state = fixture.state.write().await;
+        apply_fixture_reorg(&mut state, 2, 3, 5);
+        state.behind = Some((3, 3));
+    }
+    wait_for_rederived_or_runner_stop(scratch.pool(), chain, 5, &block_hash(2, 5), &mut task)
+        .await?;
+    assert!(fixture.state.read().await.behind.is_none());
+    cancellation.cancel();
+    task.await??;
+    fixture.server.abort();
+    scratch.cleanup().await
+}
+
+/// A block above the finalized head that the provider announced and then leaves out is retried from
+/// fresh heads, whether the ancestry walk or the window misses it. A missing finalized block is
+/// lost history and stays terminal.
+#[tokio::test]
+async fn live_retries_a_missing_block_only_above_the_finalized_head() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_live_missing_block").await?;
+    let transient = bigname_ingest::ErrorKind::Transient;
+    let terminal = bigname_ingest::ErrorKind::DataIntegrity;
+    // The walk reads once. The window reads up to three times after it.
+    for (chain, published, finalized, reorg, behind, kind, message) in [
+        (
+            "live-missing-walk",
+            4,
+            0,
+            Some((2, 3, 5)),
+            (1, 3),
+            transient,
+            "failed to walk live head ancestry 0..=4: provider omitted block 4",
+        ),
+        (
+            "live-missing-window",
+            3,
+            0,
+            None,
+            (4, 3),
+            transient,
+            "failed to resolve ingest blocks 4..=4: provider omitted block 4",
+        ),
+        (
+            "live-missing-finalized",
+            4,
+            2,
+            None,
+            (1, 1),
+            terminal,
+            "failed to walk live head ancestry 2..=4: provider omitted block 2",
+        ),
+    ] {
+        seed_branch(scratch.pool(), chain, 1, published, None).await?;
+        publish(scratch.pool(), chain, 1, published, finalized, finalized).await?;
+        seed_empty_watch_manifest(scratch.pool(), chain).await?;
+        let fixture = RpcFixture::spawn(1, 4).await?;
+        {
+            let mut state = fixture.state.write().await;
+            if let Some((branch, ancestor, through)) = reorg {
+                apply_fixture_reorg(&mut state, branch, ancestor, through);
+            }
+            state.behind = Some(behind);
+        }
+        let engine = Engine::new(scratch.pool().clone());
+        let request = || live_request(chain, &fixture.endpoint, 0, block_hash(1, 0));
+        let before = rewind_snapshot(scratch.pool(), chain).await?;
+
+        let error = engine
+            .run_live_batch(request())
+            .await
+            .expect_err("a block the provider leaves out must not be passed over");
+        assert_eq!(error.to_string(), message);
+        assert_eq!(error.kind(), kind, "{chain}");
+        assert_eq!(rewind_snapshot(scratch.pool(), chain).await?, before);
+
+        let head = fixture.state.read().await.canonical.last().cloned();
+        let recovered = engine.run_live_batch(request()).await?;
+        assert!(recovered.caught_up, "{chain}");
+        assert_eq!(Some(recovered.current.hash), head, "{chain}");
+        fixture.server.abort();
+    }
+    scratch.cleanup().await
+}
+
 /// A provider that drops the connection part-way through a head fetch's response body. The
 /// fetch is retried, and Live keeps following the chain.
 #[tokio::test]
@@ -4329,6 +4435,9 @@ struct RpcChain {
     requests: usize,
     /// Report the head as the safe block too, instead of block 0.
     safe_at_head: bool,
+    /// The next so many batches of reads by number reach a node whose chain ends at this height,
+    /// as behind a gateway whose nodes are not equally far.
+    behind: Option<(usize, i64)>,
 }
 
 struct RpcFixture {
@@ -4423,6 +4532,7 @@ fn rpc_chain(branch: u64, through: i64) -> RpcChain {
         reorg_after_logs: None,
         requests: 0,
         safe_at_head: false,
+        behind: None,
     }
 }
 
@@ -4451,6 +4561,9 @@ async fn chain_rpc(
                     .is_some_and(|selector| selector.starts_with("0x"))
         })
     });
+    if is_number_batch && let Some((batches, height)) = state.behind {
+        state.behind = (batches > 1).then(|| (batches - 1, height));
+    }
     if is_number_batch
         && let Some((branch, ancestor, through)) = state.reorg_after_number_batch.take()
     {
@@ -4502,7 +4615,9 @@ fn chain_rpc_response(state: &RpcChain, request: &Value) -> Value {
                 "latest" => state.canonical.len().checked_sub(1),
                 "safe" if state.safe_at_head => state.canonical.len().checked_sub(1),
                 "safe" | "finalized" => Some(0),
-                quantity => usize::from_str_radix(quantity.trim_start_matches("0x"), 16).ok(),
+                quantity => usize::from_str_radix(quantity.trim_start_matches("0x"), 16)
+                    .ok()
+                    .filter(|index| state.behind.is_none_or(|(_, end)| *index as i64 <= end)),
             };
             index
                 .and_then(|index| state.canonical.get(index))

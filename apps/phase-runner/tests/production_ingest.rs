@@ -255,6 +255,80 @@ async fn a_head_fetch_cut_after_its_headers_does_not_stop_ingest() -> Result<()>
     scratch.cleanup().await
 }
 
+/// The provider announces block 1 as its newest, and some reads of it by number reach a node that
+/// does not have it yet. Ingest asks again until it reaches its handoff, whether the target's one
+/// read or every read of the window comes back empty.
+#[tokio::test]
+async fn ingest_follows_through_a_newest_block_a_node_lacks() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_ingest_lacking_node").await?;
+    // The target is read once. The window reads up to three times after it.
+    for (chain_id, lacking) in [("target-lacking-node", 0..1), ("window-lacking-node", 1..4)] {
+        seed_watch_set(scratch.pool(), chain_id).await?;
+        let node = LackingNode::new("0x0", lacking);
+        let (endpoint, server) = spawn_lacking_node_rpc(node.clone()).await?;
+        let chain = ChainConfig::new(
+            chain_id,
+            vec![SourceConfig::new(
+                chain_id,
+                "rpc",
+                "rpc",
+                SeedBasis::NewSignatureRange,
+                0,
+                endpoint,
+            )?],
+            false,
+        )?;
+        let runner = production_ingest_runner(scratch.runner(), chain_id)?;
+        run_until_ingest_handoff(runner, chain, scratch.pool(), BLOCK_1)
+            .await
+            .with_context(|| chain_id.to_owned())?;
+        server.abort();
+        assert!(node.reads.load(Ordering::SeqCst) > node.lacking.end);
+    }
+    scratch.cleanup().await
+}
+
+/// A provider without a block at or below its finalized head has lost history, which asking again
+/// does not bring back.
+#[tokio::test]
+async fn ingest_stops_on_a_missing_finalized_block() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_ingest_missing_finalized").await?;
+    let chain_id = "missing-finalized-block";
+    seed_watch_set(scratch.pool(), chain_id).await?;
+    for (lacking, message) in [
+        (
+            0..1,
+            "failed to resolve target block 1: provider omitted block 1",
+        ),
+        (
+            1..4,
+            "failed to resolve ingest blocks 0..=1: provider omitted block 1",
+        ),
+    ] {
+        let (endpoint, server) = spawn_lacking_node_rpc(LackingNode::new("0x1", lacking)).await?;
+        let error = Engine::new(scratch.pool().clone())
+            .run_batch(BatchRequest {
+                chain_id: chain_id.to_owned(),
+                sources: vec![SourceDescriptor {
+                    key: "rpc".to_owned(),
+                    kind: "rpc".to_owned(),
+                    start_block: 0,
+                    endpoint,
+                    recorded_genesis: None,
+                }],
+                cursors: Vec::new(),
+                redo_range: None,
+                resume_current: None,
+            })
+            .await
+            .expect_err("a missing finalized block must stop the chain");
+        assert_eq!(error.to_string(), message);
+        assert_eq!(error.kind(), IngestErrorKind::DataIntegrity);
+        server.abort();
+    }
+    scratch.cleanup().await
+}
+
 #[tokio::test]
 async fn verification_only_source_never_reaches_finite_ingest_or_cursors() -> Result<()> {
     let scratch = ScratchDatabase::create("phase_runner_production_ingest").await?;
@@ -5377,6 +5451,64 @@ async fn lagging_finality_rpc(
         Some(requests) => Json(Value::Array(requests.iter().map(respond).collect())),
         None => Json(respond(&request)),
     }
+}
+
+/// [`spawn_rpc`]'s chain behind a gateway. The reads of block 1 by number that `lacking` counts,
+/// from zero, reach a node that does not have the block.
+#[derive(Clone)]
+struct LackingNode {
+    finalized: &'static str,
+    lacking: std::ops::Range<usize>,
+    reads: Arc<AtomicUsize>,
+}
+
+impl LackingNode {
+    fn new(finalized: &'static str, lacking: std::ops::Range<usize>) -> Self {
+        Self {
+            finalized,
+            lacking,
+            reads: Arc::default(),
+        }
+    }
+
+    fn respond(&self, request: &Value) -> Value {
+        let mut request = request.clone();
+        if request["method"] == "eth_getBlockByNumber" {
+            if request["params"][0] == "0x1"
+                && self
+                    .lacking
+                    .contains(&self.reads.fetch_add(1, Ordering::SeqCst))
+            {
+                return json!({"jsonrpc": "2.0", "id": request["id"], "result": null});
+            }
+            if request["params"][0] == "safe" || request["params"][0] == "finalized" {
+                request["params"][0] = json!(self.finalized);
+            }
+        }
+        rpc_response(&request, true, false)
+    }
+}
+
+async fn spawn_lacking_node_rpc(
+    node: LackingNode,
+) -> Result<(String, tokio::task::JoinHandle<()>)> {
+    async fn answer(State(node): State<LackingNode>, Json(request): Json<Value>) -> Json<Value> {
+        Json(match request.as_array() {
+            Some(requests) => requests.iter().map(|call| node.respond(call)).collect(),
+            None => node.respond(&request),
+        })
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().route("/", post(answer)).with_state(node),
+        )
+        .await
+        .expect("lacking-node test RPC server");
+    });
+    Ok((format!("http://{address}/"), server))
 }
 
 async fn spawn_approval_rpc() -> Result<(String, tokio::task::JoinHandle<()>)> {
