@@ -580,8 +580,9 @@ matching too many. The logs are what tells a block that replaced the resolved on
 between the reads, by the hash they name.
 
 One case stays open. When the last logs of the block are missing, the numbering
-shows no gap. The blooms show it then, unless other logs of the block already
-hold the same addresses and topics.
+shows no gap. A bloom shows it then, unless the logs that are left already set
+every bloom bit of the missing ones. Logs with the same addresses and topics do
+that, and many different logs together can.
 
 A receipt that names another block hash means that the block changed between the
 two reads, which is a transient error. The code `-32005` also stands for rate and
@@ -590,9 +591,9 @@ logs. Verify reads such a block the same way.
 
 When the receipts cannot be read, the outcome depends on why:
 
-- The provider has no such method, or its answer does not fit the header. The
-  refusal of the log read stands, and Ingest stops at that block unless the
-  refusal is itself transient.
+- The provider has no such method, or its answer fails one of the checks above
+  other than the one of the block hash. The refusal of the log read stands, and
+  Ingest stops at that block unless the refusal is itself transient.
 - The receipt read fails with a transient error. The phase restarts and tries
   again, without limit.
 

@@ -7895,7 +7895,7 @@ Before this build, Ingest stopped for good at a block with more logs than the pr
 one `eth_getLogs` answer. A log read that timed out was asked for again at the same block range,
 so Ingest never got past a range the provider could not answer in time.
 
-- A block that is refused on its own is now read with `eth_getBlockReceipts`, and Ingest filters
+- A block that is refused for too many logs is now read with `eth_getBlockReceipts`, and Ingest filters
   the logs itself. Each such read logs `provider refused the logs of one block; reading its
   receipts` at `WARN`, with the block number. It also reads
   the block's header, which has to show that the receipts hold every log of the block
