@@ -98,13 +98,9 @@ async fn lookup_buffers(pool: &PgPool) -> Result<i64> {
     Ok(buffers("Shared Hit Blocks")? + buffers("Shared Read Blocks")?)
 }
 
-/// Batches 1 and 2 write ENSv2 events. Only batch 1 is followed by a statistics refresh, so the
-/// flush after batch 2 does not depend on one.
-#[tokio::test]
-async fn a_key_lookup_reads_no_more_after_a_dense_redo_batch() -> Result<()> {
-    let scratch = ScratchDatabase::create("production_interpret_pending_list").await?;
-    let chain = "interpret-pending-list";
-    seed_v2_lifecycle_fixture(scratch.pool(), chain).await?;
+/// ENSv2 logs in blocks 1 and 2, and a block 3 without a log.
+async fn seed_through_empty_block_3(pool: &PgPool, chain: &str) -> Result<()> {
+    seed_v2_lifecycle_fixture(pool, chain).await?;
     sqlx::query(
         "INSERT INTO chain_lineage (
              chain_id, block_hash, parent_hash, block_number, block_timestamp, canonicality_state
@@ -113,8 +109,18 @@ async fn a_key_lookup_reads_no_more_after_a_dense_redo_batch() -> Result<()> {
     .bind(chain)
     .bind(block_hash(chain, 3))
     .bind(block_hash(chain, 2))
-    .execute(scratch.pool())
+    .execute(pool)
     .await?;
+    Ok(())
+}
+
+/// Batches 1 and 2 write ENSv2 events. Only batch 1 is followed by a statistics refresh, so the
+/// flush after batch 2 does not depend on one.
+#[tokio::test]
+async fn a_key_lookup_reads_no_more_after_a_dense_redo_batch() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_interpret_pending_list").await?;
+    let chain = "interpret-pending-list";
+    seed_through_empty_block_3(scratch.pool(), chain).await?;
     run_engine(scratch.pool(), chain, 0, 3, InterpretRunMode::Normal).await?;
     PhaseStore::new(scratch.runner().pool().clone())
         .initialize_chain(chain)
@@ -151,5 +157,44 @@ async fn a_key_lookup_reads_no_more_after_a_dense_redo_batch() -> Result<()> {
     );
     assert_eq!(logs.matches(REFRESHED).count(), 2, "{logs}");
     drop(phase);
+    scratch.cleanup().await
+}
+
+/// The service keeps one engine for a redo and for the runs after it. A flush the redo left
+/// waiting ends with the redo, whichever way the next run's batch goes.
+#[tokio::test]
+async fn a_run_after_a_redo_does_not_flush() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_interpret_pending_list_after").await?;
+    let chain = "interpret-pending-list-after";
+    seed_through_empty_block_3(scratch.pool(), chain).await?;
+    run_engine(scratch.pool(), chain, 0, 2, InterpretRunMode::Normal).await?;
+
+    let engine = Engine::new(scratch.pool().clone());
+    let request = |to_block, resumed: bool, mode| BatchRequest {
+        chain_id: chain.to_owned(),
+        from_block: 0,
+        to_block,
+        resume_current: resumed.then(|| Marker {
+            number: 2,
+            hash: block_hash(chain, 2),
+        }),
+        mode,
+    };
+    for (case, next) in [
+        ("no block left", request(2, true, InterpretRunMode::Normal)),
+        (
+            "flags only",
+            request(2, false, InterpretRunMode::RecomputeFlags),
+        ),
+        ("a new block", request(3, true, InterpretRunMode::Normal)),
+    ] {
+        engine
+            .run_batch(request(2, false, InterpretRunMode::Redo))
+            .await?;
+        assert!(engine.pending_list_flush_due(chain), "{case}");
+        engine.run_batch(next).await?;
+        assert!(!engine.pending_list_flush_due(chain), "{case}");
+    }
+    drop(engine);
     scratch.cleanup().await
 }

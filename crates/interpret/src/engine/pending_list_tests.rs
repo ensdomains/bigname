@@ -50,7 +50,8 @@ impl Write for Logs {
 }
 
 /// A flush that cannot take its lock, or meets any other database error, is logged and stays due
-/// for a call at least a minute later. A flush that ran is due again after the next batch.
+/// for a call at least a minute later. A flush that ran is due again after the next batch. A
+/// failed flush is not tried again once the redo is over.
 #[tokio::test]
 async fn a_failed_flush_is_logged_and_waits_a_minute() -> Result {
     let db = TestDatabase::create(TestDatabaseConfig::new("interpret_pending_list")).await?;
@@ -100,6 +101,12 @@ async fn a_failed_flush_is_logged_and_waits_a_minute() -> Result {
         .await?;
     assert!(!schedule.flush(db.pool(), CHAIN, TIMEOUTS, later).await);
     assert_eq!((logs.count(FAILED), logs.count("does not exist")), (2, 1));
+
+    let later = Instant::now() + Duration::from_secs(60);
+    schedule.start_batch(CHAIN, RunMode::Redo);
+    assert!(schedule.due(CHAIN, later));
+    schedule.start_batch(CHAIN, RunMode::Normal);
+    assert!(!schedule.due(CHAIN, later));
     db.cleanup().await?;
     Ok(())
 }

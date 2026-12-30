@@ -108,6 +108,8 @@ impl Engine {
         let profile = std::env::var_os("BIGNAME_INTERPRET_FOLD_PROFILE").is_some();
         let batch_started = Instant::now();
         validate_request(&request)?;
+        self.pending_list
+            .start_batch(&request.chain_id, request.mode);
         let target = load::marker(&self.pool, &request.chain_id, request.to_block)
             .await?
             .map(|(number, hash)| Marker { number, hash })

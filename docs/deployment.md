@@ -4328,7 +4328,8 @@ dense with ENSv2 logs kept the list long with its own writes. On Sepolia such a
 redo fell from thousands of blocks per second to 13. No derived row was wrong.
 
 The phase runner now runs `gin_clean_pending_list` on that index after each redo
-batch that writes an ENSv2 event. A normal run does not flush.
+batch that writes an ENSv2 event. A normal run and a flag recomputation do not
+flush.
 
 - The flush runs after the batch's progress is recorded and before a due
   statistics refresh. It has a transaction of its own, with the refresh's
@@ -4336,7 +4337,8 @@ batch that writes an ENSv2 event. A normal run does not flush.
 - A failed flush logs the warning
   `interpret could not flush the pending list of the ENSv2 key index`. The batch
   and the phase run are not affected. The runner tries again after a later
-  batch, no sooner than 60 seconds after the failure.
+  batch of the redo, no sooner than 60 seconds after the failure. It stops
+  trying when the redo ends.
 - A flush that ran logs at debug level, with the number of pages removed.
 - There is no setting and no metric. A lower `gin_pending_list_limit` for the
   runner's sessions, or a flush by hand, is no longer needed for an Interpret
@@ -4346,9 +4348,8 @@ The runner's login must own the index, as it does when that login ran
 `init-schema`. The
 [check before the index rebuild](#the-phase-runner-rebuilds-the-indexes-dropsql-drops-before-project)
 answers that. Under a login that does not own it, the warning says
-`must be owner of index` and repeats about once a minute while the redo writes
-ENSv2 events, and the redo runs as slowly as before. Then flush by hand as the
-owner:
+`must be owner of index` and repeats about once a minute until the redo ends,
+and the redo runs as slowly as before. Then flush by hand as the owner:
 
 ```sql
 SELECT gin_clean_pending_list('bigname_phase.normalized_events_v2_key_probe_idx');

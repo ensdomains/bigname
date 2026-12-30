@@ -16,14 +16,21 @@ use super::{
     statistics::{RETRY_AFTER, TIMEOUTS, Timeouts, begin_bounded},
 };
 
-/// The chains whose redo has written ENSv2 events since the last flush, each with the time a
-/// failed flush may be tried again.
+/// The chains whose running redo has written ENSv2 events since the last flush, each with the
+/// time a failed flush may be tried again.
 #[derive(Default)]
 pub(super) struct Schedule(Mutex<HashMap<String, Option<Instant>>>);
 
 impl Schedule {
     fn waiting(&self) -> MutexGuard<'_, HashMap<String, Option<Instant>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Called when a batch starts. A flush that a redo left waiting ends with the redo.
+    pub(super) fn start_batch(&self, chain_id: &str, mode: RunMode) {
+        if mode != RunMode::Redo {
+            self.waiting().remove(chain_id);
+        }
     }
 
     /// Called once per committed batch.
