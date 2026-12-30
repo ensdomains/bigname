@@ -835,6 +835,14 @@ published heads. A missing finalized block is lost history and stays a
 data-integrity error. An Ingest redo, Verify and the direct reader of a local
 node's database treat any missing block as a data-integrity error.
 
+Only `null` counts as a missing block. A JSON-RPC answer with neither a result
+nor an error is malformed, whatever the call, and is a data-integrity error.
+
+Ingest reads its target block once to fix the batch's end and again in the
+window that reaches it. When a reorganization replaces the target in between,
+and the target is above the finalized head, Ingest starts over from fresh heads
+the same way.
+
 The phase runner persists exact per-source and per-phase block-hash cursors.
 Historical work is an explicit finite `ingest`, `interpret`, `project`, or
 `verify` redo. The old persisted backfill scheduler, coverage frontier, adapter

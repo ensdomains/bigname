@@ -7865,6 +7865,15 @@ stayed up with no chain running until someone restarted it.
   `BignamePhaseFailed` pages as it does for any other transient error that lasts.
 - Ingest takes the finalized head from the provider, Live from the published heads. A missing
   finalized block is lost history and still stops the chain.
+- Ingest also starts over from fresh heads when a reorganization replaces its target block
+  between its two reads of it. Before, the batch ended on two different hashes for that block
+  and stopped the chain with `cannot complete with different current and target hashes`. The
+  retry logs `ingest target block 164 changed while its window loaded`. A finalized target that
+  changes still stops the chain.
+- A JSON-RPC answer with neither a result nor an error is now malformed for every call that
+  Ingest, Live and Verify make, and a data-integrity error. Before, it counted as `null`, so a
+  receipt, a transaction or a header without a result was retried without limit. An explicit
+  `null` keeps its meaning.
 - An Ingest redo, Verify and the direct reader of a local node's database are unchanged. They
   treat any missing block as a data-integrity error.
 - Neither content hash rotates. The change is in Ingest's and Live's provider reads, which are

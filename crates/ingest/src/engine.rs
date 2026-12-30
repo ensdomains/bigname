@@ -253,6 +253,17 @@ impl Engine {
                 )
                 .await
                 .map_err(|error| error.retry_omitted_above(finalized))?;
+            // The window read the target again. A batch that completed on two hashes would stop the
+            // chain, and only a finalized block with two hashes is a reason to.
+            if to == state.target.number
+                && to > finalized
+                && result.marker.hash != state.target.hash
+            {
+                return Err(IngestError::transient(format!(
+                    "ingest target block {to} changed while its window loaded: {} became {}",
+                    state.target.hash, result.marker.hash
+                )));
+            }
             state.current = Some(result.marker);
             state.next = to.saturating_add(1);
             written_bytes = result.estimated_write_bytes;
