@@ -2664,18 +2664,19 @@ async fn live_follows_through_a_replaced_head_block_a_node_lacks() -> Result<()>
 
 /// A block above the finalized head that the provider announced and then leaves out is retried from
 /// fresh heads, whether the ancestry walk or the window misses it. A missing finalized block is
-/// lost history and stays terminal.
+/// lost history and stays terminal, also when only the provider's head says that it is finalized, as
+/// after a downtime.
 #[tokio::test]
 async fn live_retries_a_missing_block_only_above_the_finalized_head() -> Result<()> {
     let scratch = ScratchDatabase::create("production_live_missing_block").await?;
     let transient = bigname_ingest::ErrorKind::Transient;
     let terminal = bigname_ingest::ErrorKind::DataIntegrity;
     // The walk reads once. The window reads up to three times after it.
-    for (chain, published, finalized, reorg, behind, kind, message) in [
+    for (chain, published, (finalized, node_finalized), reorg, behind, kind, message) in [
         (
             "live-missing-walk",
             4,
-            0,
+            (0, 0),
             Some((2, 3, 5)),
             (1, 3),
             transient,
@@ -2684,7 +2685,7 @@ async fn live_retries_a_missing_block_only_above_the_finalized_head() -> Result<
         (
             "live-missing-window",
             3,
-            0,
+            (0, 0),
             None,
             (4, 3),
             transient,
@@ -2693,11 +2694,29 @@ async fn live_retries_a_missing_block_only_above_the_finalized_head() -> Result<
         (
             "live-missing-finalized",
             4,
-            2,
+            (2, 0),
             None,
             (1, 1),
             terminal,
             "failed to walk live head ancestry 2..=4: provider omitted block 2",
+        ),
+        (
+            "live-missing-walk-finalized-since",
+            4,
+            (0, 2),
+            None,
+            (1, 1),
+            terminal,
+            "failed to walk live head ancestry 0..=4: provider omitted block 2",
+        ),
+        (
+            "live-missing-window-finalized-since",
+            1,
+            (0, 3),
+            None,
+            (4, 1),
+            terminal,
+            "failed to resolve ingest blocks 2..=4: provider omitted block 2",
         ),
     ] {
         seed_branch(scratch.pool(), chain, 1, published, None).await?;
@@ -2710,6 +2729,7 @@ async fn live_retries_a_missing_block_only_above_the_finalized_head() -> Result<
                 apply_fixture_reorg(&mut state, branch, ancestor, through);
             }
             state.behind = Some(behind);
+            state.finalized = node_finalized;
         }
         let engine = Engine::new(scratch.pool().clone());
         let request = || live_request(chain, &fixture.endpoint, 0, block_hash(1, 0));
@@ -4433,8 +4453,10 @@ struct RpcChain {
     reorg_after_number_batch: Option<(u64, i64, i64)>,
     reorg_after_logs: Option<(u64, i64, i64)>,
     requests: usize,
-    /// Report the head as the safe block too, instead of block 0.
+    /// Report the head as the safe block too, instead of the finalized one.
     safe_at_head: bool,
+    /// The block reported as finalized.
+    finalized: usize,
     /// The next so many batches of reads by number reach a node whose chain ends at this height,
     /// as behind a gateway whose nodes are not equally far.
     behind: Option<(usize, i64)>,
@@ -4532,6 +4554,7 @@ fn rpc_chain(branch: u64, through: i64) -> RpcChain {
         reorg_after_logs: None,
         requests: 0,
         safe_at_head: false,
+        finalized: 0,
         behind: None,
     }
 }
@@ -4614,7 +4637,7 @@ fn chain_rpc_response(state: &RpcChain, request: &Value) -> Value {
             let index = match selector {
                 "latest" => state.canonical.len().checked_sub(1),
                 "safe" if state.safe_at_head => state.canonical.len().checked_sub(1),
-                "safe" | "finalized" => Some(0),
+                "safe" | "finalized" => Some(state.finalized),
                 quantity => usize::from_str_radix(quantity.trim_start_matches("0x"), 16)
                     .ok()
                     .filter(|index| state.behind.is_none_or(|(_, end)| *index as i64 <= end)),

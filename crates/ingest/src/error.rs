@@ -68,19 +68,18 @@ impl IngestError {
         self.kind
     }
 
-    /// Makes a block the provider left out retryable when it is above `floor`, the finalized head
-    /// or a later block.
+    /// Makes a block the provider left out retryable when it is above `finalized`.
     ///
     /// For reads at or below a head the provider announced. The node that answered has not seen
     /// the block yet or dropped it in a reorganization, and the next attempt reads the heads
     /// again. A missing finalized block is lost history and keeps its kind.
-    pub(crate) fn retry_omitted_above(self, floor: i64) -> Self {
+    pub(crate) fn retry_omitted_above(self, finalized: i64) -> Self {
         let omitted = self
             .source
             .as_ref()
             .and_then(|source| source.downcast_ref());
         match omitted {
-            Some(OmittedBlock(number)) if *number > floor => Self {
+            Some(OmittedBlock(number)) if *number > finalized => Self {
                 kind: ErrorKind::Transient,
                 ..self
             },

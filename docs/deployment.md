@@ -7863,20 +7863,26 @@ stayed up with no chain running until someone restarted it.
   unchanged, such as `failed to walk live head ancestry 101..=164: provider omitted block 164`.
 - While the answer does not change, the phase row alternates between `running` and `failed`, so
   `BignamePhaseFailed` pages as it does for any other transient error that lasts.
-- Ingest takes the finalized head from the provider, Live from the published heads. A missing
-  finalized block is lost history and still stops the chain.
+- The finalized head is the provider's own, or in Live's walk the published one when that is
+  higher. A missing finalized block is lost history and still stops the chain, also when it was
+  finalized while bigname was down.
 - Ingest also starts over from fresh heads when a reorganization replaces its target block
   between its two reads of it. Before, the batch ended on two different hashes for that block
   and stopped the chain with `cannot complete with different current and target hashes`. The
-  retry logs `ingest target block 164 changed while its window loaded`. A finalized target that
-  changes still stops the chain.
+  retry logs `ingest target block 164 changed while its window loaded`. A reorganization that
+  also replaces a block from an earlier batch still stops the chain, now with `lineage gap for
+  chain`. So does a finalized target that changes, and a target read first without a valid hash
+  and then with one.
 - A JSON-RPC answer with neither a result nor an error is now malformed for every call that
   Ingest, Live and Verify make, and a data-integrity error. Before, it counted as `null`, so a
   receipt, a transaction or a header without a result was retried without limit. An explicit
-  `null` keeps its meaning. A block whose hash is not 32 bytes is refused where it is read, as a
-  transaction, a receipt and a log with a malformed hash already are.
-- An Ingest redo, Verify and the direct reader of a local node's database are unchanged. They
-  treat any missing block as a data-integrity error.
+  `null` keeps its meaning. A batch with such an answer is sent again as single calls first, so
+  one bad answer among good ones recovers.
+- A chain check answered that way no longer counts as the wrong chain. It is a failed phase and
+  pages as `BignamePhaseFailed`, without `BignamePhaseRunnerRpcChainMismatch`.
+- A missing block means the same as before to an Ingest redo, Verify and the direct reader of a
+  local node's database. When it is missing where they first read it, that is a data-integrity
+  error, finalized or not.
 - Neither content hash rotates. The change is in Ingest's and Live's provider reads, which are
   inputs of neither. No redo is needed.
 - It adds no schema-migration, index, table, manifest or setting. The manifest-authority
