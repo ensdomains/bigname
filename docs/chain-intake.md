@@ -778,7 +778,9 @@ the ancestor, retained range, and redo command. Complete that redo with the
 configured sources before retrying the rewind; an interrupted one resumes from
 its retained checkpoint. This check does not depend on whether a checkpoint has
 already been saved or on the phase's lifecycle status. It does not repair state
-stranded by an earlier rewind. It does not cover an unfinished Project redo.
+stranded by an earlier rewind. It does not cover an unfinished Project redo. A
+Verify redo needs no check. It ends at or below a finalized block, and a rewind
+below the safe block is refused.
 
 The rewind is accepted while a required Ingest redo is in progress, whatever
 Interpret holds, and while a required Interpret redo is pending. Live intake
