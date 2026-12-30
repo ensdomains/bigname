@@ -834,6 +834,24 @@ up after a mismatch found while running, so Prometheus scrapes that gauge. A
 Verify reference that fails pages through `BignamePhaseFailed`. Hydration URLs are
 checked at startup only.
 
+The API runs the same check on every `BIGNAME_API_CHAIN_RPC_URLS` endpoint at
+startup, in the mode `BIGNAME_API_RPC_CHAIN_CHECK` sets. An endpoint that serves
+another chain refuses the start. One that cannot be reached logs a warning, and
+the API starts. It then repeats the check before each verified lookup and each
+`/v1/status` network-head refresh on that chain until the endpoint passes once.
+Until then:
+
+- An endpoint that still cannot be reached fails lookups as any unreachable
+  endpoint does.
+- An endpoint that serves another chain, or returns no readable chain id or no
+  readable block 0 in `full` mode, answers no lookup. Verified records are
+  `stale`, and a verified primary name returns `409 stale`.
+- `network_head_status` is `unavailable`. Each refresh logs a warning whose
+  `chain_check_error` names the expected and observed chain ids, never the URL.
+
+An endpoint that passes, at startup or later, is not checked again while the API
+runs.
+
 Each intake cursor records the chain id its endpoint reported and, once checked
 in `full` mode, its genesis hash (`ingest_cursors.verified_chain_id` and
 `verified_genesis_hash`). A later start whose endpoint reports another chain

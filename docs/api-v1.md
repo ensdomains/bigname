@@ -2844,7 +2844,7 @@ Rules:
 - `unsupported` is `422`.
 - Verified record-resolution failures surface as `status: "failed"` on the
   affected section with `failure_reason`, or as `stale` when the RPC provider
-  cannot serve the selected block. Provider response timeouts for that path use
+  cannot serve the selected block or was found to serve another chain. Provider response timeouts for that path use
   the existing in-band execution-failure behavior; they are not whole-request
   `408` responses. Provider connect-phase timeouts and other transport failures
   during verified record resolution return whole-request `500 internal_error`;

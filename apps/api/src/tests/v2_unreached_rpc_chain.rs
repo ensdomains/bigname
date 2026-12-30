@@ -72,8 +72,7 @@ impl Node {
     async fn start(&self) -> Result<bigname_lookup::ChainRpcUrls> {
         let urls =
             bigname_lookup::ChainRpcUrls::from_entries(&[format!("{FAMILY_CHAIN}={}", self.url)])?;
-        crate::startup_preflight::ensure_rpc_chains(&urls, true).await?;
-        Ok(urls)
+        crate::startup_preflight::ensure_rpc_chains(&urls, true).await
     }
 }
 

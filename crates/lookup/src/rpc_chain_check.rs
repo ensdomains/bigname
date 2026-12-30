@@ -1,6 +1,9 @@
 //! The RPC chain check for lookup endpoints: does an endpoint serve the chain it is configured for?
 
-use std::fmt;
+use std::{
+    fmt,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use bigname_domain::vocabulary::ChainId;
 use serde_json::Value;
@@ -26,6 +29,85 @@ impl fmt::Display for RpcChainCheckError {
 
 impl std::error::Error for RpcChainCheckError {}
 
+/// A failed check that still carries the transport error, which may name the URL.
+pub(crate) enum ChainCheckFailure {
+    Refused(String),
+    Unanswered {
+        method: &'static str,
+        error: anyhow::Error,
+    },
+}
+
+impl ChainCheckFailure {
+    pub(crate) fn describe(self, chain: &str) -> RpcChainCheckError {
+        match self {
+            Self::Refused(message) => RpcChainCheckError::Refused(message),
+            Self::Unanswered { method, error } => {
+                let class = if error.chain().any(|cause| {
+                    cause
+                        .downcast_ref::<reqwest::Error>()
+                        .is_some_and(reqwest::Error::is_timeout)
+                }) {
+                    "timed out"
+                } else {
+                    "failed"
+                };
+                RpcChainCheckError::Unreachable(format!(
+                    "{method} to the RPC endpoint for chain {chain} {class}"
+                ))
+            }
+        }
+    }
+}
+
+/// The check still open for an endpoint that could not be asked at startup. It repeats before
+/// each request until the endpoint passes once.
+#[derive(Debug)]
+pub(crate) struct UnreachedChain {
+    chain: String,
+    expected_chain_id: u64,
+    check_genesis: bool,
+    passed: AtomicBool,
+}
+
+impl UnreachedChain {
+    pub(crate) fn new(chain: &str, expected_chain_id: u64, check_genesis: bool) -> Self {
+        Self {
+            chain: chain.to_owned(),
+            expected_chain_id,
+            check_genesis,
+            passed: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) async fn ensure_checked(
+        &self,
+        client: &JsonRpcHttpClient,
+    ) -> Result<(), ChainCheckFailure> {
+        if self.passed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        verify_chain(
+            client,
+            &self.chain,
+            self.expected_chain_id,
+            self.check_genesis,
+        )
+        .await?;
+        self.passed.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
+impl PartialEq for UnreachedChain {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.chain, self.expected_chain_id, self.check_genesis)
+            == (&other.chain, other.expected_chain_id, other.check_genesis)
+    }
+}
+
+impl Eq for UnreachedChain {}
+
 /// Compares `eth_chainId` of the endpoint configured for `chain` with `expected_chain_id` and,
 /// with `check_genesis`, its block 0 hash with the chain's pinned genesis. A chain with no pinned
 /// genesis still needs a readable block 0 hash when `check_genesis` is set. A wrong chain id is
@@ -36,19 +118,37 @@ pub async fn verify_chain_rpc_url(
     expected_chain_id: u64,
     check_genesis: bool,
 ) -> Result<(), RpcChainCheckError> {
+    let client = configured_client(rpc_urls, chain)?;
+    verify_chain(&client, chain, expected_chain_id, check_genesis)
+        .await
+        .map_err(|failure| failure.describe(chain))
+}
+
+pub(crate) fn configured_client(
+    rpc_urls: &ChainRpcUrls,
+    chain: &str,
+) -> Result<JsonRpcHttpClient, RpcChainCheckError> {
     let endpoint = rpc_urls.url_for(chain).ok_or_else(|| {
         RpcChainCheckError::Refused(format!("chain {chain} has no configured RPC endpoint"))
     })?;
-    let client = JsonRpcHttpClient::new_for_rpc_urls(endpoint, rpc_urls).map_err(|_| {
+    JsonRpcHttpClient::new_for_rpc_urls(endpoint, rpc_urls).map_err(|_| {
         RpcChainCheckError::Refused(format!(
             "the RPC endpoint for chain {chain} is not a valid URL"
         ))
-    })?;
-    let observed_chain_id = read(&client, chain, "eth_chainId", Vec::new())
+    })
+}
+
+async fn verify_chain(
+    client: &JsonRpcHttpClient,
+    chain: &str,
+    expected_chain_id: u64,
+    check_genesis: bool,
+) -> Result<(), ChainCheckFailure> {
+    let observed_chain_id = read(client, "eth_chainId", Vec::new())
         .await?
         .and_then(|value| u64::from_str_radix(value.as_str()?.strip_prefix("0x")?, 16).ok());
     if observed_chain_id != Some(expected_chain_id) {
-        return Err(RpcChainCheckError::Refused(format!(
+        return Err(ChainCheckFailure::Refused(format!(
             "RPC endpoint for chain {chain} does not serve that chain: expected chain id \
              {expected_chain_id}, observed {}",
             observed_chain_id.map_or_else(|| "an unreadable value".to_owned(), |id| id.to_string())
@@ -58,8 +158,7 @@ pub async fn verify_chain_rpc_url(
         return Ok(());
     }
     let observed_genesis = read(
-        &client,
-        chain,
+        client,
         "eth_getBlockByNumber",
         vec![Value::String("0x0".to_owned()), Value::Bool(false)],
     )
@@ -76,7 +175,7 @@ pub async fn verify_chain_rpc_url(
     if genesis_matches {
         return Ok(());
     }
-    Err(RpcChainCheckError::Refused(format!(
+    Err(ChainCheckFailure::Refused(format!(
         "RPC endpoint for chain {chain} does not serve that chain: expected genesis block hash \
          {}, observed {}",
         expected_genesis.unwrap_or("a readable block 0 hash"),
@@ -94,27 +193,14 @@ fn block_hash(value: &str) -> Option<String> {
 /// A JSON-RPC error answer reads as no value; only a failed exchange is unreachable.
 async fn read(
     client: &JsonRpcHttpClient,
-    chain: &str,
-    method: &str,
+    method: &'static str,
     params: Vec<Value>,
-) -> Result<Option<Value>, RpcChainCheckError> {
-    match client.call(method, params).await {
-        Ok(response) => Ok(response.result.ok().filter(|value| !value.is_null())),
-        Err(error) => {
-            let class = if error.chain().any(|cause| {
-                cause
-                    .downcast_ref::<reqwest::Error>()
-                    .is_some_and(reqwest::Error::is_timeout)
-            }) {
-                "timed out"
-            } else {
-                "failed"
-            };
-            Err(RpcChainCheckError::Unreachable(format!(
-                "{method} to the RPC endpoint for chain {chain} {class}"
-            )))
-        }
-    }
+) -> Result<Option<Value>, ChainCheckFailure> {
+    client
+        .call_unchecked(method, params)
+        .await
+        .map(|response| response.result.ok().filter(|value| !value.is_null()))
+        .map_err(|error| ChainCheckFailure::Unanswered { method, error })
 }
 
 #[cfg(test)]

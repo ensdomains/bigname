@@ -293,9 +293,13 @@ pub(crate) async fn warn_on_unreadable_stored_event_counts(pool: &PgPool) -> boo
 }
 
 /// Refuses to serve when a configured RPC endpoint answers for another chain. An endpoint that
-/// cannot be reached only warns, as lookups on that chain already fail on their own until it
-/// answers.
-pub(crate) async fn ensure_rpc_chains(urls: &ChainRpcUrls, check_genesis: bool) -> Result<()> {
+/// cannot be reached only warns, and the returned URLs hold back lookups on that chain until the
+/// endpoint passes the same check.
+pub(crate) async fn ensure_rpc_chains(
+    urls: &ChainRpcUrls,
+    check_genesis: bool,
+) -> Result<ChainRpcUrls> {
+    let mut checked = urls.clone();
     for (chain, _) in urls.iter() {
         let Some(expected_chain_id) = crate::v2::slug_to_numeric(chain) else {
             bail!(
@@ -308,15 +312,18 @@ pub(crate) async fn ensure_rpc_chains(urls: &ChainRpcUrls, check_genesis: bool) 
             Err(RpcChainCheckError::Refused(message)) => {
                 bail!("API RPC chain check refused to start: {message}")
             }
-            Err(RpcChainCheckError::Unreachable(message)) => tracing::warn!(
-                service = "api",
-                chain,
-                error = %message,
-                "API RPC chain check could not reach the endpoint; lookups on this chain fail until it answers"
-            ),
+            Err(RpcChainCheckError::Unreachable(message)) => {
+                tracing::warn!(
+                    service = "api",
+                    chain,
+                    error = %message,
+                    "API RPC chain check could not reach the endpoint; lookups on this chain fail until it answers and passes the check"
+                );
+                checked = checked.with_unreached_chain(chain, expected_chain_id, check_genesis);
+            }
         }
     }
-    Ok(())
+    Ok(checked)
 }
 
 #[cfg(test)]
