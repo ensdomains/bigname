@@ -4,6 +4,7 @@ mod candidates;
 mod ens_v2;
 mod facts;
 mod grants;
+mod lapse;
 mod operators;
 pub mod page;
 pub(crate) mod registry_support;
@@ -27,9 +28,9 @@ pub(crate) use facts::resolver_grant_evidence;
 pub use operators::name_attributions_by_both_compositions;
 
 use super::{
-    lifecycle::{Clock, view::registration_lapsed},
+    lifecycle::Clock,
     registry::RegistryBinding,
-    rows::{Maxima, flag, lower, text},
+    rows::{flag, lower, text},
     wrapper::load_wrapper_rows,
 };
 
@@ -69,8 +70,8 @@ async fn rows_for(
 }
 
 /// The permission rows and restriction block of `resources`, read on one connection so a caller
-/// holding a snapshot reads every statement in it. The path-expiry drop reads the stored F2a key
-/// states.
+/// holding a snapshot reads every statement in it. A registration that lapsed (`lapse.rs`)
+/// serves no rows.
 pub(crate) async fn load_shadow_permissions_on(
     conn: &mut PgConnection,
     chain_id: &str,
@@ -144,18 +145,7 @@ async fn load_permissions_on(
         .filter_map(|row| Some((text(row, "resource_id")?, row.get("admin_powers")?.clone())))
         .collect()
     };
-    let key_states: BTreeMap<String, Maxima> = rows_for(
-        &mut *conn,
-        "/* storage:families.control.permissions.key_states */ SELECT to_jsonb(state)
-         FROM bigname_phase.project_lifecycle_key_state state
-         WHERE state.chain_id = $1 AND state.resource_id = ANY($2::uuid[])",
-        chain_id,
-        &ids,
-    )
-    .await?
-    .iter()
-    .filter_map(|row| Some((text(row, "resource_id")?, Maxima::from_row(row))))
-    .collect();
+    let lapsed = lapse::lapsed_registrations(&mut *conn, chain_id, clock, &ids).await?;
     let wrappers: BTreeMap<String, _> = load_wrapper_rows(&mut *conn, chain_id, &ids)
         .await?
         .into_iter()
@@ -207,17 +197,19 @@ async fn load_permissions_on(
             .push(grant);
     }
     let served = |resource: &str| -> Vec<ServedGrant> {
+        if lapsed.contains(resource) {
+            return Vec::new();
+        }
         masked_grants(
             by_resource.get(resource).map_or(&[][..], Vec::as_slice),
             wrappers.get(resource),
-            key_states.get(resource),
+            None,
             clock.timestamp_seconds,
         )
     };
     let admins = |resource: &str| -> Vec<String> {
-        // The admin rows are served rows: a resource whose registration lapsed by path expiry
-        // serves none.
-        if key_states.get(resource).is_some_and(registration_lapsed) {
+        // The admin rows are served rows: a lapsed registration serves none.
+        if lapsed.contains(resource) {
             return Vec::new();
         }
         aggregates

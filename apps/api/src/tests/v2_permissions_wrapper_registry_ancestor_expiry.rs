@@ -1,5 +1,6 @@
 use super::*;
 
+const CAROL: &str = "0x00000000000000000000000000000000000000f1";
 const LEAF: &str = "leaf.holder.garden.eth";
 /// garden.eth expires here. Every registry below it is unchanged by that.
 const GARDEN_EXPIRY: i64 = 10;
@@ -55,8 +56,6 @@ fn nested_logs() -> Logs {
     logs
 }
 
-const CAROL: &str = "0x00000000000000000000000000000000000000f1";
-
 async fn resource(database: &TestDatabase, registry: &str, label: &str) -> Result<Uuid> {
     Ok(sqlx::query_scalar(
         "SELECT resource_id FROM project_ens_v2_entry_owner
@@ -97,7 +96,7 @@ fn of_registration(page: &Value, registration: Uuid) -> usize {
 
 /// The registry checks only the entry's own expiry before it honours the owner's, the
 /// operators' and the root holders' roles.
-/// (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L350-L352 @ ens_v2_sepolia_20261001@07e55a05)
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L352-L354 @ ens_v2_sepolia_20261207@2d1a5f27)
 /// (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L622-L636 @ ens_v2_sepolia_20261001@07e55a05)
 #[tokio::test]
 async fn a_live_registration_keeps_its_permissions_when_an_ancestor_expires() -> Result<()> {
@@ -140,9 +139,17 @@ async fn a_live_registration_keeps_its_permissions_when_an_ancestor_expires() ->
         );
         let page = payload(&database, &holder_uri).await?;
         assert_eq!(grants(&page), grants(&holder_before), "block {offset}: {page:#}");
+        let page = payload(&database, &by_name).await?;
+        assert_eq!(page["data"], json!([]), "block {offset}: {page:#}");
         for subject in [BOB, CAROL] {
             let page = payload(&database, &format!("/v1/permissions?address={subject}")).await?;
             assert_eq!(of_registration(&page, leaf), 1, "block {offset} {subject}: {page:#}");
+        }
+        // An address read lists roles held on a registry's root under the root, not the leaf.
+        for subject in [ALICE, OPERATOR] {
+            let page = payload(&database, &format!("/v1/permissions?address={subject}")).await?;
+            assert!(!page["data"].as_array().unwrap().is_empty(), "{subject}: {page:#}");
+            assert_eq!(of_registration(&page, leaf), 0, "block {offset} {subject}: {page:#}");
         }
         let named = payload(&database, &format!("/v1/addresses/{BOB}/names?namespace=ens")).await?;
         assert_eq!(named["data"], json!([]), "block {offset}: {named:#}");

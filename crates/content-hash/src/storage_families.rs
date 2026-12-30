@@ -258,6 +258,7 @@ const READER_FILES: &[&str] = &[
     "crates/storage/src/families/control/permissions/candidates.rs",
     "crates/storage/src/families/control/permissions/ens_v2.rs",
     "crates/storage/src/families/control/permissions/facts.rs",
+    "crates/storage/src/families/control/permissions/lapse.rs",
     "crates/storage/src/families/control/permissions/mod.rs",
     "crates/storage/src/families/control/permissions/operators.rs",
     "crates/storage/src/families/control/permissions/page.rs",

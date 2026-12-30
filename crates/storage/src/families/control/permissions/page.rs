@@ -4,7 +4,7 @@
 //!
 //! - Direct rows are each resource's permission rows computed from its F8 grants
 //!   ([`super::load_shadow_permissions_on`]: the wrapper fuse and grace masks at the publication's block
-//!   time, the ENSv2 path-expiry drop, the empty-row drop and the NameWrapper operator fan-out).
+//!   time, the lapsed-registration drop, the empty-row drop and the NameWrapper operator fan-out).
 //! - Registry-operator rows are the F9 approvals of the resource's F2c registry binding
 //!   (`operators.rs`).
 //! - ENSv2 registry operator rows and the root-holder rows of a token resource are derived from
