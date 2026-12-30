@@ -138,19 +138,22 @@ Tests have time limits:
 - `cargo nextest` kills a test that runs for 12 minutes and reports it as
   `TIMEOUT`, which fails the run. The limit is the default profile's
   `slow-timeout` in `.config/nextest.toml`.
-- `cargo test` has no per-test limit. CI runs the core suite as two entries
+- `cargo test` has no per-test limit. CI runs the core suite as three entries
   and gives each one's run step 20 minutes. `core-arms` runs only the test in
-  `crates/storage/src/history/resolver_arm_equivalence_tests.rs`, and `core`
-  runs every other test except the largest locked-controller replays in
+  `crates/storage/src/history/resolver_arm_equivalence_tests.rs`.
+  `core-history` runs the other tests whose path contains `history::`, which
+  are the storage crate's history reads and their query plans. `core` runs
+  every other test except the largest locked-controller replays in
   `crates/adapters/src/schema_v2/tests/migration/locked_controller_replays.rs`.
   Those run in their own job, `test (locked-controller replays)`, on every pull
   request and in the merge queue. In the log of a run cut off at that limit, a
   test that never finished has a "has been running for over 60 seconds" line
   and no result line.
 
-In the core suite on CI, the test `core-arms` runs takes about 7 minutes. The
-`core` entry's `cargo test` step takes about 10 to 18 minutes, depending on
-the runner.
+In the core suite on CI, the test `core-arms` runs takes about 5 to 8
+minutes. Before `core-history` was split out, the `core` entry's `cargo test`
+step took about 10 to 19 minutes, depending on the runner. The history tests
+were about 5 to 9 minutes of that.
 
 The CI jobs for the core, API and phase-runner suites record where a stalled
 test stopped, before a limit ends it:

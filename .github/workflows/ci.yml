@@ -305,8 +305,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The storage library's longest test runs alone in core-arms so it no
-          # longer sets core's wall time. `test` needs every entry.
+          # The storage library's history tests take about half of the suite's time, so
+          # they run in core-history, and the longest of them runs alone in core-arms.
+          # The filters are complements: a test whose path contains `history::` runs in
+          # one of those two entries and every other test in core. `test` needs every entry.
           # The largest locked-controller replays run in `test (locked-controller replays)`
           # instead, by the same names.
           - name: core
@@ -316,7 +318,16 @@ jobs:
               -p bigname-manifests
               -p bigname-adapters
               -p bigname-test-support
-            test_args: "-- --skip history::paging::tests::resolver_arm_equivalence_tests:: --skip schema_v2::tests::migration::locked_controller_replays::replays_the_email_emoji_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_five_locked_names_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_four_locked_names_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_influenceurs_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_kevindot_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_liberty_emoji_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_madeiradao_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_payflick_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_pissflaps_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_showcasing_and_smells_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_toovey_eth_migration"
+            test_args: "-- --skip history:: --skip schema_v2::tests::migration::locked_controller_replays::replays_the_email_emoji_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_five_locked_names_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_four_locked_names_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_influenceurs_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_kevindot_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_liberty_emoji_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_madeiradao_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_payflick_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_pissflaps_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_showcasing_and_smells_eth_migration --skip schema_v2::tests::migration::locked_controller_replays::replays_the_toovey_eth_migration"
+            postgres_initdb_args: "--set=jit=off --set=log_lock_waits=on"
+          - name: core-history
+            packages: >-
+              -p bigname-domain
+              -p bigname-storage
+              -p bigname-manifests
+              -p bigname-adapters
+              -p bigname-test-support
+            test_args: "-- history:: --skip history::paging::tests::resolver_arm_equivalence_tests::"
             postgres_initdb_args: "--set=jit=off --set=log_lock_waits=on"
           - name: core-arms
             packages: >-
