@@ -4369,13 +4369,19 @@ joins from default guesses. A rebuild can then scan a whole index of
 The phase runner now runs `ANALYZE` on a table that has no statistics before
 Project's batch starts. It looks at these tables:
 
-- the Interpret tables Project reads: `normalized_events`, `name_surfaces`,
-  `surface_bindings`, `chain_lineage`, `discovery_edges` and
+- six of the Interpret tables a rebuild reads: `normalized_events`,
+  `name_surfaces`, `surface_bindings`, `chain_lineage`, `discovery_edges` and
   `contract_instance_addresses`;
 - the Project tables the API's permission reads join: `project_grant`,
   `project_account_approval`, `project_ens_v2_entry_owner`,
   `project_ens_v2_registry_parent`, `project_registry_binding_observation`,
   `project_binding_candidate` and `project_lifecycle_key_state`.
+
+A rebuild also reads tables that are not on the list, among them `resources`,
+`token_lineages`, `label_preimages`, `manifest_versions` and
+`migration_discovery_associations`. The runner does not analyze those, and no
+warning names them. If a statement on one of them is slow, check its statistics
+by hand.
 
 It looks before the first Project batch of each chain in a process, and before
 each batch that starts a rebuild or a redo. A table counts as having no
@@ -4390,6 +4396,18 @@ and a `statement_timeout` of 120 seconds, and blocks no read and no write. The
 batch waits for it, and the phase heartbeat does not move until the batch ends.
 A second chain that also has to look waits for the first one. A chain that
 already follows the head does not wait.
+
+These statements are part of the batch, unlike the `normalized_events` refresh
+above, so a stop waits for them. A stop that arrives while the tables are being
+analyzed takes effect only when all of them and the batch's own work are done.
+At worst that adds 120 seconds for each of the 13 tables, and the same again
+for a chain that waited for another. If that is longer than
+`BIGNAME_PHASE_RUNNER_STOP_GRACE_PERIOD` (120 seconds by default), Compose
+kills the process. No data is lost: the unfinished `ANALYZE` rolls back, the
+finished ones stay, and the next start looks again. Raise the grace period
+before the first start on a large restored database, or analyze the database
+first. A wait past the heartbeat threshold (900 seconds by default) can also
+fire `BignamePhaseRunnerHeartbeatStale`. It clears when the batch ends.
 
 The runner logs `project analyzed a table that had no planner statistics` with
 `chain_id`, `table` and `duration_ms`. A failure logs the warning

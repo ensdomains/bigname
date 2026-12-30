@@ -18,7 +18,7 @@ use tracing::instrument::WithSubscriber;
 
 const CHAIN: &str = "ethereum-sepolia";
 const HEAD: i64 = 50;
-/// The Interpret tables a rebuild reads.
+/// The Interpret tables the runner analyzes.
 const INPUTS: [&str; 6] = [
     "normalized_events",
     "name_surfaces",

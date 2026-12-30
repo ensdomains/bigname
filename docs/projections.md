@@ -3180,7 +3180,8 @@ blocks) and each later run one, so the fifth refresh (after 16 generations)
 lands after 2,048 work blocks and the eighth (after 128) after 30,720.
 
 The Interpret tables a rebuild reads are not part of that refresh. The phase
-runner analyzes those that have no statistics before the rebuild starts
+runner analyzes six of them before the rebuild starts, when they have no
+statistics
 ([deployment](deployment.md#the-runner-analyzes-projects-tables-when-they-have-no-statistics)).
 
 ### Validation boundary

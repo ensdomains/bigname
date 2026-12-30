@@ -11,7 +11,8 @@ use std::{
 use bigname_project::families::FamilyMode;
 use sqlx::PgPool;
 
-/// The Interpret tables Project reads, then the Project tables the API's permission reads join.
+/// Six of the Interpret tables a rebuild reads, then the Project tables the API's permission reads
+/// join.
 const TABLES: [&str; 13] = [
     "normalized_events",
     "name_surfaces",
