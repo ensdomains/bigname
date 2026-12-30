@@ -192,7 +192,7 @@ async fn matched_search_redo_work() -> TestResult {
             move || log.clone()
         })
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let _guard = crate::log_capture::capture_logs(subscriber);
     let settings:Vec<(String,String)>=sqlx::query_as("SELECT name,setting FROM pg_settings WHERE name IN ('shared_buffers','work_mem','effective_cache_size','effective_io_concurrency','max_parallel_workers_per_gather','jit','synchronous_commit') ORDER BY name").fetch_all(db.pool()).await?;
     println!("SETTINGS {}", serde_json::to_string(&settings)?);
     println!(
@@ -776,7 +776,7 @@ async fn known_label_lock_cost() -> TestResult {
             move || log.clone()
         })
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let _guard = crate::log_capture::capture_logs(subscriber);
     for k in 1..=5 {
         log.take();
         let start = Instant::now();

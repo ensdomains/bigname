@@ -191,7 +191,7 @@ async fn adaptive_redo_stores_what_fixed_redo_stores() -> TestResult {
                     move || logs.clone()
                 })
                 .finish();
-            let guard = tracing::subscriber::set_default(subscriber);
+            let guard = crate::log_capture::capture_logs(subscriber);
             super::super::MAX_RESIDENT_EVENTS.set(0);
             let ends = walk(redo, None, RunMode::Redo).await?;
             drop(guard);
