@@ -146,6 +146,7 @@ async fn the_refusal_stands_when_the_block_receipts_do_not_help() -> Result<()> 
         BlockReceiptsAnswer::Null,
         BlockReceiptsAnswer::Empty,
         BlockReceiptsAnswer::FirstOnly,
+        BlockReceiptsAnswer::FirstMissing,
         BlockReceiptsAnswer::FirstWithoutLogs,
         BlockReceiptsAnswer::Refused(-32601, "the method eth_getBlockReceipts does not exist"),
     ] {
@@ -174,6 +175,16 @@ async fn block_receipts_that_are_unavailable_for_now_leave_a_transient_error() -
         .expect_err("neither read answers");
     assert_eq!(kind(error), ErrorKind::Transient);
     assert_eq!(node.counts.get(BLOCK_RECEIPTS), ATTEMPTS);
+    Ok(())
+}
+
+#[tokio::test]
+async fn block_receipts_of_another_block_leave_a_transient_error() -> Result<()> {
+    let node = capped(1, 1, TOO_MANY, BlockReceiptsAnswer::Replaced).await?;
+    let error = watched_logs(&node.provider, 1)
+        .await
+        .expect_err("the block changed between the reads");
+    assert_eq!(kind(error), ErrorKind::Transient);
     Ok(())
 }
 

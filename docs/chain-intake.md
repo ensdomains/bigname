@@ -566,10 +566,12 @@ as `range_too_large` cannot be halved. Its logs are then read with
 applied locally. The resolved-hash pin, the header bloom check and the
 per-transaction receipt fetch apply to these logs as to any others. The filter
 completeness check loses its force for the block, because the selection and the
-check then both rest on receipts. An incomplete receipt list would store too
-little without an error. Since the provider said that the block matches too many
-logs, three answers are refused: an empty list, a receipt without its `logs`
-field, and receipts in which no log matches. Verify reads such a block the same way.
+check then both rest on receipts. So the block's header is read as well, and the
+list must hold one receipt for each of its transactions. A receipt that names
+another block hash means that the block changed between the two reads, which is a
+transient error. Since the provider said that the block matches too many logs,
+an empty list, a receipt without its `logs` field and receipts in which no log
+matches are refused too. Verify reads such a block the same way.
 
 When the receipts cannot be read, the outcome depends on why:
 

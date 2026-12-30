@@ -7897,9 +7897,9 @@ so Ingest never got past a range the provider could not answer in time.
 
 - A block that is refused on its own is now read with `eth_getBlockReceipts`, and Ingest filters
   the logs itself. Each such read logs `provider refused the logs of one block; reading its
-  receipts` at `WARN`, with the block number. For that block the comparison between the log read
-  and the receipts no longer finds a log that is missing from both
-  ([chain intake](chain-intake.md#remote-fetch-and-stored-fact-cross-checks)).
+  receipts` at `WARN`, with the block number. It also reads
+  the block's header and requires one receipt for each of its transactions, so an incomplete list
+  is refused ([chain intake](chain-intake.md#remote-fetch-and-stored-fact-cross-checks)).
 - A provider without `eth_getBlockReceipts`, or without the block's receipts, still stops the
   chain there with the same error text as before. A warning before it says why the receipts could
   not be read.

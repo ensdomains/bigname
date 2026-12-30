@@ -1,6 +1,6 @@
 use std::fmt;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use tracing::warn;
 
@@ -79,6 +79,7 @@ impl JsonRpcProvider {
         else {
             bail!("provider returned no receipts for block {number}");
         };
+        self.require_every_receipt(number, &receipts).await?;
         let mut logs = Vec::new();
         for receipt in &receipts {
             if !receipt.get("logs").is_some_and(Value::is_array) {
@@ -99,6 +100,43 @@ impl JsonRpcProvider {
         }
         Ok(logs)
     }
+
+    /// Nothing else would notice a receipt that is left out, since the logs and the transactions
+    /// to fetch both come from this list.
+    async fn require_every_receipt(&self, number: i64, receipts: &[Value]) -> Result<()> {
+        let params = vec![block_number_parameter(number)?, Value::Bool(false)];
+        let block = self
+            .request("eth_getBlockByNumber", params)
+            .await?
+            .with_context(|| {
+                format!("provider block disappeared during range log lookup: {number}")
+            })?;
+        let hash = block_hash(&block, "hash")?;
+        for receipt in receipts {
+            if !block_hash(receipt, "blockHash")?.eq_ignore_ascii_case(hash) {
+                bail!("provider block hashes changed during range log lookup");
+            }
+        }
+        let transactions = block
+            .get("transactions")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        if receipts.len() != transactions {
+            bail!(
+                "provider returned {} receipts for the {transactions} transactions of block {number}",
+                receipts.len()
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The block hash a block or a receipt names in `field`.
+fn block_hash<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .with_context(|| format!("provider returned no {field}"))
 }
 
 /// `eth_getLogs` semantics: an empty position matches any value.
