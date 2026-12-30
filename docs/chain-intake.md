@@ -575,8 +575,13 @@ has to show that the receipts hold every log of the block:
 - The addresses and topics of a receipt's logs give exactly the receipt's bloom,
   and those of all logs the header's.
 
-One case stays open: the last log of the block is missing, and other logs of its
-receipt already hold its address and topics.
+At least one log has to match the query, since the provider refused the block for
+matching too many. The logs are what tells a block that replaced the resolved one
+between the reads, by the hash they name.
+
+One case stays open. When the last logs of the block are missing, the numbering
+shows no gap. The blooms show it then, unless other logs of the block already
+hold the same addresses and topics.
 
 A receipt that names another block hash means that the block changed between the
 two reads, which is a transient error. The code `-32005` also stands for rate and

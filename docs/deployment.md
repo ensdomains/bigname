@@ -7905,8 +7905,9 @@ so Ingest never got past a range the provider could not answer in time.
   not be read.
 - When the receipt read fails with a transient error, such as an outage, the phase restarts
   without limit. Such a chain stopped before. Both builds store the windows before that block.
-  This one is slower there, since each window before the block tries the receipts again. That is
-  up to 39 windows with the default batch of 256 blocks, and more with a smaller one.
+  This one is slower there, since every window whose read ahead reaches the block tries the
+  receipts again. A read ahead covers 10,000 blocks. That is about 40 windows with the default
+  batch of 256 blocks, and more with a smaller one.
 - A log read over more than one block that times out is halved at once. It logs `range log query
   timed out; asking for narrower block ranges` at `WARN`, with the range. Many of these mean that
   the provider is slow for wide ranges.

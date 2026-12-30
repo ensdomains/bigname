@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{block_receipt_logs::every_log, *};
+use super::{block_receipt_logs::matching_logs, log_filter_split::FilterPart, *};
 use crate::{
     ErrorKind,
     test_chain::{
@@ -210,7 +210,8 @@ async fn a_refusal_for_another_limit_is_not_answered_from_block_receipts() -> Re
 
 type Change = fn(&mut Value, &mut Vec<Value>);
 
-/// One changed answer per row. The block has a transaction with one log and one with three.
+/// One changed answer per row. The block has a transaction with one log and one with three, two of
+/// them watched.
 #[tokio::test]
 async fn block_receipts_are_used_only_when_they_fit_the_header() -> Result<()> {
     let node = serve(chain(1), Tamper::None).await?;
@@ -225,7 +226,14 @@ async fn block_receipts_are_used_only_when_they_fit_the_header() -> Result<()> {
     let Some(Value::Array(receipts)) = provider.request(BLOCK_RECEIPTS, vec![block]).await? else {
         unreachable!("the node has the block's receipts")
     };
-    assert_eq!(every_log(FIRST, &header, &receipts)?.len(), 4);
+    let (addresses, topics) = ([WATCHED_ADDRESS.to_owned()], [WATCHED_TOPIC.to_owned()]);
+    let watched = FilterPart {
+        addresses: &addresses,
+        topic0s: &topics,
+        topic1s: &[],
+    };
+    let read = |header: &Value, receipts: &[Value]| matching_logs(FIRST, watched, header, receipts);
+    assert_eq!(read(&header, &receipts)?.len(), 2);
 
     let elsewhere = "holds a log from elsewhere";
     let rows: [(&str, Change, &str); 14] = [
@@ -316,16 +324,29 @@ async fn block_receipts_are_used_only_when_they_fit_the_header() -> Result<()> {
     for (row, change, expected) in rows {
         let (mut header, mut receipts) = (header.clone(), receipts.clone());
         change(&mut header, &mut receipts);
-        let error = every_log(FIRST, &header, &receipts).expect_err(row);
+        let error = read(&header, &receipts).expect_err(row);
         assert!(format!("{error:#}").contains(expected), "{row}: {error:#}");
         assert_eq!(kind(error), ErrorKind::DataIntegrity, "{row}");
     }
+
+    // A block that took this one's place for both reads, and holds no watched log to tell it by.
+    let unmatched = FilterPart {
+        topic0s: &[hash_of("elsewhere", 1)],
+        ..watched
+    };
+    let error = matching_logs(FIRST, unmatched, &header, &receipts)
+        .expect_err("no log shows which block it is");
+    assert!(
+        format!("{error:#}").contains("no log of the block matches"),
+        "{error:#}"
+    );
+    assert_eq!(kind(error), ErrorKind::DataIntegrity);
 
     let mut replaced = receipts;
     for receipt in &mut replaced {
         receipt["blockHash"] = json!(hash_of("replaced", 1));
     }
-    let error = every_log(FIRST, &header, &replaced).expect_err("the block was replaced");
+    let error = read(&header, &replaced).expect_err("the block was replaced");
     assert_eq!(kind(error), ErrorKind::Transient);
     Ok(())
 }

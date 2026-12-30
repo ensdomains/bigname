@@ -81,11 +81,27 @@ impl JsonRpcProvider {
             .with_context(|| {
                 format!("provider block disappeared during range log lookup: {number}")
             })?;
-        let mut logs = every_log(number, &header, &receipts)
-            .with_context(|| format!("the receipts of block {number} do not fit its header"))?;
-        logs.retain(|log| matches(part, log));
-        Ok(logs)
+        matching_logs(number, part, &header, &receipts)
+            .with_context(|| format!("the receipts of block {number} cannot be used"))
     }
+}
+
+/// The logs `part` matches in a block that the provider has just refused for matching too many.
+///
+/// The caller recognises a block that replaced the one it resolved by the hash its logs name. When
+/// none matches, there is no hash to look at, so that is refused.
+pub(super) fn matching_logs(
+    number: i64,
+    part: FilterPart<'_>,
+    header: &Value,
+    receipts: &[Value],
+) -> Result<Vec<Log>> {
+    let mut logs = every_log(number, header, receipts)?;
+    logs.retain(|log| matches(part, log));
+    if logs.is_empty() {
+        bail!("no log of the block matches the query");
+    }
+    Ok(logs)
 }
 
 /// The logs of a block, once `header` shows that `receipts` holds all of them: one receipt for each
@@ -94,7 +110,7 @@ impl JsonRpcProvider {
 ///
 /// Nothing else would notice a log that is missing, since the transactions to fetch come from the
 /// logs that are found.
-pub(super) fn every_log(number: i64, header: &Value, receipts: &[Value]) -> Result<Vec<Log>> {
+fn every_log(number: i64, header: &Value, receipts: &[Value]) -> Result<Vec<Log>> {
     let block_hash = hash_in(header, "hash")?;
     let mut missing = header
         .get("transactions")
