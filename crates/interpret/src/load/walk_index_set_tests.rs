@@ -164,22 +164,26 @@ async fn runner_pool(database: &TestDatabase) -> TestResult<PgPool> {
         .await?)
 }
 
-/// Waits until no backend of this database but the caller's is left. A backend reports its
-/// scan counters when it exits.
+/// Waits until no client backend of this database but the caller's is left. A backend reports its
+/// scan counters when it exits. Autovacuum workers come and go on their own, and neither vacuum
+/// nor analyze counts as a sequential scan.
 async fn await_backends_exited(pool: &PgPool) -> TestResult {
+    let mut open: Vec<String> = Vec::new();
     for _ in 0..200 {
-        let open: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity
-             WHERE datname = current_database() AND pid <> pg_backend_pid()",
+        open = sqlx::query_scalar(
+            "SELECT concat_ws(' | ', pid, backend_type, application_name, state, wait_event, query)
+             FROM pg_stat_activity
+             WHERE datname = current_database() AND pid <> pg_backend_pid()
+               AND backend_type = 'client backend'",
         )
-        .fetch_one(pool)
+        .fetch_all(pool)
         .await?;
-        if open == 0 {
+        if open.is_empty() {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    anyhow::bail!("test database backends did not exit")
+    anyhow::bail!("test database backends did not exit: {open:#?}")
 }
 
 /// The drop list, the keep list and the advisory list together are every index the baseline

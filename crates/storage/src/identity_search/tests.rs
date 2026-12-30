@@ -946,16 +946,22 @@ async fn catalog_rows_stay_flat(fixture: &Fixture, transactions: usize) -> Resul
     .execute(&mut conn)
     .await?;
     let deadline = Instant::now() + Duration::from_secs(10);
-    while sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-         WHERE datname = current_database() AND pid <> pg_backend_pid())",
-    )
-    .fetch_one(&mut conn)
-    .await?
-    {
+    loop {
+        let open: Vec<String> = sqlx::query_scalar(
+            "SELECT concat_ws(' | ', pid, backend_type, application_name, state, wait_event, query)
+             FROM pg_stat_activity
+             WHERE datname = current_database() AND pid <> pg_backend_pid()
+               AND backend_type = 'client backend'",
+        )
+        .fetch_all(&mut conn)
+        .await?;
+        if open.is_empty() {
+            break;
+        }
         ensure!(
             Instant::now() < deadline,
-            "the fixture's other backends were still connected 10 seconds after termination"
+            "the fixture's other backends were still connected 10 seconds after termination: \
+             {open:#?}"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
