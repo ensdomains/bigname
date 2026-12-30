@@ -459,7 +459,8 @@ transaction hashes go out as `eth_getTransactionReceipt` and
 in flight. A window no longer asks for a block body
 (`eth_getBlockByHash(hash, true)`), a block's whole receipt set
 (`eth_getBlockReceipts`), or a block's whole log set
-(`eth_getLogs({blockHash})`). What ingest stores is unchanged: the selected
+(`eth_getLogs({blockHash})`). The one exception is a block whose log read the
+provider refuses, described below. What ingest stores is unchanged: the selected
 transactions, their receipts, and every log of those transactions. The local
 reth datadir reader keeps reading whole blocks, because it already holds them.
 
@@ -541,8 +542,41 @@ hash and log index, so the result equals one unsplit query. Two different logs
 under one identity are a data-integrity failure. Each split query halves its
 own block range on a `range_too_large` refusal, so one query's refusal never
 narrows the others. A provider's refusal of a filter over its own cap is
-transient and retried like any other transient provider error. A failure in
+transient and retried like any other transient provider error. The block range
+is not halved for it, since the filter would stay as long. A failure in
 any split query fails the whole lookup, and a prefetch caches nothing from it.
+
+**Range log reads that time out.** A range log read over more than one block
+that gets no answer in time is not sent again at the same width. It is halved at
+once, and the rest of that split query stays at the narrower width. A timeout is one of:
+
+- No complete response within the 45-second request timeout.
+- HTTP 408, 504 or 524.
+- A JSON-RPC error whose message says `timeout` or `timed out`.
+
+A connection that cannot be made is not one, and is retried as it is. Neither is
+a timeout of the [RPC chain check](deployment.md#rpc-chain-check), which runs
+again after a request timeout. So a provider that answers nothing at all is not
+asked for ever narrower ranges. A single block that times out is a transient
+error. It is retried, and the phase restarted, without limit.
+
+**A single block the provider refuses.** A block whose own log read is refused
+as `range_too_large` cannot be halved. Its logs are then read with
+`eth_getBlockReceipts` by block number, and the query's addresses and topics are
+applied locally. The resolved-hash pin, the header bloom check and the
+per-transaction receipt fetch apply to these logs as to any others. The filter
+completeness check loses its force for the block, because the selection and the
+check then both rest on receipts. An incomplete receipt list would store too
+little without an error. Only an empty list is refused, since a block with too
+many logs has receipts. Verify reads such a block the same way.
+
+When the receipts cannot be read, the outcome depends on why:
+
+- The provider has no such method, no receipts for the block, or a malformed
+  answer. The refusal of the log read stands, and Ingest stops at that block
+  unless the refusal is itself transient.
+- The receipt read fails with a transient error. The phase restarts and tries
+  again, without limit.
 
 **Concurrency.** The initial batched block-hash lookups (`resolve`), the subsequent batched
 header lookups (`headers`), the per-window range log queries, and the per-transaction

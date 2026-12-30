@@ -12,6 +12,7 @@ use tokio::sync::Semaphore;
 
 use crate::IngestConfig;
 
+mod block_receipt_logs;
 mod bloom;
 mod chain_check;
 #[cfg(test)]

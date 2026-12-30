@@ -27,11 +27,25 @@ enum Dispatch {
 
 impl JsonRpcProvider {
     pub(super) async fn request(&self, method: &str, params: Vec<Value>) -> Result<Option<Value>> {
-        self.request_with(method, params, Dispatch::Data).await
+        self.request_with(method, params, Dispatch::Data, true)
+            .await
+    }
+
+    /// One range log query. The caller of a `divisible` range asks for narrower ones after a
+    /// timeout, so that range is not waited for again.
+    pub(super) async fn request_range_logs(
+        &self,
+        filter: Value,
+        divisible: bool,
+    ) -> Result<Option<Value>> {
+        let params = vec![filter];
+        self.request_with("eth_getLogs", params, Dispatch::Data, !divisible)
+            .await
     }
 
     pub(super) async fn probe(&self, method: &str, params: Vec<Value>) -> Result<Option<Value>> {
-        self.request_with(method, params, Dispatch::Probe).await
+        self.request_with(method, params, Dispatch::Probe, true)
+            .await
     }
 
     async fn request_with(
@@ -39,10 +53,12 @@ impl JsonRpcProvider {
         method: &str,
         params: Vec<Value>,
         dispatch: Dispatch,
+        retry_timeouts: bool,
     ) -> Result<Option<Value>> {
         for attempt in 0..MAX_ATTEMPTS {
             match self.request_once(method, params.clone(), dispatch).await {
                 Ok(value) => return Ok(value),
+                Err(error) if !retry_timeouts && answer_timed_out(&error) => return Err(error),
                 Err(error) if retryable(&error) && attempt + 1 < MAX_ATTEMPTS => {
                     warn!(
                         component = "ingest_provider",
@@ -320,6 +336,26 @@ pub(super) fn retryable(error: &anyhow::Error) -> bool {
 /// Whether the provider's response was cut off, reset or timed out while its body was read.
 pub(crate) fn body_read_failed(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.is::<ResponseBodyError>())
+}
+
+/// Whether the provider took the request and did not answer in time, which can depend on how much
+/// was asked for. A connection or a chain check that timed out says nothing about the request.
+pub(super) fn answer_timed_out(error: &anyhow::Error) -> bool {
+    !error.is::<super::chain_check::ChainCheckFailed>()
+        && error.chain().any(|cause| {
+            if let Some(ResponseBodyError(error)) = cause.downcast_ref() {
+                error.is_timeout()
+            } else if let Some(error) = cause.downcast_ref::<reqwest::Error>() {
+                error.is_timeout() && !error.is_connect()
+            } else if let Some(error) = cause.downcast_ref::<HttpStatusError>() {
+                matches!(error.status.as_u16(), 408 | 504 | 524)
+            } else if let Some(error) = cause.downcast_ref::<JsonRpcError>() {
+                let message = error.message.to_ascii_lowercase();
+                message.contains("timed out") || message.contains("timeout")
+            } else {
+                false
+            }
+        })
 }
 
 /// A fixed label for the retry warning, which never carries the provider's own message.

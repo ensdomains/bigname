@@ -3,12 +3,14 @@ use std::collections::{BTreeMap, VecDeque};
 use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde_json::{Value, json};
+use tracing::warn;
 
 use super::{
     JsonRpcProvider, RpcCountKind,
     decode::normalize_hash,
     log_filter_split::{FilterPart, merge_split_logs, split_filter},
-    request::{BatchCall, backoff},
+    redacted_text,
+    request::{BatchCall, answer_timed_out, backoff},
     types::{
         Block, BlockBundle, BlockTag, HeadSnapshot, Log, OmittedBlock, Receipt, ResolvedBlock,
         Transaction, TransactionPayload, block_number_parameter, hash_log_filter, range_log_filter,
@@ -260,8 +262,8 @@ impl JsonRpcProvider {
 
     /// Range log lookup with every filter position split at the configured limit.
     ///
-    /// Split queries run one after another, and each halves its own block range on a
-    /// `range_too_large` refusal. A failure in any of them fails the whole lookup.
+    /// Split queries run one after another, and each narrows its own block range on a
+    /// `range_too_large` refusal or a timeout. A failure in any of them fails the whole lookup.
     async fn range_log_entries(
         &self,
         from_block: i64,
@@ -276,13 +278,7 @@ impl JsonRpcProvider {
         let limit = self.config.rpc_log_filter_position_limit();
         let mut answers = Vec::new();
         for part in split_filter(addresses, topics, topic1s, limit) {
-            let values = self.range_log_values(from_block, to_block, part).await?;
-            answers.push(
-                values
-                    .iter()
-                    .map(Log::from_unpinned_value)
-                    .collect::<Result<Vec<_>>>()?,
-            );
+            answers.push(self.range_part_logs(from_block, to_block, part).await?);
         }
         match <[Vec<Log>; 1]>::try_from(answers) {
             Ok([logs]) => Ok(logs),
@@ -290,40 +286,54 @@ impl JsonRpcProvider {
         }
     }
 
-    async fn range_log_values(
+    async fn range_part_logs(
         &self,
         from_block: i64,
         to_block: i64,
         part: FilterPart<'_>,
-    ) -> Result<Vec<Value>> {
+    ) -> Result<Vec<Log>> {
         let mut queue = VecDeque::from([(from_block, to_block)]);
-        let mut values = Vec::new();
+        // Lowered by a timeout, so that no later range waits for one at the same width.
+        let mut widest = i64::MAX;
+        let mut logs = Vec::new();
         while let Some((first, last)) = queue.pop_front() {
-            let result = self
-                .request(
-                    "eth_getLogs",
-                    vec![range_log_filter(
-                        first,
-                        last,
-                        part.addresses,
-                        part.topic0s,
-                        part.topic1s,
-                    )?],
-                )
-                .await;
-            match result {
-                Ok(Some(Value::Array(logs))) => values.extend(logs),
+            let middle = first + (last - first) / 2;
+            if last - first >= widest {
+                queue.push_front((middle + 1, last));
+                queue.push_front((first, middle));
+                continue;
+            }
+            let filter = range_log_filter(first, last, part.addresses, part.topic0s, part.topic1s)?;
+            match self.request_range_logs(filter, first < last).await {
+                Ok(Some(Value::Array(values))) => {
+                    for value in &values {
+                        logs.push(Log::from_unpinned_value(value)?);
+                    }
+                }
                 Ok(Some(_)) => bail!("provider returned a non-array log result"),
                 Ok(None) => bail!("provider returned null logs for {first}..={last}"),
+                Err(error) if first < last && answer_timed_out(&error) => {
+                    warn!(
+                        component = "ingest_provider",
+                        from = first,
+                        to = last,
+                        error = %redacted_text(&error, self.endpoint.as_str()),
+                        "range log query timed out; asking for narrower block ranges"
+                    );
+                    widest = middle - first + 1;
+                    queue.push_front((first, last));
+                }
                 Err(error) if first < last && range_too_large(&error) => {
-                    let middle = first + (last - first) / 2;
                     queue.push_front((middle + 1, last));
                     queue.push_front((first, middle));
+                }
+                Err(error) if range_too_large(&error) => {
+                    logs.extend(self.logs_from_block_receipts(first, part, error).await?);
                 }
                 Err(error) => return Err(error),
             }
         }
-        Ok(values)
+        Ok(logs)
     }
 
     pub async fn bundles(&self, resolved: &[ResolvedBlock]) -> Result<Vec<BlockBundle>> {

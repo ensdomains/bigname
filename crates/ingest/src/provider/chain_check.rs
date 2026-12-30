@@ -171,6 +171,16 @@ fn display_or(value: Option<String>, missing: &str) -> String {
 
 impl std::error::Error for RpcChainMismatch {}
 
+/// Marks an error of the chain check that a data request waited for, not of the request itself.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ChainCheckFailed;
+
+impl fmt::Display for ChainCheckFailed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RPC chain check failed")
+    }
+}
+
 pub(super) fn chain_mismatch_in(error: &anyhow::Error) -> Option<&RpcChainMismatch> {
     error
         .chain()
@@ -263,7 +273,7 @@ impl JsonRpcProvider {
             // Boxed: the probes go through `send`, which calls back into this check.
             Box::pin(self.verify_chain(&guard.expected))
                 .await
-                .context("RPC chain check failed")?;
+                .context(ChainCheckFailed)?;
             // A client rebuilt while the probes were out is not the one that answered them.
             if self.client.client_id() == client_id {
                 *verified = Some((Instant::now(), client_id));
