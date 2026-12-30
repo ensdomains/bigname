@@ -429,6 +429,12 @@ async fn registration_history_keeps_an_earlier_successor_lease_under_a_registry_
         &namehash,
     )
     .await?;
+    for statement_plan in plan.split("\n\n") {
+        assert!(
+            statement_plan.contains("$1"),
+            "a generic plan keeps its parameters:\n{statement_plan}"
+        );
+    }
     let grant_plan = plan
         .split_once("registrar grants by name:\n")
         .and_then(|(_, rest)| rest.split_once("\n\n"))
@@ -1378,34 +1384,7 @@ async fn name_wrapped_at_registration_uses_the_registrar_lease_handle() -> Resul
             .all(|row| row["registration_id"] == json!(registrar.to_string())),
         "orphaned wrap evidence changed canonical registration identity: {canonical_rows:?}"
     );
-    // Plan the read on served statistics, where SurfaceBound is a common event kind. With only
-    // this fixture's few SurfaceBound rows the planner may key the NameWrapper lookup by event
-    // kind, which reads those few rows.
-    sqlx::query(
-        "WITH tokens AS (
-             INSERT INTO bigname_phase.resources
-                 (resource_id, chain_id, block_hash, block_number, canonicality_state)
-             SELECT gen_random_uuid(), wrapper.chain_id, wrapper.block_hash,
-                    wrapper.block_number, 'canonical'
-             FROM bigname_phase.resources wrapper
-             CROSS JOIN generate_series(1, 2000)
-             WHERE wrapper.resource_id = $1
-             RETURNING resource_id, chain_id
-         )
-         INSERT INTO bigname_phase.normalized_events
-             (event_identity, namespace, resource_id, event_kind, source_family,
-              manifest_version, chain_id, derivation_kind, canonicality_state, after_state)
-         SELECT 'plan-wrapped-token:' || resource_id, 'ens', resource_id, 'SurfaceBound',
-                'ens_v1_wrapper_l1', 1, chain_id, 'ens_v1_unwrapped_authority', 'canonical',
-                jsonb_build_object('wrapped_registrar_resource_id', gen_random_uuid())
-         FROM tokens",
-    )
-    .bind(wrapper)
-    .execute(&database.pool)
-    .await?;
-    sqlx::query("ANALYZE bigname_phase.normalized_events, bigname_phase.resources")
-        .execute(&database.pool)
-        .await?;
+    seed_served_statistics(&database, wrapper).await?;
     let plan = bigname_storage::explain_registration_history_filter_for_test(
         &database.pool,
         registrar,
@@ -1625,6 +1604,7 @@ async fn later_wrapped_name_keeps_one_followable_registrar_lifecycle_handle() ->
             .any(|row| { row["type"] == json!("record") && row["registration_id"] == Value::Null }),
         "the registrar lifecycle filter omitted resource-less exact-name history: {registration_rows:?}"
     );
+    seed_served_statistics(&database, wrapper_resource_id).await?;
     let plan = bigname_storage::explain_registration_history_filter_for_test(
         &database.pool,
         registrar_resource_id,
@@ -1978,6 +1958,39 @@ async fn wrapped_subname_keeps_its_wrapper_registration_handle() -> Result<()> {
     assert_eq!(rows[1]["registration_id"], json!(wrapper.to_string()));
 
     database.cleanup().await
+}
+
+/// Rows of 2,000 other wrapped tokens on the block of `wrapper`, analyzed, so that a plan is
+/// chosen on served statistics, where SurfaceBound is a common event kind and most rows belong to
+/// other names. With only a fixture's few rows the planner may key the NameWrapper lookup by event
+/// kind, or walk an index that no condition keys.
+async fn seed_served_statistics(database: &TestDatabase, wrapper: Uuid) -> Result<()> {
+    sqlx::query(
+        "WITH tokens AS (
+             INSERT INTO bigname_phase.resources
+                 (resource_id, chain_id, block_hash, block_number, canonicality_state)
+             SELECT gen_random_uuid(), wrapper.chain_id, wrapper.block_hash,
+                    wrapper.block_number, 'canonical'
+             FROM bigname_phase.resources wrapper
+             CROSS JOIN generate_series(1, 2000)
+             WHERE wrapper.resource_id = $1
+             RETURNING resource_id, chain_id
+         )
+         INSERT INTO bigname_phase.normalized_events
+             (event_identity, namespace, resource_id, event_kind, source_family,
+              manifest_version, chain_id, derivation_kind, canonicality_state, after_state)
+         SELECT 'plan-wrapped-token:' || resource_id, 'ens', resource_id, 'SurfaceBound',
+                'ens_v1_wrapper_l1', 1, chain_id, 'ens_v1_unwrapped_authority', 'canonical',
+                jsonb_build_object('wrapped_registrar_resource_id', gen_random_uuid())
+         FROM tokens",
+    )
+    .bind(wrapper)
+    .execute(&database.pool)
+    .await?;
+    sqlx::query("ANALYZE bigname_phase.normalized_events, bigname_phase.resources")
+        .execute(&database.pool)
+        .await?;
+    Ok(())
 }
 
 fn assert_registration_history_plan_is_page_keyed(plan: &str) {
