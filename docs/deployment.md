@@ -8048,7 +8048,7 @@ stayed up with no chain running until someone restarted it.
   restart logs `phase failed with a retryable error` at `WARN`. The logged error text is
   unchanged, such as `failed to walk live head ancestry 101..=164: provider omitted block 164`.
 - While the answer does not change, the phase row alternates between `running` and `failed`, so
-  `BignamePhaseFailed` pages as it does for any other transient error that lasts.
+  `BignamePhaseRunnerPhaseRetrying` pages as it does for any other transient error that lasts.
 - The finalized head is the provider's own, or in Live's walk the published one when that is
   higher. A missing finalized block is lost history and still stops the chain, also when it was
   finalized while bigname was down.

@@ -4,11 +4,43 @@ groups:
     rules:
       - alert: BignamePhaseFailed
         expr: phase_runner_phase_status{job="bigname-phase-runner",status="failed"} == 1
+        for: 2m
         labels:
           severity: page
         annotations:
-          threshold: "A phase reports status=failed on one evaluation."
+          threshold: "A phase reports status=failed continuously for 2 minutes."
           meaning: "The named chain phase stored an error; it may be retrying or may have stopped."
+
+      # A retried phase reports running in between, which restarts the 2 minutes above.
+      - alert: BignamePhaseRunnerPhaseRetrying
+        expr: |
+          max_over_time(
+            phase_runner_phase_status{job="bigname-phase-runner",status="failed"}[10m]
+          ) == 1
+          unless
+          min_over_time(
+            phase_runner_phase_status{job="bigname-phase-runner",status="failed"}[10m]
+          ) == 1
+        for: 15m
+        labels:
+          severity: page
+        annotations:
+          threshold: "A phase reports status=failed at least once, but not always, in every 10-minute window for 15 minutes."
+          meaning: "The named chain phase keeps failing with a retryable error and is retried without limit. The runner's warnings name the error."
+
+      - alert: BignamePhaseRunnerChainRetrying
+        expr: |
+          phase_runner_chain_consecutive_retries{job="bigname-phase-runner"} >= 3
+          and
+          changes(
+            phase_runner_chain_consecutive_retries{job="bigname-phase-runner"}[10m]
+          ) > 0
+        for: 15m
+        labels:
+          severity: page
+        annotations:
+          threshold: "The runner has run the chain again at least 3 times in a row, and at least once in every 10-minute window, for 15 minutes."
+          meaning: "The named chain keeps failing with a retryable error outside a phase's own retry and is retried without limit. The runner's warnings name the error."
 
       - alert: BignamePhaseRunnerRpcChainMismatch
         expr: |

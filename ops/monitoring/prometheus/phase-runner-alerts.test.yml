@@ -54,7 +54,7 @@ tests:
     interval: 15s
     input_series:
       - series: 'phase_runner_phase_status{job="bigname-phase-runner",instance="phase-runner:9465",chain="ethereum-mainnet",phase="ingest",status="failed"}'
-        values: '1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0'
+        values: '0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1'
     alert_rule_test:
       - eval_time: 2m
         alertname: BignamePhaseFailed
@@ -65,10 +65,10 @@ tests:
       - eval_time: 20m
         alertname: BignamePhaseFailed
         exp_alerts: []
-      - eval_time: 14m45s
+      - eval_time: 15m
         alertname: BignamePhaseRunnerPhaseRetrying
         exp_alerts: []
-      - eval_time: 15m
+      - eval_time: 15m15s
         alertname: BignamePhaseRunnerPhaseRetrying
         exp_alerts:
           - exp_labels:
