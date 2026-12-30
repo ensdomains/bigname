@@ -85,14 +85,21 @@ hold:
 - The tagged commit is on `main` or on a `release/` branch.
 - A full CI run passed on the same source tree as the tagged commit. A full run
   is a pull request's run or a push to a `ci/` branch. Pushes to `main` or
-  `release/` and merge queue runs do not count, because they skip suites.
+  `release/` and merge queue runs do not count, because they skip suites. Runs
+  from forks do not count either.
 
-A squash commit has the same tree as its pull request's head when that head
-already contained the commit it was merged onto. When it did not, no full run
-exists for the tagged tree, and the job fails and names the tree. Push the
-commit to a `ci/` branch, wait for its run to pass, then rerun the failed job.
-A tag pushed while the full run is still in progress waits up to an hour for
-it.
+Each full run records the tree it tested as an artifact named
+`full-suite-tree-<tree>`, and the publish job looks that name up. A pull
+request's run tests GitHub's merge of the head into its base, not the head
+itself. So a squash commit matches when its pull request's last run was
+merged onto the commit that the squash landed on. It does not match when the
+base branch moved between that run and the merge.
+
+Without a match the job fails and names the tree. Artifacts expire after 90
+days, so an older run does not match either. Push the commit to a `ci/` branch,
+wait for its run to pass, then rerun the failed job. A tag pushed while the
+full run is still in progress waits up to an hour for it, once that run's
+`static` job has recorded the tree.
 
 ## CI without a pull request
 
