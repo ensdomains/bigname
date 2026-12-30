@@ -1,0 +1,208 @@
+//! A rewind that would leave an unfinished Interpret redo ending above the readable head. Live
+//! brings that end back only for required work that no writer was stopped in the middle of, so
+//! every other Interpret redo has to finish before the rewind.
+use super::*;
+
+const HEAD: i64 = 3;
+
+async fn ready(label: &str) -> Result<(ScratchDatabase, RpcFixture, String)> {
+    let scratch = ScratchDatabase::create(label).await?;
+    let chain = label.replace('_', "-");
+    seed_branch(scratch.pool(), &chain, 1, HEAD, None).await?;
+    publish(scratch.pool(), &chain, 1, HEAD, 0, 0).await?;
+    seed_completed_spine(scratch.pool(), &chain, HEAD, &block_hash(1, HEAD)).await?;
+    seed_empty_watch_manifest(scratch.pool(), &chain).await?;
+    let fixture = RpcFixture::spawn(1, HEAD).await?;
+    Ok((scratch, fixture, chain))
+}
+
+async fn rewind(
+    scratch: &ScratchDatabase,
+    chain: &str,
+    ancestor: i64,
+) -> phase_runner::error::RunnerResult<()> {
+    let ancestor = BlockMarker::new(ancestor, block_hash(1, ancestor))?;
+    rewind_to_ancestor(&scratch.runner(), chain, ancestor)
+        .await
+        .map(|_| ())
+}
+
+async fn refused_until_finished(
+    scratch: &ScratchDatabase,
+    chain: &str,
+    configured: &ChainConfig,
+    ancestor: i64,
+    (selection, range): (RedoPhase, BlockRange),
+    command: &str,
+) -> Result<()> {
+    let before = rewind_snapshot(scratch.pool(), chain).await?;
+    let refused = rewind(scratch, chain, ancestor)
+        .await
+        .expect_err("the rewind must not leave the Interpret redo ending above the head");
+    assert_eq!(refused.kind(), ErrorKind::DataIntegrity);
+    assert!(refused.to_string().contains(command), "{refused}");
+    assert_eq!(rewind_snapshot(scratch.pool(), chain).await?, before);
+
+    loopback_runner(scratch, "rewind-after-finished-redo")?
+        .redo(configured, selection, range, CancellationToken::new())
+        .await
+        .context("the reported command must finish the redo")?;
+    rewind(scratch, chain, ancestor).await?;
+    Ok(())
+}
+
+/// The next supervised run refills the rewound suffix and derives it again.
+async fn supervised_run_recovers(
+    scratch: &ScratchDatabase,
+    chain: &str,
+    configured: &ChainConfig,
+) -> Result<()> {
+    let engine = Arc::new(Engine::new(scratch.pool().clone()));
+    let runner = production_runner(scratch, engine, chain)?;
+    let stop = CancellationToken::new();
+    let (run_stop, run_chain) = (stop.clone(), configured.clone());
+    let mut task = tokio::spawn(async move { runner.run_chain(&run_chain, run_stop).await });
+    wait_for_rederived_or_runner_stop(scratch.pool(), chain, HEAD, &block_hash(1, HEAD), &mut task)
+        .await?;
+    stop.cancel();
+    task.await??;
+    Ok(())
+}
+
+/// Rewinds, then lets a supervised run refill the suffix and reach the required redo.
+async fn interrupt_required_redo(
+    scratch: &ScratchDatabase,
+    chain: &str,
+    configured: &ChainConfig,
+    interpret: Arc<dyn Phase>,
+) -> Result<std::result::Result<phase_runner::error::RunnerResult<()>, tokio::task::JoinError>> {
+    rewind(scratch, chain, 2).await?;
+    let engine = Arc::new(Engine::new(scratch.pool().clone()));
+    let phases = PhaseSet::with_ingest_interpret_project_and_live(
+        Arc::new(IngestPhase::with_engine(Arc::clone(&engine))),
+        interpret,
+        Arc::new(LoopbackPhase::new(PhaseName::Project)),
+        Arc::new(LoopbackPhase::new(PhaseName::Verify)),
+        Arc::new(LivePhase::with_engine(engine)),
+    )?;
+    let runner = PhaseRunner::new(
+        scratch.runner(),
+        phases,
+        CapacityGuard::system(CapacityConfig::default()),
+        "rewind-interrupted-required-redo",
+        fast_timing(),
+    )?;
+    let run_chain = configured.clone();
+    let ended =
+        tokio::spawn(async move { runner.run_chain(&run_chain, CancellationToken::new()).await })
+            .await;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0::bigint))")
+        .bind(format!("phase-runner:{chain}:interpret"))
+        .execute(scratch.pool())
+        .await?;
+    Ok(ended)
+}
+
+#[tokio::test]
+async fn rewind_waits_for_an_interrupted_operator_interpret_redo() -> Result<()> {
+    let (scratch, fixture, chain) = ready("rewind_operator_interpret_redo").await?;
+    let configured = live_chain(&chain, &fixture.endpoint)?;
+    let redo = (
+        RedoPhase::Phase(PhaseName::Interpret),
+        BlockRange::new(1, HEAD)?,
+    );
+    runner_with_interpret_phase(&scratch, "operator", Arc::new(FailingInterpretPhase))?
+        .redo(&configured, redo.0, redo.1, CancellationToken::new())
+        .await
+        .expect_err("the fixture must leave the redo unfinished");
+
+    refused_until_finished(
+        &scratch,
+        &chain,
+        &configured,
+        1,
+        redo,
+        "--phase interpret --from-block 1 --to-block 3",
+    )
+    .await?;
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    fixture.server.abort();
+    scratch.cleanup().await
+}
+
+/// The recomputation ends below the ancestor, but the rewind stamp would widen it through the
+/// recorded Interpret head.
+#[tokio::test]
+async fn rewind_waits_for_an_interrupted_recompute_below_the_ancestor() -> Result<()> {
+    let (scratch, fixture, chain) = ready("rewind_interrupted_recompute").await?;
+    let configured = live_chain(&chain, &fixture.endpoint)?;
+    let redo = (RedoPhase::RecomputeFlags, BlockRange::new(0, 1)?);
+    runner_with_interpret_phase(&scratch, "recompute", Arc::new(FailingInterpretPhase))?
+        .redo(&configured, redo.0, redo.1, CancellationToken::new())
+        .await
+        .expect_err("the fixture must leave the recomputation unfinished");
+
+    refused_until_finished(
+        &scratch,
+        &chain,
+        &configured,
+        2,
+        redo,
+        "--phase recompute-flags --from-block 0 --to-block 1",
+    )
+    .await?;
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    fixture.server.abort();
+    scratch.cleanup().await
+}
+
+/// A killed runner leaves the required redo marked active, and Live refuses to start beside it.
+#[tokio::test]
+async fn rewind_waits_for_a_required_interpret_redo_its_runner_was_killed_in() -> Result<()> {
+    let (scratch, fixture, chain) = ready("rewind_killed_required_interpret").await?;
+    let configured = live_chain(&chain, &fixture.endpoint)?;
+    interrupt_required_redo(
+        &scratch,
+        &chain,
+        &configured,
+        Arc::new(PanickingInterpretPhase),
+    )
+    .await?
+    .expect_err("the fixture must die inside the required redo");
+
+    refused_until_finished(
+        &scratch,
+        &chain,
+        &configured,
+        1,
+        (
+            RedoPhase::Phase(PhaseName::Interpret),
+            BlockRange::new(HEAD, HEAD)?,
+        ),
+        "--phase interpret --from-block 3 --to-block 3",
+    )
+    .await?;
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    fixture.server.abort();
+    scratch.cleanup().await
+}
+
+#[tokio::test]
+async fn a_required_interpret_redo_recovers_from_a_rewind_below_its_end() -> Result<()> {
+    let (scratch, fixture, chain) = ready("rewind_required_interpret").await?;
+    let configured = live_chain(&chain, &fixture.endpoint)?;
+    interrupt_required_redo(
+        &scratch,
+        &chain,
+        &configured,
+        Arc::new(FailingInterpretPhase),
+    )
+    .await?
+    .context("the runner must report the failure")?
+    .expect_err("the fixture must fail the required redo");
+
+    rewind(&scratch, &chain, 1).await?;
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    fixture.server.abort();
+    scratch.cleanup().await
+}

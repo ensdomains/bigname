@@ -3827,6 +3827,9 @@ mod project_reorg;
 #[path = "production_live/live_publication_lag.rs"]
 mod live_publication_lag;
 
+#[path = "production_live/rewind_interpret_redo.rs"]
+mod rewind_interpret_redo;
+
 fn live_request(
     chain: &str,
     endpoint: &str,
