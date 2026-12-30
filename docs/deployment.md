@@ -8215,3 +8215,29 @@ so Ingest never got past a range the provider could not answer in time.
 - It adds no schema-migration, index, table, manifest or setting. The manifest-authority
   fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
 - The change ships as an image swap.
+
+## An unreachable CCIP-Read gateway no longer fails the whole request
+
+Before this build, a verified read answered `500 internal_error` when the gateway a resolver
+names refused the connection, did not resolve, failed its TLS handshake, timed out while
+connecting or closed the connection early. The other requested records were lost with it.
+
+- Such a record is now `failed` with `failure_reason=ccip_read_failed`, and the response is a
+  `200` with the other records answered. This holds for ENS and Basenames records and for the
+  forward check of an ENS primary name
+  ([CCIP-Read gateway transport](execution.md#ccip-read-gateway-transport)).
+- A gateway that answers too late was already served in band, as `resolver_call_failed`. It is
+  now `ccip_read_failed` too, so `resolver_call_failed` no longer covers a gateway.
+- A failure of the configured JSON-RPC provider answers as before, also at the callback that
+  follows a gateway.
+- An API host whose own DNS or egress is down shows the same failed records and no `500`, as
+  long as its JSON-RPC provider still answers.
+- In `http_requests_total` these reads move from the `5xx` status class to `2xx`, and for a
+  primary name `verified_execution_total` moves from `error` to `execution_failed`. The log line
+  of the failed request no longer appears, and nothing else counts or logs an unreachable
+  gateway.
+- Neither content hash rotates. The change is in the lookup crate's gateway client, which is an
+  input of neither. No redo is needed.
+- It adds no schema-migration, index, table, manifest or setting. The manifest-authority
+  fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
+- The change ships as an API image swap.

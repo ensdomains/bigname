@@ -216,14 +216,17 @@ reaches the network:
   budget is measured around the gateway requests only; the callback
   `eth_call`s between steps are bounded by `BIGNAME_API_RPC_TIMEOUT_MS` and do
   not draw on it, so a slow provider cannot starve a healthy gateway. When the
-  budget runs out the record fails in band as `resolver_call_failed`, the same
-  way a configured RPC timeout does, whatever phase the in-flight gateway
-  request was in — a connection that had not completed when the budget expired
-  fails in band too, so the connect-phase whole-request `500` applies only to a
-  request that fails within its own per-request timeouts — instead of holding the request until the
+  budget runs out the record fails in band as `ccip_read_failed`, whatever phase
+  the in-flight gateway request was in, instead of holding the request until the
   30 s `BIGNAME_API_REQUEST_TIMEOUT_MS` fails it as a whole. The worst case for
   one record is therefore 6 s of gateway time in total plus up to four
   callbacks at the RPC timeout.
+- **Unreachable gateway.** A refused connection, a DNS or TLS failure, a
+  timeout or a connection closed early fails the record in band as
+  `ccip_read_failed` when no later URL answers. The client cannot tell a
+  gateway's outage from a failure of the API host's own DNS or egress, so both
+  give that answer. A failure of the JSON-RPC provider at the callback is not a
+  gateway failure and keeps the provider's outcome.
 
 **Who chooses the gateway URL.** The destination rule above bounds where a
 gateway URL can point, not who points it. That differs by path.
