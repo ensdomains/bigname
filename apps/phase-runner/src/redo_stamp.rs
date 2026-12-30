@@ -33,11 +33,13 @@ pub const CREATE_STAMP: &str = "UPDATE chain_phase_state
 
 /// The statement that merges a required redo into the one in progress on a phase row: `$1` the
 /// chain, `$2` the phase, `$3..=$4` the merged range, `$5..=$6` the requested range and `$7` the
-/// error text, which starts with `REQUIRED_REDO_ACTIVE_PREFIX`.
+/// error text, which starts with `REQUIRED_REDO_PREFIX`.
 ///
 /// A flag recomputation keeps its mode, because an Interpret redo refuses labels whose flags are
 /// stale. The text records that the merged range still needs an Interpret redo, which the
-/// recomputation's completion stamps.
+/// recomputation's completion stamps. It is the pending text, also over an active one: a rewind can
+/// leave the merged range ending above the published head, and Live, which has to fetch those
+/// blocks, starts beside a pending redo only.
 #[doc(hidden)]
 pub const EXTEND_STAMP: &str = "UPDATE chain_phase_state
      SET redo_attempt_generation = redo_attempt_generation + 1,
@@ -51,10 +53,11 @@ pub const EXTEND_STAMP: &str = "UPDATE chain_phase_state
          redo_source_boundary_markers = NULL,
          redo_manifest_authority_fingerprint = NULL,
          last_error = CASE
-             WHEN redo_mode = 'recompute_flags'
-                  AND COALESCE(last_error, '') NOT LIKE 'required downstream redo%'
-                 THEN $7 || COALESCE('; last attempt failed: ' || last_error, '')
-             ELSE last_error
+             WHEN redo_mode <> 'recompute_flags' THEN last_error
+             WHEN last_error LIKE 'required downstream redo%'
+                 THEN replace(last_error, 'required downstream redo active: ',
+                              'required downstream redo: ')
+             ELSE $7 || COALESCE('; last attempt failed: ' || last_error, '')
          END,
          updated_at = now()
      WHERE chain_id = $1 AND phase_name = $2 AND redo_in_progress";
@@ -247,7 +250,7 @@ async fn extend_active(
         .bind(to)
         .bind(requested_from)
         .bind(through)
-        .bind(format!("{REQUIRED_REDO_ACTIVE_PREFIX}{reason}"))
+        .bind(format!("{REQUIRED_REDO_PREFIX}{reason}"))
         .execute(&mut **transaction)
         .await
         .map_err(|error| {

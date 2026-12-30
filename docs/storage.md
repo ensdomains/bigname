@@ -1722,7 +1722,9 @@ depends on the redo:
 
 - An operator Interpret redo is rerun with the same command.
 - A flag recomputation is rerun with `--phase recompute-flags` over the
-  recorded range. It derives nothing again, so its completion records a
+  recorded range. While that range ends above the published head the rerun is
+  refused, and a supervisor start first lets Live fetch the missing blocks. The
+  recomputation derives nothing again, so its completion records a
   required Interpret redo over that range. The next supervisor start runs it.
   An interrupted operator Project redo recorded beside it blocks that start, as
   described below for Project.

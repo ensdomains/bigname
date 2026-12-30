@@ -230,20 +230,21 @@ async fn extend_stamp_widens_and_keeps_ownership() -> Result<()> {
         unchanged_except(&before, &after, writes::EXTEND_STAMP)?;
     }
 
-    // A flag recomputation keeps its mode and records the stamp in its owner text. A second stamp
-    // keeps the first one's text.
+    // A flag recomputation keeps its mode and records the stamp as pending owner text. A
+    // second stamp keeps the first one's reason and returns active text to pending.
     for (chain, error, owner) in [
-        ("extend-recompute", None, ACTIVE.to_owned()),
+        ("extend-recompute", None, PENDING.to_owned()),
         (
             "extend-recompute-failed",
             Some(EARLIER_FAILURE),
-            format!("{ACTIVE}; last attempt failed: {EARLIER_FAILURE}"),
+            format!("{PENDING}; last attempt failed: {EARLIER_FAILURE}"),
         ),
         (
             "extend-recompute-pending",
             Some(PENDING),
             PENDING.to_owned(),
         ),
+        ("extend-recompute-active", Some(ACTIVE), PENDING.to_owned()),
     ] {
         let row = redo(completed(chain, interpret), "recompute_flags", error);
         let before = seeded(pool, chain, row).await?;
@@ -309,7 +310,7 @@ async fn extend_stamp_widens_and_keeps_ownership() -> Result<()> {
         .bind(100_i64)
         .bind(50_i64)
         .bind(100_i64)
-        .bind(ACTIVE)
+        .bind(PENDING)
         .execute(pool)
         .await?;
     ensure!(result.rows_affected() == 0);
@@ -372,9 +373,9 @@ async fn required_ingest_copy_stamps_and_rewrites_ownership() -> Result<()> {
         unchanged_except(&before, &after, writes::INGEST_CREATE)?;
     }
 
-    // The widen. Unlike `EXTEND_STAMP`, which keeps `last_error`, it writes the requested owner:
-    // an operator's Ingest redo becomes required work, and an active required redo becomes
-    // pending (pinned findings).
+    // The widen. Unlike `EXTEND_STAMP`, which keeps the `last_error` of a redo that is not a flag
+    // recomputation, it writes the requested owner: an operator's Ingest redo becomes required
+    // work, and an active required redo becomes pending (pinned findings).
     for (chain, row, cause, owner, expected) in [
         (
             "ingest-widen-operator",

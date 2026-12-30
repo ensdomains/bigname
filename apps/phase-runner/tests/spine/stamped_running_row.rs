@@ -5,6 +5,9 @@ use super::*;
 /// next. The rewind's stamp has to land on that row: skipping it would leave the rows of the
 /// replaced block as they were. A running Verify stands at or below the finalized block, which a
 /// head publication cannot replace, so it is not stamped.
+///
+/// This guards `CREATE_STAMP`, which reads no status. The rewind over an interrupted flag
+/// recomputation is in `recompute_stamped_by_reorg.rs`.
 #[tokio::test]
 async fn a_rewind_after_a_killed_run_records_the_redo_on_the_running_row() -> Result<()> {
     let chain_id = "rewind-stamps-running-row";

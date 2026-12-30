@@ -217,13 +217,7 @@ async fn assert_replaced_blocks_are_derived_again(
         let refused = run_supervisor_once(&scratch, chain_id)
             .await
             .expect_err("a supervisor start waits for the recomputation");
-        // A progress refusal records nothing on the row, so that marker still reads as begun.
-        let expected = if publish == Publish::DuringBatch {
-            "while phase interpret is running"
-        } else {
-            rerun.as_str()
-        };
-        assert!(refused.to_string().contains(expected), "{row}: {refused}");
+        assert!(refused.to_string().contains(&rerun), "{row}: {refused}");
     }
 
     recompute(&scratch, chain_id, merged, Publish::Never).await??;
@@ -349,9 +343,16 @@ async fn a_rewind_over_an_interrupted_recompute_is_filled_by_live() -> Result<()
             pool: scratch.pool().clone(),
             chain_id: chain_id.to_owned(),
         });
+        let phases = PhaseSet::new(PhaseName::ALL.map(|name| {
+            if name == PhaseName::Live {
+                Arc::clone(&live) as Arc<dyn Phase>
+            } else {
+                Arc::new(LoopbackPhase::new(name)) as Arc<dyn Phase>
+            }
+        }))?;
         let refused = runner(
             scratch.runner(),
-            phase_set_replacing(PhaseName::Live, live)?,
+            phases,
             available_capacity(),
             "rewind-recompute-live",
         )?

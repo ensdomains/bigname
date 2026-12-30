@@ -1308,11 +1308,15 @@ range. A reorg, a rewind or a required Ingest redo can ask for blocks to be
 derived again while a recompute is running or interrupted. The marker then
 covers both ranges and stays a recompute, which derives nothing again itself:
 
-1. Rerun `recompute-flags` over the recorded range. An ordinary Interpret redo
+1. After a rewind, or a reorg to a shorter chain, the recorded range can end
+   above the published head. A recompute is refused there with
+   "is not readable". Start the supervisor first: Live fetches the missing
+   blocks, then the chain stops and prints the command of the next step.
+2. Rerun `recompute-flags` over the recorded range. An ordinary Interpret redo
    is refused until it completes.
-2. The completed recompute records a required Interpret redo over that whole
+3. The completed recompute records a required Interpret redo over that whole
    range and lists it under `stamped_redo_ranges`.
-3. The next supervisor start runs that redo and the Project redo after it. An
+4. The next supervisor start runs that redo and the Project redo after it. An
    operator can also run it with `--phase interpret`.
 
 The Interpret redo replays from the first block of the recorded range to
