@@ -69,13 +69,29 @@ The main-branch follow-up still uploads the site and refreshes the shared Cargo
 and shutdown-image caches. A cache miss can compile dependencies or build an
 image, but does not execute the tests again. These caches must be saved on
 `main` so later pull requests can restore them. Docker images are published
-only from `v*` release tags on `main` commits whose CI passed, not from this
-push workflow. Revisit this event split if mandatory queue
+only from `v*` release tags, not from this push workflow
+([Release tags](#release-tags)). Revisit this event split if mandatory queue
 use or any required validation gate is removed.
 
 `scripts/test-container-shutdown --build-only` builds the image and exports its
 cache without running the shutdown scenario. CI uses this only to refresh a
 missing main-branch cache after the required queue validation.
+
+## Release tags
+
+`.github/workflows/docker.yml` publishes an image for a `v*` tag only when both
+hold:
+
+- The tagged commit is on `main` or on a `release/` branch.
+- A full CI run passed on that commit. Only a push to a `ci/` branch counts
+  ([CI without a pull request](#ci-without-a-pull-request)). Pushes to `main` or
+  `release/` and merge queue runs skip suites. A pull request's run tests its
+  head merged into the base as it was at that moment, which need not be the
+  tagged source.
+
+So before tagging, push the commit to a `ci/` branch and wait for its run to
+pass. A tag pushed earlier waits up to an hour for that run. When the run fails
+or the hour is over, the publish job fails. Rerun it once a run has passed.
 
 ## CI without a pull request
 
@@ -138,19 +154,24 @@ Tests have time limits:
 - `cargo nextest` kills a test that runs for 12 minutes and reports it as
   `TIMEOUT`, which fails the run. The limit is the default profile's
   `slow-timeout` in `.config/nextest.toml`.
-- `cargo test` has no per-test limit. CI runs the core suite as two entries
-  and gives each one's run step 20 minutes. `core-arms` runs only the test in
-  `crates/storage/src/history/resolver_arm_equivalence_tests.rs`, and `core`
-  runs every other test except the largest locked-controller replays in
+- `cargo test` has no per-test limit. CI runs the core suite as three entries
+  and gives each one's run step 20 minutes. `core-arms` runs the test in
+  `crates/storage/src/history/resolver_arm_equivalence_tests.rs`. In a second
+  step with a limit of 10 minutes it also runs the address history plan test
+  with 6,000 names, which is ignored in every other run. `core-history` runs
+  the other tests whose path contains `history::`, which are the storage
+  crate's history reads and their query plans. `core` runs
+  every other test except the largest locked-controller replays in
   `crates/adapters/src/schema_v2/tests/migration/locked_controller_replays.rs`.
   Those run in their own job, `test (locked-controller replays)`, on every pull
   request and in the merge queue. In the log of a run cut off at that limit, a
   test that never finished has a "has been running for over 60 seconds" line
   and no result line.
 
-In the core suite on CI, the test `core-arms` runs takes about 7 minutes. The
-`core` entry's `cargo test` step takes about 10 to 18 minutes, depending on
-the runner.
+In the core suite on CI, the test `core-arms` runs takes about 5 to 8
+minutes. Before `core-history` was split out, the `core` entry's `cargo test`
+step took about 10 to 19 minutes, depending on the runner. The history tests
+were about 5 to 9 minutes of that.
 
 The CI jobs for the core, API and phase-runner suites record where a stalled
 test stopped, before a limit ends it:
