@@ -55,12 +55,13 @@ jobs:
           deadline=$((SECONDS + 3600))
           # An empty listing or a failed query is retried until the deadline.
           while :; do
-            if runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&per_page=100" \
-              --jq '[.workflow_runs[] | select(.head_branch // "" | startswith("ci/")) | {status, conclusion}]')"; then
-              if jq -e 'any(.[]; .conclusion == "success")' <<<"$runs" >/dev/null; then
+            # Each run is one line, so that all pages are judged together.
+            if runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&per_page=100" \
+              --jq '.workflow_runs[] | select(.head_branch // "" | startswith("ci/")) | {status, conclusion}')"; then
+              if jq -es 'any(.[]; .conclusion == "success")' <<<"$runs" >/dev/null; then
                 break
               fi
-              if ! jq -e 'length == 0 or any(.[]; .status != "completed")' <<<"$runs" >/dev/null; then
+              if ! jq -es 'length == 0 or any(.[]; .status != "completed")' <<<"$runs" >/dev/null; then
                 echo "::error::no full CI run passed on $sha. Push it to a ci/ branch, wait for the run to pass, then rerun this job."
                 exit 1
               fi
