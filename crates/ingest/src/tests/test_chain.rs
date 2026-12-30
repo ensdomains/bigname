@@ -106,16 +106,8 @@ pub(crate) enum BlockReceiptsAnswer {
     Complete,
     Empty,
     Null,
-    /// Only the block's first receipt, which holds no watched log.
-    FirstOnly,
     /// Every receipt but the first, which leaves the ones with the watched logs.
     FirstMissing,
-    /// As many receipts as the block has transactions, the last one also in place of the first.
-    LastTwice,
-    /// Every receipt, the first one without its `logs` field.
-    FirstWithoutLogs,
-    /// The receipts of a block that replaced this one.
-    Replaced,
     Refused(i64, &'static str),
 }
 
@@ -410,46 +402,12 @@ impl TestNode {
                         ..
                     } => Value::Null,
                     Tamper::LogCap {
-                        receipts: BlockReceiptsAnswer::FirstOnly,
-                        ..
-                    } => json!([self.block_receipts(&params)[0]]),
-                    Tamper::LogCap {
                         receipts: BlockReceiptsAnswer::FirstMissing,
                         ..
                     } => {
                         let mut receipts = self.block_receipts(&params);
                         if let Some(receipts) = receipts.as_array_mut() {
                             receipts.remove(0);
-                        }
-                        receipts
-                    }
-                    Tamper::LogCap {
-                        receipts: BlockReceiptsAnswer::LastTwice,
-                        ..
-                    } => {
-                        let mut receipts = self.block_receipts(&params);
-                        if let Some(receipts) = receipts.as_array_mut() {
-                            receipts[0] = receipts[receipts.len() - 1].clone();
-                        }
-                        receipts
-                    }
-                    Tamper::LogCap {
-                        receipts: BlockReceiptsAnswer::Replaced,
-                        ..
-                    } => {
-                        let mut receipts = self.block_receipts(&params);
-                        for receipt in receipts.as_array_mut().into_iter().flatten() {
-                            receipt["blockHash"] = json!(hash_of("replaced", 1));
-                        }
-                        receipts
-                    }
-                    Tamper::LogCap {
-                        receipts: BlockReceiptsAnswer::FirstWithoutLogs,
-                        ..
-                    } => {
-                        let mut receipts = self.block_receipts(&params);
-                        if let Some(receipt) = receipts[0].as_object_mut() {
-                            receipt.remove("logs");
                         }
                         receipts
                     }

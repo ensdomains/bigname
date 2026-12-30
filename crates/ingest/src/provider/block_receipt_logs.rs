@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, fmt};
 
+use alloy_primitives::Bloom;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use tracing::warn;
@@ -67,82 +68,94 @@ impl JsonRpcProvider {
     }
 
     async fn block_receipt_logs(&self, number: i64, part: FilterPart<'_>) -> Result<Vec<Log>> {
-        let answer = self
-            .request(
-                "eth_getBlockReceipts",
-                vec![block_number_parameter(number)?],
-            )
-            .await?;
-        // A node without the block's receipts can answer an empty list. A block with too many
-        // logs has receipts.
-        let Some(Value::Array(receipts)) = answer.filter(|answer| *answer != Value::Array(vec![]))
+        let block = block_number_parameter(number)?;
+        let Some(Value::Array(receipts)) = self
+            .request("eth_getBlockReceipts", vec![block.clone()])
+            .await?
         else {
             bail!("provider returned no receipts for block {number}");
         };
-        self.require_every_receipt(number, &receipts).await?;
-        let mut logs = Vec::new();
-        for receipt in &receipts {
-            if !receipt.get("logs").is_some_and(Value::is_array) {
-                bail!("provider returned a receipt without logs for block {number}");
-            }
-            logs.extend(Receipt::logs_from_value(receipt)?);
-        }
-        if let Some(log) = logs.iter().find(|log| log.block_number != number) {
-            bail!(
-                "provider returned a log of block {} for the receipts of block {number}",
-                log.block_number
-            );
-        }
-        logs.retain(|log| matches(part, log));
-        // The provider has just refused this block for matching too many.
-        if logs.is_empty() {
-            bail!("the receipts of block {number} hold no log that the query matches");
-        }
-        Ok(logs)
-    }
-
-    /// Nothing else would notice a receipt that is left out, since the logs and the transactions
-    /// to fetch both come from this list.
-    async fn require_every_receipt(&self, number: i64, receipts: &[Value]) -> Result<()> {
-        let params = vec![block_number_parameter(number)?, Value::Bool(false)];
-        let block = self
-            .request("eth_getBlockByNumber", params)
+        let header = self
+            .request("eth_getBlockByNumber", vec![block, Value::Bool(false)])
             .await?
             .with_context(|| {
                 format!("provider block disappeared during range log lookup: {number}")
             })?;
-        let block_hash = hash_in(&block, "hash")?;
-        let mut missing = block
-            .get("transactions")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_ascii_lowercase)
-            .collect::<BTreeSet<_>>();
-        for receipt in receipts {
-            if hash_in(receipt, "blockHash")? != block_hash {
-                bail!("provider block hashes changed during range log lookup");
-            }
-            let transaction = hash_in(receipt, "transactionHash")?;
-            if !missing.remove(&transaction) {
-                bail!(
-                    "provider returned a receipt of block {number} twice, or for a transaction \
-                     the block does not list: {transaction}"
-                );
-            }
-        }
-        if !missing.is_empty() {
-            bail!(
-                "provider left out the receipts of {} transactions of block {number}",
-                missing.len()
-            );
-        }
-        Ok(())
+        let mut logs = every_log(number, &header, &receipts)
+            .with_context(|| format!("the receipts of block {number} do not fit its header"))?;
+        logs.retain(|log| matches(part, log));
+        Ok(logs)
     }
 }
 
-/// The hash a block or a receipt names in `field`, in lower case.
+/// The logs of a block, once `header` shows that `receipts` holds all of them: one receipt for each
+/// transaction, logs of its own numbered on from the ones before, and the blooms of the receipts and
+/// of the header.
+///
+/// Nothing else would notice a log that is missing, since the transactions to fetch come from the
+/// logs that are found.
+pub(super) fn every_log(number: i64, header: &Value, receipts: &[Value]) -> Result<Vec<Log>> {
+    let block_hash = hash_in(header, "hash")?;
+    let mut missing = header
+        .get("transactions")
+        .and_then(Value::as_array)
+        .context("the header lists no transactions")?
+        .iter()
+        .map(|transaction| {
+            let hash = transaction.as_str().map(str::to_ascii_lowercase);
+            hash.context("the header lists a transaction without its hash")
+        })
+        .collect::<Result<BTreeSet<_>>>()?;
+    for receipt in receipts {
+        if hash_in(receipt, "blockHash")? != block_hash {
+            bail!("provider block hashes changed during range log lookup");
+        }
+        let transaction = hash_in(receipt, "transactionHash")?;
+        if !missing.remove(&transaction) {
+            bail!("transaction {transaction} has two receipts or is not in the block");
+        }
+    }
+    if !missing.is_empty() {
+        bail!("{} transactions have no receipt", missing.len());
+    }
+
+    let mut logs = Vec::new();
+    let mut block_bloom = Bloom::ZERO;
+    for receipt in receipts {
+        let transaction = hash_in(receipt, "transactionHash")?;
+        if !receipt.get("logs").is_some_and(Value::is_array) {
+            bail!("the receipt of transaction {transaction} has no logs");
+        }
+        let mut bloom = Bloom::ZERO;
+        for log in Receipt::logs_from_value(receipt)? {
+            if log.transaction_hash != transaction
+                || log.block_hash != block_hash
+                || log.block_number != number
+            {
+                bail!("the receipt of transaction {transaction} holds a log from elsewhere");
+            }
+            if usize::try_from(log.log_index).ok() != Some(logs.len()) {
+                bail!("log {} does not follow the one before it", log.log_index);
+            }
+            let topics = log.topics.iter().map(|topic| topic.parse());
+            bloom.accrue_raw_log(
+                log.address.parse()?,
+                &topics.collect::<Result<Vec<_>, _>>()?,
+            );
+            logs.push(log);
+        }
+        if hash_in(receipt, "logsBloom")?.parse::<Bloom>()? != bloom {
+            bail!("the logs of transaction {transaction} do not give its receipt's bloom");
+        }
+        block_bloom |= bloom;
+    }
+    if hash_in(header, "logsBloom")?.parse::<Bloom>()? != block_bloom {
+        bail!("the logs do not give the header's bloom");
+    }
+    Ok(logs)
+}
+
+/// A hash or bloom a header or a receipt holds in `field`, in lower case.
 fn hash_in(value: &Value, field: &str) -> Result<String> {
     value
         .get(field)

@@ -561,23 +561,33 @@ asked for ever narrower ranges. A single block that times out is a transient
 error. It is retried, and the phase restarted, without limit.
 
 **A single block the provider refuses.** A block whose own log read is refused
-as `range_too_large` cannot be halved. Its logs are then read with
+for matching too many logs cannot be halved. Its logs are then read with
 `eth_getBlockReceipts` by block number, and the query's addresses and topics are
 applied locally. The resolved-hash pin, the header bloom check and the
 per-transaction receipt fetch apply to these logs as to any others. The filter
 completeness check loses its force for the block, because the selection and the
-check then both rest on receipts. So the block's header is read as well, and the
-list must hold exactly one receipt for each transaction the header lists. A receipt that names
-another block hash means that the block changed between the two reads, which is a
-transient error. Since the provider said that the block matches too many logs,
-an empty list, a receipt without its `logs` field and receipts in which no log
-matches are refused too. Verify reads such a block the same way.
+check then both rest on receipts. So the block's header is read as well, and it
+has to show that the receipts hold every log of the block:
+
+- Each transaction the header lists has exactly one receipt, and there is no other.
+- Each log belongs to its receipt's transaction and to this block, and the logs are
+  numbered from 0 without a gap.
+- The addresses and topics of a receipt's logs give exactly the receipt's bloom,
+  and those of all logs the header's.
+
+One case stays open: the last log of the block is missing, and other logs of its
+receipt already hold its address and topics.
+
+A receipt that names another block hash means that the block changed between the
+two reads, which is a transient error. The code `-32005` also stands for rate and
+filter limits, so a refusal leads here only when its message names too many
+logs. Verify reads such a block the same way.
 
 When the receipts cannot be read, the outcome depends on why:
 
-- The provider has no such method, or its answer is malformed or one of the
-  refused ones above. The refusal of the log read stands, and Ingest stops at that block
-  unless the refusal is itself transient.
+- The provider has no such method, or its answer does not fit the header. The
+  refusal of the log read stands, and Ingest stops at that block unless the
+  refusal is itself transient.
 - The receipt read fails with a transient error. The phase restarts and tries
   again, without limit.
 

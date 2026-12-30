@@ -7898,14 +7898,15 @@ so Ingest never got past a range the provider could not answer in time.
 - A block that is refused on its own is now read with `eth_getBlockReceipts`, and Ingest filters
   the logs itself. Each such read logs `provider refused the logs of one block; reading its
   receipts` at `WARN`, with the block number. It also reads
-  the block's header and requires exactly one receipt for each transaction it lists, so an incomplete list
-  is refused ([chain intake](chain-intake.md#remote-fetch-and-stored-fact-cross-checks)).
+  the block's header, which has to show that the receipts hold every log of the block
+  ([chain intake](chain-intake.md#remote-fetch-and-stored-fact-cross-checks)).
 - A provider without `eth_getBlockReceipts`, or without the block's receipts, still stops the
   chain there with the same error text as before. A warning before it says why the receipts could
   not be read.
 - When the receipt read fails with a transient error, such as an outage, the phase restarts
   without limit. Such a chain stopped before. Both builds store the windows before that block.
-  This one is slower there, since each of up to 39 windows tries the receipts again.
+  This one is slower there, since each window before the block tries the receipts again. That is
+  up to 39 windows with the default batch of 256 blocks, and more with a smaller one.
 - A log read over more than one block that times out is halved at once. It logs `range log query
   timed out; asking for narrower block ranges` at `WARN`, with the range. Many of these mean that
   the provider is slow for wide ranges.

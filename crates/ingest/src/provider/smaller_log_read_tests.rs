@@ -1,7 +1,9 @@
 //! What the provider reads instead when an `eth_getLogs` range is refused as too large or times
 //! out, down to a single block.
 
-use super::*;
+use serde_json::{Value, json};
+
+use super::{block_receipt_logs::every_log, *};
 use crate::{
     ErrorKind,
     test_chain::{
@@ -75,10 +77,6 @@ async fn a_result_cap_is_answered_whole_in_halves_or_from_block_receipts() -> Re
         (-32602, "Log response size exceeded."),
         (-32000, "result size exceeded"),
         (-32602, "more than 10000 results"),
-        (
-            -32602,
-            "query block range exceeds server limit, narrow your filter: 1000",
-        ),
     ] {
         // Two blocks with two logs each: the cap, then the log queries and block receipt reads.
         for (cap, queries, receipts) in [(4, 1, 0), (2, 3, 0), (1, 3, 2)] {
@@ -145,10 +143,7 @@ async fn the_refusal_stands_when_the_block_receipts_do_not_help() -> Result<()> 
     for receipts in [
         BlockReceiptsAnswer::Null,
         BlockReceiptsAnswer::Empty,
-        BlockReceiptsAnswer::FirstOnly,
         BlockReceiptsAnswer::FirstMissing,
-        BlockReceiptsAnswer::LastTwice,
-        BlockReceiptsAnswer::FirstWithoutLogs,
         BlockReceiptsAnswer::Refused(-32601, "the method eth_getBlockReceipts does not exist"),
     ] {
         for (refusal, expected) in [
@@ -179,12 +174,158 @@ async fn block_receipts_that_are_unavailable_for_now_leave_a_transient_error() -
     Ok(())
 }
 
+/// `-32005` stands for rate and filter limits as well, and a range limit is about the blocks. None
+/// of them says that one block matches too many logs.
 #[tokio::test]
-async fn block_receipts_of_another_block_leave_a_transient_error() -> Result<()> {
-    let node = capped(1, 1, TOO_MANY, BlockReceiptsAnswer::Replaced).await?;
-    let error = watched_logs(&node.provider, 1)
-        .await
-        .expect_err("the block changed between the reads");
+async fn a_refusal_for_another_limit_is_not_answered_from_block_receipts() -> Result<()> {
+    let range = "query block range exceeds server limit, narrow your filter: 1000";
+    let node = capped(2, 2, (-32602, range), BlockReceiptsAnswer::Complete).await?;
+    assert_eq!(
+        watched_logs(&node.provider, 2).await?,
+        expected_logs(2).await?
+    );
+    for (refusal, expected, reads) in [
+        ((-32602, range), ErrorKind::DataIntegrity, 1),
+        (
+            (-32005, "daily request count exceeded, request rate limited"),
+            ErrorKind::Transient,
+            ATTEMPTS,
+        ),
+        (
+            (-32005, "exceed max addresses or topics per search position"),
+            ErrorKind::Transient,
+            ATTEMPTS,
+        ),
+    ] {
+        let node = capped(1, 1, refusal, BlockReceiptsAnswer::Complete).await?;
+        let error = watched_logs(&node.provider, 1)
+            .await
+            .expect_err("the limit stays");
+        assert_eq!(kind(error), expected, "{refusal:?}");
+        assert_eq!(node.counts.get("eth_getLogs"), reads, "{refusal:?}");
+        assert_eq!(node.counts.get(BLOCK_RECEIPTS), 0, "{refusal:?}");
+    }
+    Ok(())
+}
+
+type Change = fn(&mut Value, &mut Vec<Value>);
+
+/// One changed answer per row. The block has a transaction with one log and one with three.
+#[tokio::test]
+async fn block_receipts_are_used_only_when_they_fit_the_header() -> Result<()> {
+    let node = serve(chain(1), Tamper::None).await?;
+    let ChainProvider::JsonRpc(provider) = &node.provider else {
+        unreachable!("the test endpoint is a JSON-RPC provider")
+    };
+    let block = json!(format!("0x{FIRST:x}"));
+    let header = provider
+        .request("eth_getBlockByNumber", vec![block.clone(), json!(false)])
+        .await?
+        .expect("a header");
+    let Some(Value::Array(receipts)) = provider.request(BLOCK_RECEIPTS, vec![block]).await? else {
+        unreachable!("the node has the block's receipts")
+    };
+    assert_eq!(every_log(FIRST, &header, &receipts)?.len(), 4);
+
+    let elsewhere = "holds a log from elsewhere";
+    let rows: [(&str, Change, &str); 14] = [
+        (
+            "a receipt is left out",
+            |_, receipts| drop(receipts.remove(0)),
+            "1 transactions have no receipt",
+        ),
+        (
+            "every receipt is left out",
+            |_, receipts| receipts.clear(),
+            "2 transactions have no receipt",
+        ),
+        (
+            "a receipt stands in for another",
+            |_, receipts| receipts[0] = receipts[1].clone(),
+            "has two receipts",
+        ),
+        (
+            "a receipt of a transaction elsewhere",
+            |_, receipts| receipts[0]["transactionHash"] = json!(hash_of("elsewhere", 1)),
+            "is not in the block",
+        ),
+        (
+            "the logs of another transaction",
+            |_, receipts| receipts[0]["logs"] = receipts[1]["logs"].clone(),
+            elsewhere,
+        ),
+        (
+            "a log of another block",
+            |_, receipts| receipts[1]["logs"][0]["blockHash"] = json!(hash_of("elsewhere", 1)),
+            elsewhere,
+        ),
+        (
+            "a log of another block number",
+            |_, receipts| receipts[1]["logs"][0]["blockNumber"] = json!("0x1"),
+            elsewhere,
+        ),
+        (
+            "a log is left out",
+            |_, receipts| {
+                drop(
+                    receipts[1]["logs"]
+                        .as_array_mut()
+                        .map(|logs| logs.remove(1)),
+                )
+            },
+            "log 3 does not follow the one before it",
+        ),
+        (
+            "the last log is left out",
+            |_, receipts| drop(receipts[1]["logs"].as_array_mut().map(Vec::pop)),
+            "do not give its receipt's bloom",
+        ),
+        (
+            "a receipt that reads as one without logs",
+            |_, receipts| {
+                receipts[1]["logs"] = json!([]);
+                receipts[1]["logsBloom"] = json!(format!("0x{}", "00".repeat(256)));
+            },
+            "do not give the header's bloom",
+        ),
+        (
+            "a receipt without its logs",
+            |_, receipts| receipts[1]["logs"] = Value::Null,
+            "has no logs",
+        ),
+        (
+            "a listed transaction without its hash",
+            |header, receipts| {
+                let hash = header["transactions"][0].take();
+                header["transactions"][0] = json!({ "hash": hash });
+                receipts.remove(0);
+            },
+            "lists a transaction without its hash",
+        ),
+        (
+            "a header without its transactions",
+            |header, _| header["transactions"] = Value::Null,
+            "lists no transactions",
+        ),
+        (
+            "a header without its bloom",
+            |header, _| header["logsBloom"] = Value::Null,
+            "returned no logsBloom",
+        ),
+    ];
+    for (row, change, expected) in rows {
+        let (mut header, mut receipts) = (header.clone(), receipts.clone());
+        change(&mut header, &mut receipts);
+        let error = every_log(FIRST, &header, &receipts).expect_err(row);
+        assert!(format!("{error:#}").contains(expected), "{row}: {error:#}");
+        assert_eq!(kind(error), ErrorKind::DataIntegrity, "{row}");
+    }
+
+    let mut replaced = receipts;
+    for receipt in &mut replaced {
+        receipt["blockHash"] = json!(hash_of("replaced", 1));
+    }
+    let error = every_log(FIRST, &header, &replaced).expect_err("the block was replaced");
     assert_eq!(kind(error), ErrorKind::Transient);
     Ok(())
 }

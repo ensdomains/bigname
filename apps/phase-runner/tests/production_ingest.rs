@@ -5577,7 +5577,11 @@ fn log_cap_rpc_response(request: &Value) -> Value {
             "method": "eth_getTransactionReceipt",
             "params": [TRANSACTION]
         });
+        let header = json!({"id": id, "method": "eth_getBlockByNumber", "params": ["0x1", false]});
         let mut answer = rpc_response(&call, true, false);
+        // The block has one transaction, so its receipt has the header's bloom.
+        answer["result"]["logsBloom"] =
+            rpc_response(&header, true, false)["result"]["logsBloom"].take();
         answer["result"] = json!([answer["result"]]);
         answer
     } else {

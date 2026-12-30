@@ -328,7 +328,7 @@ impl JsonRpcProvider {
                     queue.push_front((middle + 1, last));
                     queue.push_front((first, middle));
                 }
-                Err(error) if range_too_large(&error) => {
+                Err(error) if too_many_results(&error) => {
                     let read = self.logs_from_block_receipts(first, part, error).await;
                     logs.extend(read.map_err(|error| BlockLogsUnread::mark(first, error))?);
                 }
@@ -503,7 +503,8 @@ fn order_receipts(bundle: &BlockBundle, receipts: Vec<Receipt>) -> Result<Vec<Re
     Ok(ordered)
 }
 
-fn range_too_large(error: &anyhow::Error) -> bool {
+/// Whether the provider refused a log read for the logs it matches, which one block can exceed.
+fn too_many_results(error: &anyhow::Error) -> bool {
     let error = format!("{error:#}").to_ascii_lowercase();
     [
         "query exceeds max results",
@@ -511,6 +512,19 @@ fn range_too_large(error: &anyhow::Error) -> bool {
         "response size exceeded",
         "result size exceeded",
         "more than 10000 results",
+    ]
+    .iter()
+    .any(|needle| error.contains(needle))
+}
+
+/// Whether a narrower block range can help. `-32005` also stands for rate and filter limits, so for
+/// one block it says nothing about its logs.
+fn range_too_large(error: &anyhow::Error) -> bool {
+    if too_many_results(error) {
+        return true;
+    }
+    let error = format!("{error:#}").to_ascii_lowercase();
+    [
         "-32005",
         // dRPC: "-32602: query block range exceeds server limit, narrow your filter: 1000".
         "block range exceeds",
