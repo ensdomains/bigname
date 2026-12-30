@@ -7,6 +7,8 @@ mod recompute_stamped_by_reorg;
 mod redo_overtaken_by_reorg;
 #[path = "spine/redo_stopped_recovery.rs"]
 mod redo_stopped_recovery;
+#[path = "spine/stamped_running_row.rs"]
+mod stamped_running_row;
 #[path = "spine/terminal_stop.rs"]
 mod terminal_stop;
 #[path = "spine/walk_index_restore.rs"]

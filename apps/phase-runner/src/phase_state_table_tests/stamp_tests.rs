@@ -96,7 +96,7 @@ async fn create_stamp_saves_the_lifecycle_it_finds() -> Result<()> {
     ensure!(after["redo_requested_to_block_number"] == json!(100));
     unchanged_except(&before, &after, writes::CREATE_STAMP)?;
 
-    // Pinned finding (TYR-511): neither the statement nor `stamp` reads `phase_status`, so a
+    // Neither the statement nor `stamp` reads `phase_status` (TYR-511), so a
     // running or paused normal run is stamped. The CHECKs accept the row; its writer cannot then
     // complete it.
     let verify = PhaseName::Verify;
