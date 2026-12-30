@@ -1721,6 +1721,11 @@ repair in place. What follows
 depends on the redo:
 
 - An operator Interpret redo is rerun with the same command.
+- A flag recomputation is rerun with `--phase recompute-flags` over the
+  recorded range. It derives nothing again, so its completion records a
+  required Interpret redo over that range. The next supervisor start runs it.
+  An interrupted operator Project redo recorded beside it blocks that start, as
+  described below for Project.
 - An operator Verify redo is rerun after the Interpret and Project repairs
   have completed. Until then it is refused because Project is not completed.
   The completion error says so.

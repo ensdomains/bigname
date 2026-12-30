@@ -1304,8 +1304,23 @@ visibility-class transitions stamp replay, so the full-range redo also carries
 surface-less verdict changes into served names.
 
 An interrupted recompute resumes its durable Interpret marker over the same
-range. An unrelated ordinary Project redo remains pending and unchanged unless
-a visibility transition expands its demanded range. There is no preliminary
+range. A reorg, a rewind or a required Ingest redo can ask for blocks to be
+derived again while a recompute is running or interrupted. The marker then
+covers both ranges and stays a recompute, which derives nothing again itself:
+
+1. Rerun `recompute-flags` over the recorded range. An ordinary Interpret redo
+   is refused until it completes.
+2. The completed recompute records a required Interpret redo over that whole
+   range and lists it under `stamped_redo_ranges`.
+3. The next supervisor start runs that redo and the Project redo after it. An
+   operator can also run it with `--phase interpret`.
+
+The Interpret redo replays from the first block of the recorded range to
+Interpret's cursor. After a recompute over the full retained range that is a
+full replay.
+
+An unrelated ordinary Project redo remains pending and unchanged unless a
+visibility transition expands its demanded range. There is no preliminary
 Project refresh or separate handoff marker. Recompute and bounded Project
 redo/rebuild require no hydration RPC; current values are refreshed by later
 Project Follow work, whose RPC configuration is
