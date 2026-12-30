@@ -8226,6 +8226,9 @@ connecting or closed the connection early. The other requested records were lost
   `200` with the other records answered. This holds for ENS and Basenames records and for the
   forward check of an ENS primary name
   ([CCIP-Read gateway transport](execution.md#ccip-read-gateway-transport)).
+- A read of many records waits for the dead gateway once per group of 16. It can now end as
+  `408 request_timeout` where it failed after the first group before, and it holds its
+  verified-execution slot for that time.
 - A gateway that answers too late was already served in band, as `resolver_call_failed`. It is
   now `ccip_read_failed` too, so `resolver_call_failed` no longer covers a gateway.
 - A failure of the configured JSON-RPC provider answers as before, also at the callback that

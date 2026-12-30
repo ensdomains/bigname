@@ -228,6 +228,12 @@ reaches the network:
   give that answer. A failure of the JSON-RPC provider at the callback is not a
   gateway failure and keeps the provider's outcome.
 
+  An unreachable gateway does not end the request early. Records are read 16 at
+  a time, and every group waits for the gateway again. With four URLs that each
+  reach the connect timeout, a group takes about 4 s. A read of many keys can
+  therefore pass `BIGNAME_API_REQUEST_TIMEOUT_MS`, which answers
+  `408 request_timeout` with no records.
+
 **Who chooses the gateway URL.** The destination rule above bounds where a
 gateway URL can point, not who points it. That differs by path.
 

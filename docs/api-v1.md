@@ -2838,7 +2838,8 @@ Rules:
   provider only. A CCIP-Read gateway belongs to a third party, so its outage is
   never a whole-request `500`. On a direct gateway fetch these failures fail that
   one record in band with `failure_reason=ccip_read_failed`, and the other
-  requested records are still answered:
+  requested records are still answered, unless the wait for the gateway passes
+  the request deadline and the read answers `408`:
   - a refused connection, a DNS or TLS failure, or a connection closed early
   - a connect or response timeout, and the shared CCIP-Read gateway budget
     running out
