@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::progress_monitor::RunnerPhaseProgress;
 
+mod chain_retries;
 mod ingest_rpc;
 mod interpret_refusals;
 mod interpret_skips;
@@ -51,6 +52,7 @@ struct PipelineMetrics {
     served_lag: ServedLagGauges,
     project_writes: ProjectWriteGauges,
     rpc_chains: rpc_chain::RpcChainGauges,
+    chain_retries: chain_retries::ChainRetryGauge,
     ingest_rpc: ingest_rpc::IngestRpcCounters,
     interpret_skips: interpret_skips::InconsistentLogSkipCounters,
     interpret_refusals: interpret_refusals::ActivationRefusalCounters,
@@ -190,6 +192,7 @@ impl PipelineMetrics {
         let served_lag = ServedLagGauges::new(&registry)?;
         let project_writes = ProjectWriteGauges::new(&registry)?;
         let rpc_chains = rpc_chain::RpcChainGauges::new(&registry)?;
+        let chain_retries = chain_retries::ChainRetryGauge::new(&registry)?;
         let ingest_rpc = ingest_rpc::IngestRpcCounters::new(&registry)?;
         let interpret_skips = interpret_skips::InconsistentLogSkipCounters::new(&registry)?;
         let interpret_refusals = interpret_refusals::ActivationRefusalCounters::new(&registry)?;
@@ -223,6 +226,7 @@ impl PipelineMetrics {
             served_lag,
             project_writes,
             rpc_chains,
+            chain_retries,
             ingest_rpc,
             interpret_skips,
             interpret_refusals,
@@ -433,6 +437,7 @@ pub async fn start(
         feed.live_publication_lag_blocks(),
     );
     metrics.rpc_chains.apply(feed.rpc_chains());
+    metrics.chain_retries.apply(feed.chain_retries());
     metrics
         .ingest_rpc
         .apply(feed.ingest_rpc_counters().snapshot());

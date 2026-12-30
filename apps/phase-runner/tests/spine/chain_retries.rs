@@ -116,6 +116,7 @@ struct MeteredRun {
     task: JoinHandle<RunnerResult<()>>,
     cancellation: CancellationToken,
     address: SocketAddr,
+    feed: RunnerMetricsFeed,
 }
 
 impl MeteredRun {
@@ -143,13 +144,14 @@ impl MeteredRun {
             CapacityConfig::default(),
             test_timing(),
         )?;
-        let runner = Arc::new(runner.with_metrics_feed(feed));
+        let runner = Arc::new(runner.with_metrics_feed(feed.clone()));
         let stop = cancellation.clone();
         let task = tokio::spawn(async move { runner.run(&runtime, stop).await.map(drop) });
         Ok(Self {
             task,
             cancellation,
             address,
+            feed,
         })
     }
 
@@ -157,6 +159,8 @@ impl MeteredRun {
         let mut last = None;
         let reached = tokio::time::timeout(DEADLINE, async {
             loop {
+                // Refreshes the listener now instead of at its next tick.
+                self.feed.batch_committed();
                 last = retries(&scrape(self.address).await?, chain_id);
                 if last.is_some_and(&expected) {
                     return Ok::<_, anyhow::Error>(());

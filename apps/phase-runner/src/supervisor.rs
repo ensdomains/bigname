@@ -91,7 +91,10 @@ async fn supervise_chain(
             Err(error) if error.is_retryable() && !cancellation.is_cancelled() => error,
             // Waiting for that lock is not required work, so a stop during it is a clean stop.
             Err(error) if error.is_held_at_start_up() => return Ok(()),
-            result => return result,
+            result => {
+                runner.metrics_feed().chain_retries_ended(&chain.chain_id);
+                return result;
+            }
         };
         // An attempt that ran past the longest delay was not a tight failure loop.
         if started.elapsed() >= timing.maximum_backoff {
@@ -99,6 +102,7 @@ async fn supervise_chain(
             attempt = 0;
         }
         attempt += 1;
+        runner.metrics_feed().chain_retried(&chain.chain_id);
         let delay = backoff.next_delay();
         warn!(
             chain_id = chain.chain_id,

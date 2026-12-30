@@ -256,6 +256,7 @@ impl PhaseRunner {
                 return Ok(());
             }
             Box::pin(self.run_post_live_downstream(chain, cancellation.clone())).await?;
+            self.metrics_feed.chain_retries_ended(&chain.chain_id);
             if !self.phases.continuous_live_follow() {
                 return Ok(());
             }
@@ -417,6 +418,7 @@ impl PhaseRunner {
                     .await;
             }
             Box::pin(self.run_post_live_downstream(chain, cancellation.clone())).await?;
+            self.metrics_feed.chain_retries_ended(&chain.chain_id);
             if !self.phases.continuous_live_follow() {
                 return Ok(());
             }

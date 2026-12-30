@@ -77,6 +77,10 @@ impl PhaseRunner {
         self
     }
 
+    pub(crate) fn metrics_feed(&self) -> &RunnerMetricsFeed {
+        &self.metrics_feed
+    }
+
     pub(super) fn record_loop_progress(&self, chain_id: &str) {
         if let Some(heartbeat) = &self.loop_heartbeat {
             heartbeat.record_progress(chain_id);
