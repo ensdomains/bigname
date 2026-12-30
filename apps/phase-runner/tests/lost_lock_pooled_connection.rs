@@ -20,17 +20,22 @@ const CHAIN: &str = "lost-lock-chain";
 const PROBE_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Runs an attempt that waits for the reply to its `BEGIN` when the lock connection is lost. A
-/// statement sent ahead of the `BEGIN` holds that reply back.
+/// statement sent ahead of the `BEGIN` holds that reply back until the attempt is dropped: it waits
+/// for a lock that `admin` holds.
 async fn lose_the_lock_while_begin_waits(database: &RunnerDatabase) -> Result<()> {
     let options = database.pool().connect_options().as_ref().clone();
     let mut lock =
         PhaseLock::acquire(options.application_name(CHAIN), CHAIN, PhaseName::Ingest).await?;
+    let mut admin = sqlx::PgConnection::connect_with(&database.pool().connect_options()).await?;
+    sqlx::query("SELECT pg_advisory_lock(1)")
+        .execute(&mut admin)
+        .await?;
     let waiting = Notify::new();
     let attempt = async {
         let mut connection = database.pool().acquire().await.expect("acquire");
         let held = timeout(
             PROBE_INTERVAL,
-            sqlx::raw_sql("SELECT pg_sleep(3)").execute(&mut *connection),
+            sqlx::raw_sql("SELECT pg_advisory_xact_lock(1)").execute(&mut *connection),
         )
         .await;
         assert!(held.is_err(), "the statement ahead of BEGIN answered early");
@@ -42,8 +47,6 @@ async fn lose_the_lock_while_begin_waits(database: &RunnerDatabase) -> Result<()
     };
     let lose_lock = async {
         waiting.notified().await;
-        let mut admin =
-            sqlx::PgConnection::connect_with(&database.pool().connect_options()).await?;
         let ended: i64 = sqlx::query_scalar(
             "SELECT count(*) FILTER (WHERE pg_terminate_backend(pid))
              FROM pg_stat_activity
@@ -53,11 +56,10 @@ async fn lose_the_lock_while_begin_waits(database: &RunnerDatabase) -> Result<()
         .fetch_one(&mut admin)
         .await?;
         ensure!(ended == 1, "ended {ended} lock connections");
-        admin.close().await?;
-        Ok(())
+        Ok(admin)
     };
     let (attempted, lost) = tokio::join!(lock.run_while_alive(PROBE_INTERVAL, attempt), lose_lock);
-    lost?;
+    lost?.close().await?;
     let error = attempted.expect_err("the attempt must stop with its lock connection");
     ensure!(
         error
