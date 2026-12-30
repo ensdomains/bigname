@@ -550,7 +550,10 @@ async fn widened_completion_clears_progress_and_returns_required_work_to_pending
     )
     .await?;
     transaction.commit().await?;
-    ensure!(matches!(coverage, CompletionCoverage::Exact));
+    ensure!(matches!(
+        coverage,
+        CompletionCoverage::Exact { required: false }
+    ));
     expect_unchanged(&before, &read(pool, chain, interpret).await?)?;
     for (chain, row) in [
         (

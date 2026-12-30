@@ -1251,6 +1251,7 @@ async fn a_stamp_merged_below_an_interrupted_bounded_redo_stamps_project_from_it
         .bind(fixture.head)
         .bind(START)
         .bind(fixture.head)
+        .bind(format!("{REQUIRED_REDO_PREFIX}test stamp"))
         .execute(fixture.pool())
         .await?;
     let run = fixture.discharge(&token, None).await?;

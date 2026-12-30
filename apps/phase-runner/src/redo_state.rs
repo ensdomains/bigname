@@ -440,7 +440,7 @@ pub(crate) async fn finish(
                 RunnerError::database("failed to set normalization completion isolation", error)
             })?;
     }
-    match crate::redo_completion::lock_completion_coverage(
+    let required = match crate::redo_completion::lock_completion_coverage(
         &mut transaction,
         chain_id,
         phase,
@@ -450,7 +450,7 @@ pub(crate) async fn finish(
     )
     .await?
     {
-        crate::redo_completion::CompletionCoverage::Exact => {}
+        crate::redo_completion::CompletionCoverage::Exact { required } => required,
         crate::redo_completion::CompletionCoverage::Widened(persisted) => {
             transaction.commit().await.map_err(|error| {
                 RunnerError::database(
@@ -483,7 +483,7 @@ pub(crate) async fn finish(
             })?;
             return Err(error);
         }
-    }
+    };
     let recompute_summary = if recompute_flags && phase == PhaseName::Interpret {
         Some(crate::redo_recompute::finalize_metadata(&mut transaction, chain_id, range).await?)
     } else {
@@ -579,6 +579,7 @@ pub(crate) async fn finish(
         &mut transaction,
         chain_id,
         recompute_summary,
+        required.then_some(range),
     )
     .await?;
     transaction.commit().await.map_err(|error| {

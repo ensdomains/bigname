@@ -22,23 +22,36 @@ pub(crate) async fn stamp_transitions_and_load_ranges(
     transaction: &mut Transaction<'_, Postgres>,
     chain_id: &str,
     summary: Option<bigname_interpret::RecomputeSummary>,
+    required: Option<BlockRange>,
 ) -> RunnerResult<Vec<(String, i64, i64)>> {
     let Some(summary) = summary else {
         return Ok(Vec::new());
     };
-    let Some(from) = summary.earliest_transition_block() else {
+    let transition = summary.earliest_transition_block();
+    if transition.is_none() && required.is_none() {
         return Ok(Vec::new());
-    };
-    let transition_range = BlockRange { from, to: i64::MAX };
-    for phase in [PhaseName::Interpret, PhaseName::Project] {
-        crate::redo_stamp::stamp_required_in_transaction(
+    }
+    if let Some(range) = required {
+        crate::redo_stamp::stamp_unclipped_in_transaction(
             transaction,
             chain_id,
-            phase,
-            transition_range,
-            "recompute-flags found a visibility-class transition",
+            PhaseName::Interpret,
+            range,
+            "blocks stamped while recompute-flags was in progress",
         )
         .await?;
+    }
+    if let Some(from) = transition {
+        for phase in [PhaseName::Interpret, PhaseName::Project] {
+            crate::redo_stamp::stamp_required_in_transaction(
+                transaction,
+                chain_id,
+                phase,
+                BlockRange { from, to: i64::MAX },
+                "recompute-flags found a visibility-class transition",
+            )
+            .await?;
+        }
     }
     sqlx::query_as(
         "SELECT phase_name, redo_from_block_number, redo_to_block_number

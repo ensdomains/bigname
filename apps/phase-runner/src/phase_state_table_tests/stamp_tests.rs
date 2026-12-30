@@ -309,6 +309,7 @@ async fn extend_stamp_widens_and_keeps_ownership() -> Result<()> {
         .bind(100_i64)
         .bind(50_i64)
         .bind(100_i64)
+        .bind(ACTIVE)
         .execute(pool)
         .await?;
     ensure!(result.rows_affected() == 0);

@@ -20,7 +20,10 @@ pub(crate) fn restore_previous_lifecycle(previous: &mut PhaseStateRow) -> Runner
 }
 
 pub(crate) enum CompletionCoverage {
-    Exact,
+    /// `required` when a required redo is recorded on the row.
+    Exact {
+        required: bool,
+    },
     Widened(BlockRange),
     /// A required-redo stamp landed on the redo after its last progress write.
     Overtaken(RunnerError),
@@ -123,7 +126,7 @@ pub(crate) async fn lock_completion_coverage(
                 )));
             }
         }
-        return Ok(CompletionCoverage::Exact);
+        return Ok(CompletionCoverage::Exact { required });
     }
     if mode != expected_mode || persisted.from > expected.from || persisted.to < expected.to {
         return Err(RunnerError::data_integrity(format!(

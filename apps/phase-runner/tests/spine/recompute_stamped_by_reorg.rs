@@ -199,8 +199,14 @@ async fn assert_replaced_blocks_are_derived_again(
     if !beside_project_redo {
         let refused = run_supervisor_once(&scratch, chain_id)
             .await
-            .expect_err("a supervisor start asks for the recomputation first");
-        assert!(refused.to_string().contains(&rerun), "{row}: {refused}");
+            .expect_err("a supervisor start waits for the recomputation");
+        // A progress refusal records nothing on the row, so that marker still reads as begun.
+        let expected = if publish == Publish::DuringBatch {
+            "while phase interpret is running"
+        } else {
+            rerun.as_str()
+        };
+        assert!(refused.to_string().contains(expected), "{row}: {refused}");
     }
 
     recompute(&scratch, chain_id, merged, Publish::Never).await??;
