@@ -83,25 +83,15 @@ missing main-branch cache after the required queue validation.
 hold:
 
 - The tagged commit is on `main` or on a `release/` branch.
-- A full CI run passed on the same source tree as the tagged commit. A full run
-  is a pull request's run or a push to a `ci/` branch. Pushes to `main` or
-  `release/` and merge queue runs do not count, because they skip suites. Runs
-  from forks do not count either.
+- A full CI run passed on that commit. Only a push to a `ci/` branch counts
+  ([CI without a pull request](#ci-without-a-pull-request)). Pushes to `main` or
+  `release/` and merge queue runs skip suites. A pull request's run tests its
+  head merged into the base as it was at that moment, which need not be the
+  tagged source.
 
-Each full run records the tree it tested as an artifact named
-`full-suite-tree-<tree>`, and the publish job finds the runs by that name. The
-name alone does not count. The run must be one of `ci.yml`, and the job works
-out from the run's commits that it tested the tagged tree. A push run tests the
-pushed commit. A pull request's run tests GitHub's merge of the head into its
-base, not the head itself. So a squash commit matches when its pull request's
-last run was merged onto the commit that the squash landed on. It does not
-match when the base branch moved between that run and the merge.
-
-Without a match the job fails and names the tree. Artifacts expire after 90
-days, so an older run does not match either. Push the commit to a `ci/` branch,
-wait for its run to pass, then rerun the failed job. A tag pushed while the
-full run is still in progress waits up to an hour for it, once that run's
-`static` job has recorded the tree.
+So before tagging, push the commit to a `ci/` branch and wait for its run to
+pass. A tag pushed earlier waits up to an hour for that run. When the run fails
+or the hour is over, the publish job fails. Rerun it once a run has passed.
 
 ## CI without a pull request
 

@@ -26,14 +26,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      # workflow_run never fires for tags, so CI results are read here rather
-      # than rebuilding CI's gates in this job. Pushes to main and release/**
-      # and merge queue runs skip the API, phase-runner and e2e suites, so their
-      # success is not enough. Only pull requests and pushes to ci/** run every
-      # suite, and those runs record the tree they tested as an artifact named
-      # full-suite-tree-<tree>. The record only finds the runs. That a run tested
-      # this tree is worked out from its commits, and then the ci.yml that ran is
-      # the one in the tagged tree. A fork's run is not accepted.
+      # workflow_run never fires for tags, so the tagged commit's own CI result
+      # is read here rather than rebuilding CI's gates in this job. Only a push to
+      # a ci/ branch runs every suite on the commit itself. Pushes to main and
+      # release/** and merge queue runs skip suites, and a pull request's run
+      # tests its head merged into the base as it was at that moment.
       - name: Require a released commit on main or a release branch with a green full CI run
         id: commit
         shell: bash
@@ -54,48 +51,22 @@ jobs:
             echo "::error::tag $TAG points at $sha, which is not on main or a release/* branch"
             exit 1
           fi
-          tree="$(git rev-parse "$sha^{tree}")"
-          full_suite_runs() {
-            local ids id run head
-            ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=full-suite-tree-$tree&per_page=100" \
-              --jq '.artifacts[].workflow_run | select(.head_repository_id == .repository_id) | .id')" || return 1
-            for id in $ids; do
-              run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" \
-                --jq 'select(.path == ".github/workflows/ci.yml")
-                  | {status, conclusion, event, head_branch, head_sha, tree: .head_commit.tree_id, url: .html_url}')" || return 1
-              case "$(jq -r '"\(.event) \(.head_branch)"' <<<"$run")" in
-                # A push run tests the pushed commit.
-                "push ci/"*) [[ "$(jq -r .tree <<<"$run")" == "$tree" ]] || continue ;;
-                # A pull request's run tests the merge of its head into the base,
-                # which a squash onto that base reproduces.
-                "pull_request "*)
-                  head="$(jq -r .head_sha <<<"$run")"
-                  git fetch --quiet --no-tags origin "$head" || return 1
-                  [[ "$(git merge-tree --write-tree "$sha^" "$head")" == "$tree" ]] || continue
-                  ;;
-                *) continue ;;
-              esac
-              echo "$run"
-            done
-          }
-          # A run still in progress and a failed query are retried until the deadline.
+          # The ci/ run may still be going, or not have started.
           deadline=$((SECONDS + 3600))
+          # An empty listing or a failed query is retried until the deadline.
           while :; do
-            if runs="$(full_suite_runs)"; then
-              passed="$(jq -rs 'map(select(.conclusion == "success"))[0].url // empty' <<<"$runs")"
-              if [[ -n "$passed" ]]; then
-                echo "tree $tree passed the full suite in $passed"
+            if runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&per_page=100" \
+              --jq '[.workflow_runs[] | select(.head_branch // "" | startswith("ci/")) | {status, conclusion}]')"; then
+              if jq -e 'any(.[]; .conclusion == "success")' <<<"$runs" >/dev/null; then
                 break
               fi
-              if ! jq -es 'any(.[]; .status != "completed")' <<<"$runs" >/dev/null; then
-                echo "::error::no recorded full CI run passed on tree $tree of $sha. Push $sha to a ci/ branch, wait for its run to pass, then rerun this job."
-                echo "Full CI runs recorded for this tree:"
-                jq -r '"\(.conclusion) \(.url)"' <<<"$runs"
+              if ! jq -e 'length == 0 or any(.[]; .status != "completed")' <<<"$runs" >/dev/null; then
+                echo "::error::no full CI run passed on $sha. Push it to a ci/ branch, wait for the run to pass, then rerun this job."
                 exit 1
               fi
             fi
             if ((SECONDS >= deadline)); then
-              echo "::error::no full CI run passed on tree $tree of $sha before the deadline"
+              echo "::error::no full CI run passed on $sha. Push it to a ci/ branch, wait for the run to pass, then rerun this job."
               exit 1
             fi
             sleep 30

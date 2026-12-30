@@ -68,27 +68,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # docker.yml publishes a release only when a run that carries this artifact
-      # for the tagged tree passed. A pull request's run tests GitHub's merge of
-      # the head into the base, a tree that the API does not report.
-      - name: Read the tested source tree
-        id: tested_tree
-        if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/ci/')
-        run: |
-          tree="$(git rev-parse 'HEAD^{tree}')"
-          echo "$tree" > "$RUNNER_TEMP/tested-tree"
-          echo "tree=$tree" >> "$GITHUB_OUTPUT"
-
-      - name: Record the tested source tree
-        if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/ci/')
-        uses: actions/upload-artifact@v7
-        with:
-          name: full-suite-tree-${{ steps.tested_tree.outputs.tree }}
-          path: ${{ runner.temp }}/tested-tree
-          if-no-files-found: error
-          # A rerun of this job records the same name again.
-          overwrite: true
-
       - name: Install pinned Rust
         uses: dtolnay/rust-toolchain@master
         with:
