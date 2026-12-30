@@ -1,6 +1,8 @@
 #[allow(dead_code)]
 mod support;
 
+#[path = "spine/chain_retries.rs"]
+mod chain_retries;
 #[path = "spine/recompute_stamped_by_reorg.rs"]
 mod recompute_stamped_by_reorg;
 #[path = "spine/redo_overtaken_by_reorg.rs"]
