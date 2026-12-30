@@ -361,15 +361,15 @@ async fn ingest_stops_when_its_finalized_target_changes_during_the_load() -> Res
 }
 
 /// A provider without a block at or below its finalized head has lost history, which asking again
-/// does not bring back. An answer with neither a result nor an error says nothing about the block,
-/// so it stops the chain above the finalized head too.
+/// does not bring back. An answer with neither a result nor an error, or a block without a hash, is
+/// malformed, so it stops the chain above the finalized head too.
 #[tokio::test]
 async fn ingest_stops_on_a_missing_finalized_block_and_on_a_malformed_answer() -> Result<()> {
     let scratch = ScratchDatabase::create("production_ingest_missing_finalized").await?;
     let chain_id = "missing-finalized-block";
     seed_watch_set(scratch.pool(), chain_id).await?;
-    let malformed = |lacking| LackingNode {
-        malformed: true,
+    let malformed = |answer, lacking| LackingNode {
+        answer,
         ..LackingNode::new("0x0", lacking)
     };
     // A refused batch is asked again call by call, so a malformed answer takes two reads.
@@ -383,15 +383,19 @@ async fn ingest_stops_on_a_missing_finalized_block_and_on_a_malformed_answer() -
             "failed to resolve ingest blocks 0..=1: provider omitted block 1",
         ),
         (
-            malformed(0..2),
+            malformed(LackingAnswer::NoResult, 0..2),
             "failed to resolve target block 1: batch fallback failed for eth_getBlockByNumber: \
              provider returned neither a result nor an error for eth_getBlockByNumber",
         ),
         (
-            malformed(1..7),
+            malformed(LackingAnswer::NoResult, 1..7),
             "failed to resolve ingest blocks 0..=1: batch fallback failed for \
              eth_getBlockByNumber: provider returned neither a result nor an error for \
              eth_getBlockByNumber",
+        ),
+        (
+            malformed(LackingAnswer::BlankHash, 0..1),
+            "failed to resolve target block 1: failed to decode block JSON: invalid string length",
         ),
     ] {
         let (endpoint, server) = spawn_lacking_node_rpc(node).await?;
@@ -5549,10 +5553,19 @@ async fn lagging_finality_rpc(
 struct LackingNode {
     finalized: &'static str,
     lacking: std::ops::Range<usize>,
-    /// Leave the result out of those answers, instead of answering `null`.
-    malformed: bool,
+    answer: LackingAnswer,
     replaced_from: usize,
     reads: Arc<AtomicUsize>,
+}
+
+/// What a read that [`LackingNode`] counts is answered with.
+#[derive(Clone, Copy)]
+enum LackingAnswer {
+    Null,
+    /// Neither a result nor an error.
+    NoResult,
+    /// The block, with an empty hash.
+    BlankHash,
 }
 
 impl LackingNode {
@@ -5560,7 +5573,7 @@ impl LackingNode {
         Self {
             finalized,
             lacking,
-            malformed: false,
+            answer: LackingAnswer::Null,
             replaced_from: usize::MAX,
             reads: Arc::default(),
         }
@@ -5573,9 +5586,13 @@ impl LackingNode {
             if request["params"][0] == "0x1" {
                 read = self.reads.fetch_add(1, Ordering::SeqCst);
                 if self.lacking.contains(&read) {
-                    let mut answer = json!({"jsonrpc": "2.0", "id": request["id"]});
-                    if !self.malformed {
-                        answer["result"] = Value::Null;
+                    let mut answer = rpc_response(&request, true, false);
+                    match self.answer {
+                        LackingAnswer::Null => answer["result"] = Value::Null,
+                        LackingAnswer::NoResult => {
+                            answer = json!({"jsonrpc": "2.0", "id": request["id"]});
+                        }
+                        LackingAnswer::BlankHash => answer["result"]["hash"] = json!(""),
                     }
                     return answer;
                 }

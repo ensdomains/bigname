@@ -16,7 +16,7 @@ impl Block {
 
     fn from_rpc(block: RpcBlock) -> Result<Self> {
         Ok(Self {
-            hash: normalize_hash(&block.hash),
+            hash: hash_hex(block.hash),
             parent_hash: normalized_parent(&block.parent_hash),
             number: u256_i64(block.number, "block number")?,
             timestamp_unix_secs: u256_i64(block.timestamp, "block timestamp")?,
@@ -187,7 +187,7 @@ fn decode_ref<T: for<'de> Deserialize<'de>>(value: &Value, label: &str) -> Resul
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RpcBlock {
-    hash: String,
+    hash: B256,
     parent_hash: String,
     number: U256,
     timestamp: U256,
@@ -296,6 +296,24 @@ mod tests {
             provider_error("blockHash log lookup failed", block_hash_error).kind(),
             ErrorKind::DataIntegrity
         );
+    }
+
+    #[test]
+    fn a_block_without_a_valid_hash_is_a_data_integrity_fault() {
+        for hash in ["", "0x", "0x12", "latest"] {
+            let error = Block::from_value(json!({
+                "hash": hash,
+                "parentHash": ZERO_HASH,
+                "number": "0xa",
+                "timestamp": "0x1"
+            }))
+            .expect_err("a malformed block hash must fail");
+            assert_eq!(error.to_string(), "failed to decode block JSON", "{hash}");
+            assert_eq!(
+                provider_error("block lookup failed", error).kind(),
+                ErrorKind::DataIntegrity
+            );
+        }
     }
 
     #[test]
