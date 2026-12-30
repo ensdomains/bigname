@@ -71,21 +71,12 @@ mod contracts {
 #[derive(Debug)]
 pub(crate) struct GatewayError {
     message: String,
-    transport: Option<bool>,
     refusal: Option<GatewayRefusalClass>,
 }
 
 impl GatewayError {
     pub const fn refusal(&self) -> Option<GatewayRefusalClass> {
         self.refusal
-    }
-
-    pub const fn is_transport_failure(&self) -> bool {
-        self.transport.is_some()
-    }
-
-    pub const fn is_timeout(&self) -> bool {
-        matches!(self.transport, Some(true))
     }
 }
 
@@ -99,7 +90,6 @@ impl std::error::Error for GatewayError {}
 
 pub(crate) async fn fetch(lookup: &OffchainLookup) -> std::result::Result<Vec<u8>, GatewayError> {
     fetch_inner(lookup).await.map_err(|error| GatewayError {
-        transport: gateway_transport_classification(&error),
         refusal: destination::refusal_class(&error),
         message: format!("failed to complete CCIP-Read gateway request: {error:#}"),
     })
@@ -157,7 +147,7 @@ async fn fetch_batch(requests: Vec<BatchRequest>) -> Result<Vec<u8>> {
         }
         responses.push(response);
     }
-    if let Some((_, error)) = transport_error {
+    if let Some(error) = transport_error {
         return Err(error);
     }
     let responses = responses
@@ -220,10 +210,7 @@ async fn fetch_standard(sender: &str, urls: &[String], call_data: &[u8]) -> Resu
                     .downcast_ref::<GatewayStatusError>()
                     .is_some_and(GatewayStatusError::is_client_error) =>
             {
-                return match transport_error {
-                    Some((_, transport_error)) => Err(transport_error),
-                    None => Err(error),
-                };
+                return Err(transport_error.unwrap_or(error));
             }
             Err(error) => match retain_transport_error(&mut transport_error, error) {
                 Ok(()) => {}
@@ -232,9 +219,7 @@ async fn fetch_standard(sender: &str, urls: &[String], call_data: &[u8]) -> Resu
         }
     }
 
-    if let Some((_, error)) = transport_error {
-        Err(error)
-    } else if let Some(error) = last_error {
+    if let Some(error) = transport_error.or(last_error) {
         Err(error)
     } else {
         bail!("CCIP-Read supplied no usable HTTP gateway URL")
@@ -319,42 +304,30 @@ fn decode_body(body: &[u8]) -> Result<Vec<u8>> {
     hex_to_bytes(text.trim())
 }
 
-fn gateway_transport_classification(error: &anyhow::Error) -> Option<bool> {
-    // A refusal raised in the resolver reaches here as the source of a connect error, so it is
-    // matched first. Otherwise it would be served as a whole-request transport failure.
-    if destination::refusal_class(error).is_some() {
-        return None;
-    }
-    error.chain().find_map(|cause| {
-        let error = cause.downcast_ref::<reqwest::Error>()?;
-        if error.is_timeout() {
-            return Some(!error.is_connect());
-        }
-        (error.is_connect()
-            || error.is_body()
-            || (error.is_request()
-                && !error.is_builder()
-                && !error.is_redirect()
-                && !error.is_status()
-                && !error.is_decode()))
-        .then_some(false)
+fn is_transport_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<reqwest::Error>().is_some_and(|error| {
+            error.is_timeout()
+                || error.is_connect()
+                || error.is_body()
+                || (error.is_request()
+                    && !error.is_builder()
+                    && !error.is_redirect()
+                    && !error.is_status()
+                    && !error.is_decode())
+        })
     })
 }
 
+/// Keeps the first transport error and hands any other error back.
 fn retain_transport_error(
-    selected: &mut Option<(bool, anyhow::Error)>,
+    selected: &mut Option<anyhow::Error>,
     error: anyhow::Error,
 ) -> std::result::Result<(), anyhow::Error> {
-    let Some(configured_timeout) = gateway_transport_classification(&error) else {
+    if !is_transport_error(&error) {
         return Err(error);
-    };
-    let replace = match selected.as_ref() {
-        None => true,
-        Some((current_timeout, _)) => *current_timeout && !configured_timeout,
-    };
-    if replace {
-        *selected = Some((configured_timeout, error));
     }
+    selected.get_or_insert(error);
     Ok(())
 }
 
