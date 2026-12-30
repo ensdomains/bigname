@@ -21,7 +21,7 @@ const RECORD_INDEXES: [&str; 2] = [KEY_INDEX, EMITTER_KEY_INDEX];
 /// The fixture's resets on the key chain, the most any reset arm may read.
 const KEY_CHAIN_RESETS: f64 = 9.0;
 /// The key equality only a `RecordChanged` arm carries.
-const RECORD_ARM_SQL: &str = "(candidate.after_state ->> 'record_key') = ";
+pub(super) const RECORD_ARM_SQL: &str = "(candidate.after_state ->> 'record_key') = ";
 
 const KEY_CHAIN: &str = "ethereum-sepolia";
 const KEY_OTHER_CHAIN: &str = "other-chain";

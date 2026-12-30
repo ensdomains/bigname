@@ -87,7 +87,7 @@ const MODE_FIXTURE: &str = r#"
 
 /// The resolver condition `push_history_filters` adds when the source is not the arms. A read
 /// outside the arm shape must carry it.
-const RESOLVER_CONDITION: &str = "OR (ne.event_kind = 'ResolverChanged' \
+pub(super) const RESOLVER_CONDITION: &str = "OR (ne.event_kind = 'ResolverChanged' \
      AND (lower(ne.after_state ->> 'resolver') = ";
 
 /// Only the pointer-set arm tests a `candidate` row's new resolver for equality.

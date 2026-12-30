@@ -1103,6 +1103,23 @@ drops every row that is not a role change.
 `apps/api/src/tests/v2_registry_role_counts_index.rs` checks that both statements read the
 index under custom and generic plans and return what the unindexed read returns.
 
+A `/v1/events` page filtered by `resolver` alone, or with kind, namespace, block or time filters,
+reads three arms (`crates/storage/src/history/resolver_source.rs`): the events the resolver
+emitted, the pointers set to it and the pointers cleared from it. Each arm reads its own index
+and hands the page at most one page of rows with a block and one page of rows without. A page
+that combines `resolver` with `name`, `registration_id`, `address` or, without a record key,
+`contract_address` has no such limit. With `registration_id` it draws from the registration's own
+rows: the events of its names, the events of its resources and the record writes attributed to
+those resources (`crates/storage/src/history/source.rs`). Without `registration_id` it reads
+`normalized_events` directly. Either way the resolver is a condition on the rows read, and the
+number of rows read before the page is full is not bounded by the page size. This is deliberate:
+
+- A name, registration or address picks its events through conditions that cannot be applied
+  inside an arm before its limit. The arms would have to finish the resolver's whole history
+  against them before the page could stop.
+- A `contract_address` page can read `normalized_events` through that emitter's index in page
+  order, which the pointer arms cannot use.
+
 History pages filtered by one record key (`/v1/events`, name history and address history with
 `record_key`) that no name, registration or address anchors read two arms per chain of their
 window (`crates/storage/src/history/record_key_source.rs`): the key's `RecordChanged` rows and
