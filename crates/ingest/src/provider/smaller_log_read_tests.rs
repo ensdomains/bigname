@@ -390,16 +390,18 @@ async fn an_unreachable_provider_and_a_filter_cap_are_not_asked_for_narrower_ran
     assert_eq!(kind(error), ErrorKind::Transient);
     assert_eq!(provider.request_attempts(), ATTEMPTS);
 
-    let tamper = Tamper::FilterPositionCap {
-        limit: 0,
-        failures: 0,
-        code: -32602,
-    };
-    let node = serve(chain(4), tamper).await?;
-    let error = watched_logs(&node.provider, 4)
-        .await
-        .expect_err("every filter is over the cap");
-    assert_eq!(kind(error), ErrorKind::Transient);
-    assert_eq!(node.counts.get("eth_getLogs"), ATTEMPTS);
+    for code in [-32602, -32005] {
+        let tamper = Tamper::FilterPositionCap {
+            limit: 0,
+            failures: 0,
+            code,
+        };
+        let node = serve(chain(4), tamper).await?;
+        let error = watched_logs(&node.provider, 4)
+            .await
+            .expect_err("every filter is over the cap");
+        assert_eq!(kind(error), ErrorKind::Transient, "{code}");
+        assert_eq!(node.counts.get("eth_getLogs"), ATTEMPTS, "{code}");
+    }
     Ok(())
 }

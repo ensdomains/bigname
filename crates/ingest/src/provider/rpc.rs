@@ -11,7 +11,7 @@ use super::{
     decode::normalize_hash,
     log_filter_split::{FilterPart, merge_split_logs, split_filter},
     redacted_text,
-    request::{BatchCall, answer_timed_out, backoff},
+    request::{BatchCall, FILTER_POSITION_CAP, answer_timed_out, backoff},
     types::{
         Block, BlockBundle, BlockTag, HeadSnapshot, Log, OmittedBlock, Receipt, ResolvedBlock,
         Transaction, TransactionPayload, block_number_parameter, hash_log_filter, range_log_filter,
@@ -518,12 +518,15 @@ fn too_many_results(error: &anyhow::Error) -> bool {
 }
 
 /// Whether a narrower block range can help. `-32005` also stands for rate and filter limits, so for
-/// one block it says nothing about its logs.
+/// one block it says nothing about its logs, and a filter stays as long in any range.
 fn range_too_large(error: &anyhow::Error) -> bool {
     if too_many_results(error) {
         return true;
     }
     let error = format!("{error:#}").to_ascii_lowercase();
+    if error.contains(FILTER_POSITION_CAP) {
+        return false;
+    }
     [
         "-32005",
         // dRPC: "-32602: query block range exceeds server limit, narrow your filter: 1000".

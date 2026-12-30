@@ -9,7 +9,7 @@ use super::{JsonRpcProvider, RpcCountKind, redacted_text};
 
 const MAX_ATTEMPTS: usize = 5;
 /// Some upstreams cap the entries in one `eth_getLogs` filter position.
-const FILTER_POSITION_CAP: &str = "addresses or topics per search position";
+pub(super) const FILTER_POSITION_CAP: &str = "addresses or topics per search position";
 
 #[derive(Clone, Debug)]
 pub(super) struct BatchCall {
