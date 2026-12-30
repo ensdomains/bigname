@@ -836,8 +836,8 @@ data-integrity error. An Ingest redo, Verify and the direct reader of a local
 node's database treat any missing block as a data-integrity error.
 
 Only `null` counts as a missing block. A JSON-RPC answer with neither a result
-nor an error is malformed, whatever the call, and so is a block whose hash is
-not 32 bytes. Both are data-integrity errors.
+nor an error is malformed, whatever the call, and so is a block whose hash or
+parent hash is not 32 bytes. Both are data-integrity errors.
 
 Ingest reads its target block once to fix the batch's end and again in the
 window that reaches it. When a reorganization replaces the target in between,

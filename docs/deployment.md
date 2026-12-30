@@ -7873,8 +7873,8 @@ stayed up with no chain running until someone restarted it.
 - A JSON-RPC answer with neither a result nor an error is now malformed for every call that
   Ingest, Live and Verify make, and a data-integrity error. Before, it counted as `null`, so a
   receipt, a transaction or a header without a result was retried without limit. An explicit
-  `null` keeps its meaning. A block whose hash is not 32 bytes is refused where it is read, as a
-  transaction, a receipt and a log already are.
+  `null` keeps its meaning. A block whose hash or parent hash is not 32 bytes is refused where
+  it is read, as a transaction, a receipt and a log with a malformed hash already are.
 - An Ingest redo, Verify and the direct reader of a local node's database are unchanged. They
   treat any missing block as a data-integrity error.
 - Neither content hash rotates. The change is in Ingest's and Live's provider reads, which are
