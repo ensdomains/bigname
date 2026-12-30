@@ -47,6 +47,40 @@ async fn a_primary_name_is_refused_when_the_endpoint_comes_up_on_another_chain()
 }
 
 #[tokio::test]
+async fn an_endpoint_without_a_readable_chain_id_or_block_zero_is_refused() -> AnyResult<()> {
+    let (rpc_url, rpc_handle) = spawn_mock_rpc(vec![
+        RpcResponse::Error {
+            code: -32005,
+            message: "rate limit exceeded".to_owned(),
+            data: Value::Null,
+        },
+        RpcResponse::Result(json!("0x1")),
+        RpcResponse::Result(Value::Null),
+    ])
+    .await?;
+    let fixture = primary_name_fixture().await?;
+    let engine = LookupEngine::read_only(fixture.pool().clone(), unreached(&rpc_url)?);
+    for observed in ["observed an unreadable value", "observed none"] {
+        let error = engine
+            .lookup_ens_primary_name(ETHEREUM, ADDRESS)
+            .await
+            .expect_err("an unreadable answer leaves the check open");
+        assert_eq!(error.kind(), ErrorKind::Configuration);
+        assert!(error.message().ends_with(observed), "{error}");
+    }
+    let methods: Vec<_> = join_rpc(rpc_handle)
+        .await?
+        .iter()
+        .map(|request| request["method"].clone())
+        .collect();
+    assert_eq!(
+        methods,
+        ["eth_chainId", "eth_chainId", "eth_getBlockByNumber"]
+    );
+    fixture.cleanup().await
+}
+
+#[tokio::test]
 async fn an_endpoint_that_still_does_not_answer_fails_as_it_does_without_the_check() -> AnyResult<()>
 {
     let fixture = primary_name_fixture().await?;

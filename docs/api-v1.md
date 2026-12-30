@@ -2844,10 +2844,16 @@ Rules:
 - `unsupported` is `422`.
 - Verified record-resolution failures surface as `status: "failed"` on the
   affected section with `failure_reason`, or as `stale` when the RPC provider
-  cannot serve the selected block or was found to serve another chain. Provider response timeouts for that path use
-  the existing in-band execution-failure behavior; they are not whole-request
-  `408` responses. Provider connect-phase timeouts and other transport failures
-  during verified record resolution return whole-request `500 internal_error`;
+  cannot serve the selected block. A provider that the API could not reach at
+  startup also gives `stale`, and `409 stale` for a verified primary name, when
+  it then fails the [RPC chain check](glossary.md#rpc-chain-check): it serves
+  another chain, or gives no readable chain id or, in the default `full` mode,
+  no readable block 0. A JSON-RPC error answer, such as a rate limit, counts as
+  unreadable. The check repeats on each lookup until the provider passes once.
+  Provider response timeouts for that path use the existing in-band
+  execution-failure behavior; they are not whole-request `408` responses.
+  Provider connect-phase timeouts and other transport failures during verified
+  record resolution return whole-request `500 internal_error`;
   no execution outcome is cached for any v2 lookup. Verified record resolution
   and ENS/60 primary-name verification use the same split. The split covers the
   provider only. A CCIP-Read gateway belongs to a third party, so its outage is

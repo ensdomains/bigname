@@ -77,7 +77,8 @@ pub(crate) struct ServeArgs {
         default_value_t = DEFAULT_RPC_TOTAL_TIMEOUT_MS
     )]
     pub(crate) rpc_timeout_ms: u64,
-    /// What the startup RPC chain check compares; there is no mode that skips it.
+    /// What the RPC chain check compares, at startup and when it repeats for an endpoint that was
+    /// down then; there is no mode that skips it.
     #[arg(
         long,
         env = "BIGNAME_API_RPC_CHAIN_CHECK",

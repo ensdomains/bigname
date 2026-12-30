@@ -225,8 +225,10 @@ id and, in the default `full` mode, block 0 must be readable and match the
 pinned genesis hash where one is pinned, or on Ingest and Live rechecks the
 one the intake cursor recorded (on Verify reference rechecks, the one the
 reference reported at startup). `chain-id-only` skips the block 0
-read. It runs at startup and again on the ingest and verification providers;
-see [deployment](deployment.md#rpc-chain-check).
+read. It runs at startup and again on the ingest and verification providers.
+The API repeats it only for an endpoint it could not reach at startup, before
+each verified lookup and each network-head refresh, until that endpoint passes
+once. See [deployment](deployment.md#rpc-chain-check).
 
 <a id="source-transport"></a>
 ## Source transport (same-node transport change)

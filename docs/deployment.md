@@ -835,19 +835,24 @@ Verify reference that fails pages through `BignamePhaseFailed`. Hydration URLs a
 checked at startup only.
 
 The API runs the same check on every `BIGNAME_API_CHAIN_RPC_URLS` endpoint at
-startup, in the mode `BIGNAME_API_RPC_CHAIN_CHECK` sets. An endpoint that serves
-another chain refuses the start. One that cannot be reached logs a warning, and
-the API starts. It then repeats the check before each verified lookup and each
-`/v1/status` network-head refresh on that chain until the endpoint passes once.
-Until then:
+startup, in the mode `BIGNAME_API_RPC_CHAIN_CHECK` sets. An endpoint that
+answers and fails the check refuses the start. One that gives no JSON-RPC answer
+counts as not reached: the connection fails, the request times out, or the
+response is something else, such as a plain HTTP error. It logs a warning, and
+the API starts. The API then repeats the check before each verified lookup and
+each `/v1/status` network-head refresh on that chain until the endpoint passes
+once. Until then:
 
-- An endpoint that still cannot be reached fails lookups as any unreachable
-  endpoint does.
+- An endpoint that still gives no JSON-RPC answer fails lookups as any
+  unreachable endpoint does.
 - An endpoint that serves another chain, or returns no readable chain id or no
-  readable block 0 in `full` mode, answers no lookup. Verified records are
-  `stale`, and a verified primary name returns `409 stale`.
-- `network_head_status` is `unavailable`. Each refresh logs a warning whose
-  `chain_check_error` names the expected and observed chain ids, never the URL.
+  readable block 0 in `full` mode, answers no lookup. A JSON-RPC error answer,
+  such as a rate limit, counts as unreadable. Verified records are `stale`, and
+  a verified primary name returns `409 stale`.
+- `network_head_status` is `unavailable`, so a chain that would be `ready` has
+  `status` `degraded`. Each refresh logs a warning whose `chain_check_error`
+  gives the reason the check is still open, such as the expected and observed
+  chain ids or a failed request, and never the URL.
 
 An endpoint that passes, at startup or later, is not checked again while the API
 runs.
