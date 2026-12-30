@@ -256,6 +256,17 @@ async fn another_json_rpc_error_is_not_retried() -> Result<()> {
 }
 
 #[tokio::test]
+async fn an_answer_with_neither_a_result_nor_an_error_is_not_retried() -> Result<()> {
+    let node = serve(&[Reply::Complete("200 OK", r#"{"jsonrpc":"2.0","id":1}"#)]).await?;
+    assert_terminal_after_one_attempt(
+        &node,
+        "provider returned neither a result nor an error for eth_getBlockByNumber",
+    )
+    .await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_http_status_outside_the_retry_list_is_not_retried() -> Result<()> {
     let node = serve(&[Reply::Complete("400 Bad Request", "invalid JSON")]).await?;
     assert_terminal_after_one_attempt(&node, "provider request failed with HTTP 400").await;
