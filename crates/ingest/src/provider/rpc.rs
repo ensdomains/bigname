@@ -7,6 +7,7 @@ use tracing::warn;
 
 use super::{
     JsonRpcProvider, RpcCountKind,
+    block_receipt_logs::BlockLogsUnread,
     decode::normalize_hash,
     log_filter_split::{FilterPart, merge_split_logs, split_filter},
     redacted_text,
@@ -328,8 +329,10 @@ impl JsonRpcProvider {
                     queue.push_front((first, middle));
                 }
                 Err(error) if range_too_large(&error) => {
-                    logs.extend(self.logs_from_block_receipts(first, part, error).await?);
+                    let read = self.logs_from_block_receipts(first, part, error).await;
+                    logs.extend(read.map_err(|error| BlockLogsUnread::mark(first, error))?);
                 }
+                Err(error) if first == last => return Err(BlockLogsUnread::mark(first, error)),
                 Err(error) => return Err(error),
             }
         }

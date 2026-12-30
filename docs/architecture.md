@@ -818,7 +818,8 @@ fall back to a smaller one:
 - A block receipt lookup reads per-transaction receipts, for a block of at
   most 256 transactions.
 - A wide-range log prefetch reads the window's own range when that is
-  narrower.
+  narrower. A prefetch that came down to one block does so only when the block
+  lies after the window.
 
 Other reads have no smaller form. A cut one is retried, and the phase
 restarted, until the provider answers. They include Verify's range log read,
@@ -829,7 +830,7 @@ are retried only, without a fallback, except a range log read that times out.
 A range log read that the provider refuses as too large, or that times out, is
 asked for again in halves. That holds for a prefetch, a window's own read and
 Verify's. [Chain intake](chain-intake.md#remote-fetch-and-stored-fact-cross-checks)
-describes it, and what happens when a single block is refused.
+describes it, and what happens when a single block cannot be read.
 
 A gateway can answer from nodes that are not equally far. A block at or below
 the head it announced can then be missing from its next answer, above all

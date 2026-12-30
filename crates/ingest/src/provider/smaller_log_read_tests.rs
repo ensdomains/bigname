@@ -145,6 +145,8 @@ async fn the_refusal_stands_when_the_block_receipts_do_not_help() -> Result<()> 
     for receipts in [
         BlockReceiptsAnswer::Null,
         BlockReceiptsAnswer::Empty,
+        BlockReceiptsAnswer::FirstOnly,
+        BlockReceiptsAnswer::FirstWithoutLogs,
         BlockReceiptsAnswer::Refused(-32601, "the method eth_getBlockReceipts does not exist"),
     ] {
         for (refusal, expected) in [
@@ -200,8 +202,8 @@ async fn a_timed_out_range_is_read_in_narrower_ones() -> Result<()> {
 #[tokio::test]
 async fn a_range_that_gets_no_answer_in_time_is_read_in_narrower_ones() -> Result<()> {
     let node = slow(4, 2, Timeout::Silence).await?;
-    let mut provider = JsonRpcProvider::new(&node.endpoint)?;
-    provider.client = RecoveringHttpClient::new(CONNECT_TIMEOUT, Duration::from_millis(500))?;
+    let provider =
+        JsonRpcProvider::new(&node.endpoint)?.with_request_timeout(Duration::from_millis(500))?;
     assert_eq!(
         watched_logs(&ChainProvider::JsonRpc(provider), 4).await?,
         expected_logs(4).await?

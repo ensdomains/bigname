@@ -1,3 +1,5 @@
+use std::fmt;
+
 use anyhow::{Result, bail};
 use serde_json::Value;
 use tracing::warn;
@@ -10,6 +12,26 @@ use super::{
     request::retryable,
     types::{Log, Receipt, block_number_parameter},
 };
+
+/// Marks a transient error that is left when a log lookup has come down to one block.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BlockLogsUnread(pub(crate) i64);
+
+impl fmt::Display for BlockLogsUnread {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "the logs of block {} could not be read", self.0)
+    }
+}
+
+impl BlockLogsUnread {
+    pub(super) fn mark(number: i64, error: anyhow::Error) -> anyhow::Error {
+        if retryable(&error) {
+            error.context(Self(number))
+        } else {
+            error
+        }
+    }
+}
 
 impl JsonRpcProvider {
     /// The logs `part` matches in one block, read from the block's receipts because the provider
@@ -29,11 +51,8 @@ impl JsonRpcProvider {
             error = %redacted_text(&refusal, self.endpoint.as_str()),
             "provider refused the logs of one block; reading its receipts"
         );
-        match self.block_receipt_logs(number).await {
-            Ok(mut logs) => {
-                logs.retain(|log| matches(part, log));
-                Ok(logs)
-            }
+        match self.block_receipt_logs(number, part).await {
+            Ok(logs) => Ok(logs),
             Err(error) if retryable(&error) || chain_mismatch_in(&error).is_some() => Err(error),
             Err(error) => {
                 warn!(
@@ -47,7 +66,7 @@ impl JsonRpcProvider {
         }
     }
 
-    async fn block_receipt_logs(&self, number: i64) -> Result<Vec<Log>> {
+    async fn block_receipt_logs(&self, number: i64, part: FilterPart<'_>) -> Result<Vec<Log>> {
         let answer = self
             .request(
                 "eth_getBlockReceipts",
@@ -62,6 +81,9 @@ impl JsonRpcProvider {
         };
         let mut logs = Vec::new();
         for receipt in &receipts {
+            if !receipt.get("logs").is_some_and(Value::is_array) {
+                bail!("provider returned a receipt without logs for block {number}");
+            }
             logs.extend(Receipt::logs_from_value(receipt)?);
         }
         if let Some(log) = logs.iter().find(|log| log.block_number != number) {
@@ -69,6 +91,11 @@ impl JsonRpcProvider {
                 "provider returned a log of block {} for the receipts of block {number}",
                 log.block_number
             );
+        }
+        logs.retain(|log| matches(part, log));
+        // The provider has just refused this block for matching too many.
+        if logs.is_empty() {
+            bail!("the receipts of block {number} hold no log that the query matches");
         }
         Ok(logs)
     }

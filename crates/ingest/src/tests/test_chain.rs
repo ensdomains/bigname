@@ -94,6 +94,11 @@ pub(crate) enum Tamper {
         blocks: i64,
         timeout: Timeout,
     },
+    /// Range queries that reach this block time out.
+    SlowBlock {
+        block: i64,
+        timeout: Timeout,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,6 +106,10 @@ pub(crate) enum BlockReceiptsAnswer {
     Complete,
     Empty,
     Null,
+    /// Only the block's first receipt, which holds no watched log.
+    FirstOnly,
+    /// Every receipt, the first one without its `logs` field.
+    FirstWithoutLogs,
     Refused(i64, &'static str),
 }
 
@@ -111,6 +120,8 @@ pub(crate) enum Timeout {
     Http(&'static str),
     /// Never, on a connection that stays open.
     Silence,
+    /// With headers, and a body that never ends.
+    SilentBody,
 }
 
 impl Tamper {
@@ -128,6 +139,12 @@ impl Tamper {
             Self::SlowRanges { blocks, timeout } if range_query_blocks(request) > Some(blocks) => {
                 Some(timeout)
             }
+            Self::SlowBlock { block, timeout }
+                if range_query_bounds(request)
+                    .is_some_and(|(from, to)| (from..=to).contains(&block)) =>
+            {
+                Some(timeout)
+            }
             _ => None,
         }
     }
@@ -135,9 +152,13 @@ impl Tamper {
 
 /// Blocks a range log query spans, or `None` for any other request.
 fn range_query_blocks(request: &Value) -> Option<i64> {
+    range_query_bounds(request).map(|(from, to)| to - from + 1)
+}
+
+fn range_query_bounds(request: &Value) -> Option<(i64, i64)> {
     let bound = |key: &str| request["params"][0][key].as_str().and_then(parse_quantity);
     (request["method"] == "eth_getLogs")
-        .then(|| Some(bound("toBlock")? - bound("fromBlock")? + 1))
+        .then(|| Some((bound("fromBlock")?, bound("toBlock")?)))
         .flatten()
 }
 
@@ -382,6 +403,20 @@ impl TestNode {
                         receipts: BlockReceiptsAnswer::Null,
                         ..
                     } => Value::Null,
+                    Tamper::LogCap {
+                        receipts: BlockReceiptsAnswer::FirstOnly,
+                        ..
+                    } => json!([self.block_receipts(&params)[0]]),
+                    Tamper::LogCap {
+                        receipts: BlockReceiptsAnswer::FirstWithoutLogs,
+                        ..
+                    } => {
+                        let mut receipts = self.block_receipts(&params);
+                        if let Some(receipt) = receipts[0].as_object_mut() {
+                            receipt.remove("logs");
+                        }
+                        receipts
+                    }
                     _ => self.block_receipts(&params),
                 }
             }
@@ -771,7 +806,7 @@ pub(crate) const NULL_RECEIPT_ANSWERS: &str = "null receipt answers";
 pub(crate) const NULL_TRANSACTION_ANSWERS: &str = "null transaction answers";
 /// Label for each response a `Cut*Bodies` tamper cut after its headers.
 pub(crate) const CUT_BODIES: &str = "cut bodies";
-/// Label for each range query a `SlowRanges` tamper timed out.
+/// Label for each range query a `Slow*` tamper timed out.
 pub(crate) const TIMED_OUT: &str = "timed out";
 
 pub(crate) struct TestEndpoint {
@@ -832,6 +867,12 @@ pub(crate) async fn serve_with_config(
                             ),
                             Timeout::Http(status) => (status, String::new()),
                             Timeout::Silence => {
+                                let _ = socket.read(&mut [0_u8; 1]).await;
+                                break;
+                            }
+                            Timeout::SilentBody => {
+                                let headers = "HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\n{";
+                                let _ = socket.write_all(headers.as_bytes()).await;
                                 let _ = socket.read(&mut [0_u8; 1]).await;
                                 break;
                             }

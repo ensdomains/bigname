@@ -7904,14 +7904,20 @@ so Ingest never got past a range the provider could not answer in time.
   chain there with the same error text as before. A warning before it says why the receipts could
   not be read.
 - When the receipt read fails with a transient error, such as an outage, the phase restarts
-  without limit. Such a chain stopped before.
+  without limit. Such a chain stopped before. Both builds store the windows before that block.
+  This one is slower there, since each of up to 39 windows tries the receipts again.
 - A log read over more than one block that times out is halved at once. It logs `range log query
   timed out; asking for narrower block ranges` at `WARN`, with the range. Many of these mean that
   the provider is slow for wide ranges.
 - When a provider times out on log reads of any width and still answers other calls, one log read
   takes longer to fail, since each narrower range times out first. That is about 15 minutes for a
-  10,000-block range at the 45-second request timeout, where it was about 4. `BignamePhaseFailed`
-  can page that much later.
+  10,000-block range at the 45-second request timeout. It was about 4, or 8 when the timeouts came
+  while the body was read. `BignamePhaseFailed` can page that much later.
+- The runner refreshes a phase's heartbeat only between batches, and halving makes one batch
+  longer. So `BignamePhaseRunnerHeartbeatStale` can page first, after 17 minutes by default. It can
+  also page for a batch that is healthy but slow. A provider that answers only about 80 blocks at
+  a time, in 10 seconds each, needs about 26 minutes for a 10,000-block range. Such a range failed
+  before. The `range log query timed out` warnings tell this apart from a runner that hangs.
 - Live and Verify use the same log reads and change the same way.
 - Neither content hash rotates and no redo is needed.
 - It adds no schema-migration, index, table, manifest or setting. The manifest-authority

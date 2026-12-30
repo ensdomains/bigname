@@ -567,16 +567,25 @@ applied locally. The resolved-hash pin, the header bloom check and the
 per-transaction receipt fetch apply to these logs as to any others. The filter
 completeness check loses its force for the block, because the selection and the
 check then both rest on receipts. An incomplete receipt list would store too
-little without an error. Only an empty list is refused, since a block with too
-many logs has receipts. Verify reads such a block the same way.
+little without an error. Since the provider said that the block matches too many
+logs, three answers are refused: an empty list, a receipt without its `logs`
+field, and receipts in which no log matches. Verify reads such a block the same way.
 
 When the receipts cannot be read, the outcome depends on why:
 
-- The provider has no such method, no receipts for the block, or a malformed
-  answer. The refusal of the log read stands, and Ingest stops at that block
+- The provider has no such method, or its answer is malformed or one of the
+  refused ones above. The refusal of the log read stands, and Ingest stops at that block
   unless the refusal is itself transient.
 - The receipt read fails with a transient error. The phase restarts and tries
   again, without limit.
+
+**A prefetch that fails at one block.** A prefetch reads up to 10,000 blocks from
+the start of a window. When it has come down to a single block that fails with a
+transient error, and that block lies after the window, the window reads its own
+range instead. So the block holds back only the window that contains it. Each
+window before it repeats the failing prefetch first, so Ingest is slow there. A
+block inside the window fails the window at once, since the window's own read
+would meet it too.
 
 **Concurrency.** The initial batched block-hash lookups (`resolve`), the subsequent batched
 header lookups (`headers`), the per-window range log queries, and the per-transaction

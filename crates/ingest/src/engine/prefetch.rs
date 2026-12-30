@@ -17,7 +17,9 @@ use tokio::sync::Mutex;
 use crate::{
     Result,
     manifest::WatchQuery,
-    provider::{Log, ResolvedBlock, SharedProvider, body_read_failed, provider_error},
+    provider::{
+        BlockLogsUnread, Log, ResolvedBlock, SharedProvider, body_read_failed, provider_error,
+    },
 };
 
 /// Blocks covered by one wide-range log prefetch.
@@ -164,9 +166,7 @@ impl<'a> Prefetcher<'a> {
             .await
         {
             Ok(logs) => logs,
-            // A cut body can depend on the answer's size, so the window's own range is read
-            // when it is narrower.
-            Err(error) if body_read_failed(&error) && range_to > to => {
+            Err(error) if range_to > to && window_may_still_answer(&error, to) => {
                 return window_logs(provider, resolved, query, from, to).await;
             }
             Err(error) => {
@@ -203,6 +203,16 @@ impl<'a> Prefetcher<'a> {
             // mid-fetch reorg error rather than silently dropped logs.
             None => window_logs(provider, resolved, query, from, to).await,
         }
+    }
+}
+
+/// Whether the window's own range, which ends at `to`, can be read although the wider prefetch
+/// failed: the one block that failed lies after it, or a body was cut, which can depend on the
+/// answer's size.
+fn window_may_still_answer(error: &anyhow::Error, to: i64) -> bool {
+    match error.downcast_ref::<BlockLogsUnread>() {
+        Some(BlockLogsUnread(block)) => *block > to,
+        None => body_read_failed(error),
     }
 }
 
