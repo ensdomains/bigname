@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -111,31 +111,43 @@ impl JsonRpcProvider {
             .with_context(|| {
                 format!("provider block disappeared during range log lookup: {number}")
             })?;
-        let hash = block_hash(&block, "hash")?;
-        for receipt in receipts {
-            if !block_hash(receipt, "blockHash")?.eq_ignore_ascii_case(hash) {
-                bail!("provider block hashes changed during range log lookup");
-            }
-        }
-        let transactions = block
+        let block_hash = hash_in(&block, "hash")?;
+        let mut missing = block
             .get("transactions")
             .and_then(Value::as_array)
-            .map_or(0, Vec::len);
-        if receipts.len() != transactions {
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_ascii_lowercase)
+            .collect::<BTreeSet<_>>();
+        for receipt in receipts {
+            if hash_in(receipt, "blockHash")? != block_hash {
+                bail!("provider block hashes changed during range log lookup");
+            }
+            let transaction = hash_in(receipt, "transactionHash")?;
+            if !missing.remove(&transaction) {
+                bail!(
+                    "provider returned a receipt of block {number} twice, or for a transaction \
+                     the block does not list: {transaction}"
+                );
+            }
+        }
+        if !missing.is_empty() {
             bail!(
-                "provider returned {} receipts for the {transactions} transactions of block {number}",
-                receipts.len()
+                "provider left out the receipts of {} transactions of block {number}",
+                missing.len()
             );
         }
         Ok(())
     }
 }
 
-/// The block hash a block or a receipt names in `field`.
-fn block_hash<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
+/// The hash a block or a receipt names in `field`, in lower case.
+fn hash_in(value: &Value, field: &str) -> Result<String> {
     value
         .get(field)
         .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase)
         .with_context(|| format!("provider returned no {field}"))
 }
 

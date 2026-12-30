@@ -147,6 +147,7 @@ async fn the_refusal_stands_when_the_block_receipts_do_not_help() -> Result<()> 
         BlockReceiptsAnswer::Empty,
         BlockReceiptsAnswer::FirstOnly,
         BlockReceiptsAnswer::FirstMissing,
+        BlockReceiptsAnswer::LastTwice,
         BlockReceiptsAnswer::FirstWithoutLogs,
         BlockReceiptsAnswer::Refused(-32601, "the method eth_getBlockReceipts does not exist"),
     ] {
