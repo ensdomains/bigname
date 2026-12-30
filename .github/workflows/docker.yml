@@ -26,9 +26,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      # workflow_run never fires for tags, so the tagged commit's own CI result
-      # is read here rather than rebuilding CI's gates in this job.
-      - name: Require a released commit on main or a release branch with green CI
+      # workflow_run never fires for tags, so CI results are read here rather
+      # than rebuilding CI's gates in this job. Pushes to main and release/**
+      # and merge queue runs skip the API, phase-runner and e2e suites, so their
+      # success is not enough. Only pull requests and pushes to ci/** run every
+      # suite, and a pull request's head is another commit than its squash, so
+      # runs are matched by tree.
+      - name: Require a released commit on main or a release branch with a green full CI run
         id: commit
         shell: bash
         env:
@@ -48,22 +52,36 @@ jobs:
             echo "::error::tag $TAG points at $sha, which is not on main or a release/* branch"
             exit 1
           fi
-          # A tag pushed right after a merge can race main's own CI run.
+          tree="$(git rev-parse "$sha^{tree}")"
+          full_suite_runs() {
+            local heads head
+            heads="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$sha/pulls?per_page=100" --jq '.[].head.sha')" || return 1
+            for head in "$sha" $heads; do
+              gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$head&per_page=100" \
+                --jq '.workflow_runs[]
+                  | select(.event == "pull_request" or (.event == "push" and ((.head_branch // "") | startswith("ci/"))))
+                  | {tree: .head_commit.tree_id, status, conclusion, url: .html_url}' || return 1
+            done
+          }
+          # A run still in progress and a failed query are retried until the deadline.
           deadline=$((SECONDS + 3600))
-          # An empty listing or a failed query is retried until the deadline.
           while :; do
-            if runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&per_page=100" \
-              --jq '[.workflow_runs[] | {status, conclusion}]')"; then
-              if jq -e 'any(.[]; .conclusion == "success")' <<<"$runs" >/dev/null; then
+            if runs="$(full_suite_runs)"; then
+              matching="$(jq -c --arg tree "$tree" 'select(.tree == $tree)' <<<"$runs")"
+              passed="$(jq -rs 'map(select(.conclusion == "success"))[0].url // empty' <<<"$matching")"
+              if [[ -n "$passed" ]]; then
+                echo "tree $tree passed the full suite in $passed"
                 break
               fi
-              if ! jq -e 'length == 0 or any(.[]; .status != "completed")' <<<"$runs" >/dev/null; then
-                echo "::error::no successful CI run for $sha"
+              if ! jq -es 'any(.[]; .status != "completed")' <<<"$matching" >/dev/null; then
+                echo "::error::no full CI run passed on tree $tree of $sha. Push $sha to a ci/ branch, wait for its run to pass, then rerun this job."
+                echo "Full CI runs found for $sha and its pull requests:"
+                jq -r '"tree \(.tree) \(.conclusion) \(.url)"' <<<"$runs"
                 exit 1
               fi
             fi
             if ((SECONDS >= deadline)); then
-              echo "::error::no successful CI run for $sha"
+              echo "::error::no full CI run passed on tree $tree of $sha before the deadline"
               exit 1
             fi
             sleep 30

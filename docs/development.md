@@ -69,13 +69,30 @@ The main-branch follow-up still uploads the site and refreshes the shared Cargo
 and shutdown-image caches. A cache miss can compile dependencies or build an
 image, but does not execute the tests again. These caches must be saved on
 `main` so later pull requests can restore them. Docker images are published
-only from `v*` release tags on `main` commits whose CI passed, not from this
-push workflow. Revisit this event split if mandatory queue
+only from `v*` release tags, not from this push workflow
+([Release tags](#release-tags)). Revisit this event split if mandatory queue
 use or any required validation gate is removed.
 
 `scripts/test-container-shutdown --build-only` builds the image and exports its
 cache without running the shutdown scenario. CI uses this only to refresh a
 missing main-branch cache after the required queue validation.
+
+## Release tags
+
+`.github/workflows/docker.yml` publishes an image for a `v*` tag only when both
+hold:
+
+- The tagged commit is on `main` or on a `release/` branch.
+- A full CI run passed on the same source tree as the tagged commit. A full run
+  is a pull request's run or a push to a `ci/` branch. Pushes to `main` or
+  `release/` and merge queue runs do not count, because they skip suites.
+
+A squash commit has the same tree as its pull request's head when that head
+already contained the commit it was merged onto. When it did not, no full run
+exists for the tagged tree, and the job fails and names the tree. Push the
+commit to a `ci/` branch, wait for its run to pass, then rerun the failed job.
+A tag pushed while the full run is still in progress waits up to an hour for
+it.
 
 ## CI without a pull request
 
