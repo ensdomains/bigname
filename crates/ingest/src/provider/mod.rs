@@ -12,6 +12,7 @@ use tokio::sync::Semaphore;
 
 use crate::IngestConfig;
 
+mod block_receipt_logs;
 mod bloom;
 mod chain_check;
 #[cfg(test)]
@@ -28,6 +29,8 @@ mod request_tests;
 mod reth_db;
 mod rpc;
 #[cfg(test)]
+mod smaller_log_read_tests;
+#[cfg(test)]
 mod tuning_tests;
 mod types;
 
@@ -41,6 +44,7 @@ pub use types::{
     Block, BlockBundle, HeadSnapshot, Log, Receipt, ResolvedBlock, Transaction, TransactionPayload,
 };
 
+pub(crate) use block_receipt_logs::BlockLogsUnread;
 use chain_check::{ChainGuard, chain_mismatch_in};
 use counters::SourceCounters;
 use http_client::RecoveringHttpClient;
@@ -108,6 +112,14 @@ impl JsonRpcProvider {
     fn with_chain_check_every(mut self, expected: ExpectedRpcChain, interval: Duration) -> Self {
         self.chain_guard = Some(Arc::new(ChainGuard::new(expected, interval)));
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_request_timeout(self, timeout: Duration) -> Result<Self> {
+        Ok(Self {
+            client: RecoveringHttpClient::new(CONNECT_TIMEOUT, timeout)?,
+            ..self
+        })
     }
 
     pub(super) fn request_attempts(&self) -> usize {

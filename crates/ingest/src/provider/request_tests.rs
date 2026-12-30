@@ -300,6 +300,26 @@ async fn a_connection_closed_before_the_response_is_retried() -> Result<()> {
     Ok(())
 }
 
+/// A narrower block range does not help while the chain check gets no answer either.
+#[tokio::test]
+async fn a_chain_check_that_times_out_is_not_a_timed_out_answer() -> Result<()> {
+    let node = serve(&[Reply::Complete("504 Gateway Timeout", "")]).await?;
+    let error = node.provider.heads().await.expect_err("no answer");
+    assert!(request::answer_timed_out(&error), "{error:#}");
+    let guarded = node
+        .provider
+        .clone()
+        .with_chain_check(ExpectedRpcChain::new(
+            "ethereum-mainnet",
+            "primary",
+            RpcChainCheck::Full,
+        )?);
+    let error = guarded.ensure_chain().await.expect_err("no answer");
+    assert!(is_retryable(&error), "{error:#}");
+    assert!(!request::answer_timed_out(&error), "{error:#}");
+    Ok(())
+}
+
 #[test]
 fn a_chain_mismatch_is_a_configuration_error_whatever_its_text() {
     let error = anyhow::Error::new(RpcChainMismatch {

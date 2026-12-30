@@ -8,9 +8,9 @@ use crate::{
     IngestConfig,
     engine::prefetch::RangeLogCache,
     test_chain::{
-        CUT_BODIES, NOISE_ADDRESS, NOISE_TOPIC, Tamper, TestBlock, TestChain, TestLog,
-        TestTransaction, WATCHED_ADDRESS, WATCHED_TOPIC, WIDEST_FILTER_POSITION, hash_of, serve,
-        serve_with_config,
+        BLOCK_RECEIPTS, BlockReceiptsAnswer, CUT_BODIES, NOISE_ADDRESS, NOISE_TOPIC, TIMED_OUT,
+        Tamper, TestBlock, TestChain, TestLog, TestTransaction, Timeout, WATCHED_ADDRESS,
+        WATCHED_TOPIC, WIDEST_FILTER_POSITION, hash_of, serve, serve_with_config,
     },
 };
 
@@ -159,6 +159,123 @@ async fn a_cut_prefetch_no_wider_than_the_window_is_not_read_again() -> Result<(
             .contains("failed to prefetch selected chain logs"),
         "{error}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_block_that_cannot_be_read_does_not_hold_the_windows_before_it() -> Result<()> {
+    // The prefetch reaches a block with 200 watched logs, 43 blocks after the window.
+    let dense = FIRST + 299;
+    let mut chain = TestChain::synthetic(FIRST, 300, 4);
+    chain.blocks[299].transactions[0]
+        .logs
+        .extend((1..=200).map(|log_index| TestLog {
+            log_index,
+            address: WATCHED_ADDRESS.to_owned(),
+            topics: vec![WATCHED_TOPIC.to_owned()],
+            data: "0x00".to_owned(),
+        }));
+    let filter = filter(FIRST + 255);
+    let good = serve(chain.clone(), Tamper::None).await?;
+    let clean = WindowReader {
+        provider: &Arc::new(good.provider),
+        coinbase: None,
+        prefetch: None,
+        filter: &filter,
+    }
+    .fetch(FIRST, FIRST + 255)
+    .await?;
+    for tamper in [
+        Tamper::LogCap {
+            logs: 150,
+            refusal: (-32602, "query exceeds max results 20000"),
+            receipts: BlockReceiptsAnswer::Refused(-32000, "temporarily unavailable"),
+        },
+        Tamper::SlowBlock {
+            block: dense,
+            timeout: Timeout::Http("504 Gateway Timeout"),
+        },
+    ] {
+        let node = serve(chain.clone(), tamper).await?;
+        let cache = Mutex::new(RangeLogCache::default());
+        let prefetch = Prefetcher::new(&cache, "provider".into(), dense);
+        let actual = WindowReader {
+            provider: &Arc::new(node.provider),
+            coinbase: None,
+            prefetch: Some(&prefetch),
+            filter: &filter,
+        }
+        .fetch(FIRST, FIRST + 255)
+        .await?;
+        assert_eq!(actual.facts.blocks, clean.facts.blocks, "{tamper:?}");
+        assert_eq!(actual.facts.logs, clean.facts.logs, "{tamper:?}");
+        assert!(cache.lock().await.is_empty(), "{tamper:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_prefetch_that_fails_at_a_block_of_the_window_is_not_followed_by_a_window_read()
+-> Result<()> {
+    let slow = Tamper::SlowRanges {
+        blocks: 0,
+        timeout: Timeout::SilentBody,
+    };
+    let node = serve(TestChain::synthetic(FIRST, 8, 4), slow).await?;
+    let ChainProvider::JsonRpc(provider) = node.provider else {
+        unreachable!("the test endpoint is a JSON-RPC provider")
+    };
+    let provider = Arc::new(ChainProvider::JsonRpc(
+        provider.with_request_timeout(Duration::from_millis(300))?,
+    ));
+    let resolved = provider
+        .resolve(&(FIRST..FIRST + 4).collect::<Vec<_>>())
+        .await?;
+    let cache = Mutex::new(RangeLogCache::default());
+    let prefetch = Prefetcher::new(&cache, "provider".into(), FIRST + 7);
+    let filter = filter(FIRST + 3);
+    let error = prefetch
+        .logs(&provider, &resolved, &filter.queries()[0], FIRST, FIRST + 3)
+        .await
+        .expect_err("no range is answered");
+    assert_eq!(error.kind(), ErrorKind::Transient, "{error}");
+    assert_eq!(
+        node.counts.get(TIMED_OUT),
+        8,
+        "8, 4 and 2 blocks once each, then five attempts on the first block"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_window_whose_blocks_are_each_over_the_log_cap_stores_the_same_facts() -> Result<()> {
+    let chain = TestChain::synthetic(FIRST, 4, 2);
+    let tamper = Tamper::LogCap {
+        logs: 1,
+        refusal: (-32602, "query exceeds max results 20000"),
+        receipts: BlockReceiptsAnswer::Complete,
+    };
+    let filter = filter(FIRST + 3);
+    let mut facts = Vec::new();
+    for tamper in [tamper, Tamper::None] {
+        let node = serve(chain.clone(), tamper).await?;
+        let window = WindowReader {
+            provider: &Arc::new(node.provider),
+            coinbase: None,
+            prefetch: None,
+            filter: &filter,
+        }
+        .fetch(FIRST, FIRST + 3)
+        .await?;
+        facts.push(window.facts);
+        let receipts = if tamper == Tamper::None { 0 } else { 2 };
+        assert_eq!(node.counts.get(BLOCK_RECEIPTS), receipts);
+    }
+    assert_eq!(facts[0].blocks, facts[1].blocks);
+    assert_eq!(facts[0].transactions, facts[1].transactions);
+    assert_eq!(facts[0].receipts, facts[1].receipts);
+    assert_eq!(facts[0].logs, facts[1].logs);
+    assert_eq!(facts[1].logs.len(), 6);
     Ok(())
 }
 

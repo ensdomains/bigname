@@ -182,6 +182,37 @@ async fn persistent_filter_position_cap_restarts_ingest_instead_of_stopping_the_
     scratch.cleanup().await
 }
 
+/// A provider that never lists block 1's logs, because they are too many for one answer, must not
+/// stop the chain. Ingest reads them from the block's receipts and stores the same rows.
+#[tokio::test]
+async fn a_block_over_the_providers_log_cap_does_not_stop_ingest() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_ingest_log_cap").await?;
+    let chain_id = "ethereum-mainnet";
+    seed_watch_set(scratch.pool(), chain_id).await?;
+    let (endpoint, server) = spawn_log_cap_rpc().await?;
+    let chain = ChainConfig::new(
+        chain_id,
+        vec![SourceConfig::new(
+            chain_id,
+            "rpc",
+            "drpc",
+            SeedBasis::EthereumHead,
+            0,
+            endpoint,
+        )?],
+        false,
+    )?;
+    let runner = production_ingest_runner(scratch.runner(), "log-cap")?;
+    run_until_ingest_handoff(runner, chain, scratch.pool(), BLOCK_1).await?;
+    server.abort();
+    let logs: i64 = sqlx::query_scalar("SELECT count(*) FROM raw_logs WHERE chain_id = $1")
+        .bind(chain_id)
+        .fetch_one(scratch.pool())
+        .await?;
+    assert_eq!(logs, 2);
+    scratch.cleanup().await
+}
+
 /// A Sepolia source that starts above the finalized block must not store blocks the head
 /// publication cannot reach.
 ///
@@ -5508,6 +5539,53 @@ async fn filter_cap_rpc(
     match request.as_array() {
         Some(requests) => Json(Value::Array(requests.iter().map(respond).collect())),
         None => Json(respond(&request)),
+    }
+}
+
+/// [`spawn_rpc`]'s chain, whose range log queries refuse block 1 as too many logs, alone or not.
+async fn spawn_log_cap_rpc() -> Result<(String, tokio::task::JoinHandle<()>)> {
+    async fn answer(Json(request): Json<Value>) -> Json<Value> {
+        Json(match request.as_array() {
+            Some(requests) => requests.iter().map(log_cap_rpc_response).collect(),
+            None => log_cap_rpc_response(&request),
+        })
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/", post(answer)))
+            .await
+            .expect("log-cap test RPC server");
+    });
+    Ok((format!("http://{address}/"), server))
+}
+
+fn log_cap_rpc_response(request: &Value) -> Value {
+    let id = &request["id"];
+    let last = rpc_quantity(request.pointer("/params/0/toBlock"));
+    if request["method"] == "eth_getLogs" && last == Some(0) {
+        json!({"jsonrpc": "2.0", "id": id, "result": []})
+    } else if request["method"] == "eth_getLogs" && last.is_some() {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": -32602, "message": "query exceeds max results 20000"}
+        })
+    } else if request["method"] == "eth_getBlockReceipts" && request["params"][0] == "0x1" {
+        let call = json!({
+            "id": id,
+            "method": "eth_getTransactionReceipt",
+            "params": [TRANSACTION]
+        });
+        let header = json!({"id": id, "method": "eth_getBlockByNumber", "params": ["0x1", false]});
+        let mut answer = rpc_response(&call, true, false);
+        // The block has one transaction, so its receipt has the header's bloom.
+        answer["result"]["logsBloom"] =
+            rpc_response(&header, true, false)["result"]["logsBloom"].take();
+        answer["result"] = json!([answer["result"]]);
+        answer
+    } else {
+        rpc_response(request, true, false)
     }
 }
 

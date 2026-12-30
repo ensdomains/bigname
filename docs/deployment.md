@@ -7888,3 +7888,40 @@ stayed up with no chain running until someone restarted it.
 - It adds no schema-migration, index, table, manifest or setting. The manifest-authority
   fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
 - The change ships as an image swap.
+
+## A block over the provider's log cap no longer stops Ingest
+
+Before this build, Ingest stopped for good at a block with more logs than the provider returns in
+one `eth_getLogs` answer. A log read that timed out was asked for again at the same block range,
+so Ingest never got past a range the provider could not answer in time.
+
+- A block that is refused for too many logs is now read with `eth_getBlockReceipts`, and Ingest filters
+  the logs itself. Each such read logs `provider refused the logs of one block; reading its
+  receipts` at `WARN`, with the block number. It also reads
+  the block's header, which has to show that the receipts hold every log of the block
+  ([chain intake](chain-intake.md#remote-fetch-and-stored-fact-cross-checks)).
+- A provider without `eth_getBlockReceipts`, or without the block's receipts, still stops the
+  chain there with the same error text as before. A warning before it says why the receipts could
+  not be read.
+- When the receipt read fails with a transient error, such as an outage, the phase restarts
+  without limit. Such a chain stopped before. Both builds store the windows before that block.
+  This one is slower there, since every window whose read ahead reaches the block tries the
+  receipts again. A read ahead covers 10,000 blocks. That is about 40 windows with the default
+  batch of 256 blocks, and more with a smaller one.
+- A log read over more than one block that times out is halved at once. It logs `range log query
+  timed out; asking for narrower block ranges` at `WARN`, with the range. Many of these mean that
+  the provider is slow for wide ranges.
+- When a provider times out on log reads of any width and still answers other calls, one log read
+  takes longer to fail, since each narrower range times out first. That is about 15 minutes for a
+  10,000-block range at the 45-second request timeout. It was about 4, or 8 when the timeouts came
+  while the body was read. `BignamePhaseFailed` can page that much later.
+- The runner refreshes a phase's heartbeat only between batches, and halving makes one batch
+  longer. So `BignamePhaseRunnerHeartbeatStale` can page first, after 17 minutes by default. It can
+  also page for a batch that is healthy but slow. A provider that answers only about 80 blocks at
+  a time, in 10 seconds each, needs about 26 minutes for a 10,000-block range. Such a range failed
+  before. The `range log query timed out` warnings tell this apart from a runner that hangs.
+- Live and Verify use the same log reads and change the same way.
+- Neither content hash rotates and no redo is needed.
+- It adds no schema-migration, index, table, manifest or setting. The manifest-authority
+  fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
+- The change ships as an image swap.
