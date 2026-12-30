@@ -10,6 +10,9 @@
 //! | 2..=2 | below the range |
 //! | 0..=2 | inside the range |
 //! | 0..=0 | above the range |
+//!
+//! `a_rewind_over_an_interrupted_recompute_is_filled_by_live` covers a stamp that ends above the
+//! published head.
 
 use super::redo_overtaken_by_reorg::{
     Publish, TIP, chain_settled_by_supervisor_start, fork_hash, run_supervisor_once,
@@ -150,6 +153,20 @@ async fn interpret_marker(scratch: &ScratchDatabase, chain_id: &str) -> Result<M
     .await?)
 }
 
+async fn assert_healed(scratch: &ScratchDatabase, chain_id: &str, row: &str) -> Result<()> {
+    let unhealed: Vec<String> = sqlx::query_scalar(
+        "SELECT phase_name FROM chain_phase_state
+         WHERE chain_id = $1 AND phase_name IN ('interpret', 'project', 'verify')
+           AND (phase_status <> 'completed' OR redo_in_progress OR current_block_hash <> $2)",
+    )
+    .bind(chain_id)
+    .bind(fork_hash(chain_id, TIP))
+    .fetch_all(scratch.pool())
+    .await?;
+    assert_eq!(unhealed, Vec::<String>::new(), "{row}");
+    Ok(())
+}
+
 async fn assert_replaced_blocks_are_derived_again(
     row: &str,
     range: BlockRange,
@@ -228,16 +245,7 @@ async fn assert_replaced_blocks_are_derived_again(
         return scratch.cleanup().await;
     }
     run_supervisor_once(&scratch, chain_id).await?;
-    let unhealed: Vec<String> = sqlx::query_scalar(
-        "SELECT phase_name FROM chain_phase_state
-         WHERE chain_id = $1 AND phase_name IN ('interpret', 'project', 'verify')
-           AND (phase_status <> 'completed' OR redo_in_progress OR current_block_hash <> $2)",
-    )
-    .bind(chain_id)
-    .bind(fork_hash(chain_id, TIP))
-    .fetch_all(scratch.pool())
-    .await?;
-    assert_eq!(unhealed, Vec::<String>::new(), "{row}");
+    assert_healed(&scratch, chain_id, row).await?;
     scratch.cleanup().await
 }
 
@@ -277,4 +285,124 @@ async fn a_fork_during_a_recompute_batch_beside_a_project_redo_keeps_the_repair(
 async fn a_fork_after_the_last_recompute_progress_beside_a_project_redo_keeps_the_repair()
 -> Result<()> {
     assert_every_range("progress-project", Publish::AfterProgress, true).await
+}
+
+/// A rewind leaves the stamped range ending above the published head, where a rerun is refused.
+/// Only Live can fetch the missing block, so the stamp must let a supervisor start run it, whatever
+/// text the interrupted recomputation left on the row.
+#[tokio::test]
+async fn a_rewind_over_an_interrupted_recompute_is_filled_by_live() -> Result<()> {
+    for (row, left_text) in [
+        ("killed", None),
+        ("failed", Some("recompute interrupted")),
+        (
+            "killed-rerun",
+            Some("required downstream redo active: an earlier reorg"),
+        ),
+    ] {
+        let chain_id = format!("rewind-recompute-{row}");
+        let chain_id = chain_id.as_str();
+        let scratch = chain_settled_by_supervisor_start(chain_id).await?;
+        let interpret = Arc::new(FunctionPhase {
+            name: PhaseName::Interpret,
+            handler: Arc::new(|_| Err(RunnerError::data_integrity("recompute interrupted"))),
+        });
+        runner(
+            scratch.runner(),
+            phase_set_replacing(PhaseName::Interpret, interpret)?,
+            available_capacity(),
+            "rewind-recompute-interrupted",
+        )?
+        .redo(
+            &chain(chain_id)?,
+            RedoPhase::RecomputeFlags,
+            BlockRange::new(0, 0)?,
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("the recomputation is interrupted");
+        sqlx::query(
+            "UPDATE chain_phase_state SET last_error = $2
+             WHERE chain_id = $1 AND phase_name = 'interpret'",
+        )
+        .bind(chain_id)
+        .bind(left_text)
+        .execute(scratch.pool())
+        .await?;
+
+        phase_runner::rewind::rewind_to_ancestor(
+            &scratch.runner(),
+            chain_id,
+            BlockMarker::new(TIP - 1, format!("{chain_id}-block-{}", TIP - 1))?,
+        )
+        .await?;
+        let merged = BlockRange::new(0, TIP)?;
+        let unreadable = recompute(&scratch, chain_id, merged, Publish::Never)
+            .await?
+            .expect_err("the range end is above the published head");
+        assert!(
+            unreadable.to_string().contains("is not readable"),
+            "{row}: {unreadable}"
+        );
+
+        let live = Arc::new(LivePublishingFork {
+            pool: scratch.pool().clone(),
+            chain_id: chain_id.to_owned(),
+        });
+        let refused = runner(
+            scratch.runner(),
+            phase_set_replacing(PhaseName::Live, live)?,
+            available_capacity(),
+            "rewind-recompute-live",
+        )?
+        .run_chain(&chain(chain_id)?, CancellationToken::new())
+        .await
+        .expect_err("the start waits for the recomputation once Live has fetched the block");
+        assert!(
+            refused.to_string().contains(&format!(
+                "rerun `phase-runner redo --chain {chain_id} --phase recompute-flags \
+                 --from-block 0 --to-block {TIP}`"
+            )),
+            "{row}: {refused}"
+        );
+
+        recompute(&scratch, chain_id, merged, Publish::Never).await??;
+        run_supervisor_once(&scratch, chain_id).await?;
+        assert_healed(&scratch, chain_id, row).await?;
+        scratch.cleanup().await?;
+    }
+    Ok(())
+}
+
+/// A Live phase that fetches the competing fork and publishes it.
+struct LivePublishingFork {
+    pool: sqlx::PgPool,
+    chain_id: String,
+}
+
+impl Phase for LivePublishingFork {
+    fn name(&self) -> PhaseName {
+        PhaseName::Live
+    }
+
+    fn run_batch(&self, _context: PhaseContext) -> PhaseFuture<'_> {
+        Box::pin(async move {
+            let tip = BlockMarker::new(TIP, fork_hash(&self.chain_id, TIP))?;
+            publish_heads(
+                &self.pool,
+                &self.chain_id,
+                &HeadMarkers {
+                    latest: tip.clone(),
+                    safe: None,
+                    finalized: None,
+                },
+            )
+            .await?;
+            Ok(PhaseBatchOutcome::Complete(PhaseProgress {
+                current: Some(tip.clone()),
+                target: Some(tip),
+                ..PhaseProgress::default()
+            }))
+        })
+    }
 }
