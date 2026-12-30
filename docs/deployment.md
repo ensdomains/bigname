@@ -7846,3 +7846,45 @@ no chain running, and the head stayed where it was until someone restarted the r
 - It adds no schema-migration, index, table, manifest or setting. The manifest-authority
   fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
 - The change ships as an image swap.
+
+## A newest block the provider leaves out no longer stops the chain
+
+Before this build, a provider that announced a head and then answered a read of that block by
+number with nothing could stop the chain. A gateway whose nodes are not equally far gives such
+an answer, above all right after a reorganization, when one node has dropped the old block and
+does not have the new one yet. One such answer was enough in two reads: Live's walk from the
+published head back to a block the provider still holds, and Ingest's read of its target block
+at the start of a batch. In the window reads of both phases it took three in a row. The runner
+stayed up with no chain running until someone restarted it.
+
+- A missing block above the finalized head is now transient. The runner restarts the phase with
+  its usual backoff, without limit, and each attempt reads the provider's heads again. Each
+  restart logs `phase failed with a retryable error` at `WARN`. The logged error text is
+  unchanged, such as `failed to walk live head ancestry 101..=164: provider omitted block 164`.
+- While the answer does not change, the phase row alternates between `running` and `failed`, so
+  `BignamePhaseFailed` pages as it does for any other transient error that lasts.
+- The finalized head is the provider's own, or in Live's walk the published one when that is
+  higher. A missing finalized block is lost history and still stops the chain, also when it was
+  finalized while bigname was down.
+- Ingest also starts over from fresh heads when a reorganization replaces its target block
+  between its two reads of it. Before, the batch ended on two different hashes for that block
+  and stopped the chain with `cannot complete with different current and target hashes`. The
+  retry logs `ingest target block 164 changed while its window loaded`. A reorganization that
+  also replaces a block from an earlier batch still stops the chain, now with `lineage gap for
+  chain`. So does a finalized target that changes, and a target read first without a valid hash
+  and then with one.
+- A JSON-RPC answer with neither a result nor an error is now malformed for every call that
+  Ingest, Live and Verify make, and a data-integrity error. Before, it counted as `null`, so a
+  receipt, a transaction or a header without a result was retried without limit. An explicit
+  `null` keeps its meaning. A batch with such an answer is sent again as single calls first, so
+  one bad answer among good ones recovers.
+- A chain check answered that way no longer counts as the wrong chain. It is a failed phase and
+  pages as `BignamePhaseFailed`, without `BignamePhaseRunnerRpcChainMismatch`.
+- A missing block means the same as before to an Ingest redo, Verify and the direct reader of a
+  local node's database. When it is missing where they first read it, that is a data-integrity
+  error, finalized or not.
+- Neither content hash rotates. The change is in Ingest's and Live's provider reads, which are
+  inputs of neither. No redo is needed.
+- It adds no schema-migration, index, table, manifest or setting. The manifest-authority
+  fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
+- The change ships as an image swap.

@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
+use alloy_primitives::B256;
 use sqlx::PgPool;
 use tokio::sync::Mutex;
 
@@ -211,7 +212,9 @@ impl Engine {
             let resolver = self
                 .resolver(&request.chain_id, source, &request.sources)
                 .await?;
-            let target = resolve_marker(&resolver, target_number).await?;
+            let target = resolve_marker(&resolver, target_number)
+                .await
+                .map_err(|error| error.retry_omitted_above(finalized))?;
             states.push(NormalSourceState {
                 source,
                 next: cursor.map_or(source.start_block, |cursor| cursor.next_block),
@@ -249,7 +252,16 @@ impl Engine {
                     to,
                     prefetch_ceiling,
                 )
-                .await?;
+                .await
+                .map_err(|error| error.retry_omitted_above(finalized))?;
+            // The window read the target again. Another block there, above the finalized head, is a
+            // reorganization. Any other difference is left to the completion check.
+            if to > finalized && is_another_block(&state.target, &result.marker) {
+                return Err(IngestError::transient(format!(
+                    "ingest target block {to} changed while its window loaded: {} became {}",
+                    state.target.hash, result.marker.hash
+                )));
+            }
             state.current = Some(result.marker);
             state.next = to.saturating_add(1);
             written_bytes = result.estimated_write_bytes;
@@ -555,6 +567,12 @@ struct NormalSourceState<'a> {
     next: i64,
     current: Option<Marker>,
     target: Marker,
+}
+
+/// Whether two reads of one height found two blocks. A malformed hash names no block.
+fn is_another_block(first: &Marker, second: &Marker) -> bool {
+    let hashes = (first.hash.parse::<B256>(), second.hash.parse::<B256>());
+    first.number == second.number && matches!(hashes, (Ok(first), Ok(second)) if first != second)
 }
 
 async fn resolve_marker(provider: &ChainProvider, number: i64) -> Result<Marker> {

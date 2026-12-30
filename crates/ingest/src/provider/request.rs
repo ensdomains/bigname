@@ -258,8 +258,11 @@ fn response_result(response: &Value, method: &str) -> Result<Option<Value>> {
         }
         .into());
     }
-    let result = response.get("result").cloned().unwrap_or(Value::Null);
-    Ok((!result.is_null()).then_some(result))
+    // `null` is an answer, "the node does not have this". No result at all is a malformed one.
+    let result = response
+        .get("result")
+        .with_context(|| format!("provider returned neither a result nor an error for {method}"))?;
+    Ok((!result.is_null()).then(|| result.clone()))
 }
 
 pub(super) fn retryable(error: &anyhow::Error) -> bool {

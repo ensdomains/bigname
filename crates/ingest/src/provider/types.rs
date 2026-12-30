@@ -31,6 +31,18 @@ pub struct ResolvedBlock {
     pub hash: String,
 }
 
+/// A block the provider answered `null` for when asked by number.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OmittedBlock(pub(crate) i64);
+
+impl std::fmt::Display for OmittedBlock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "provider omitted block {}", self.0)
+    }
+}
+
+impl std::error::Error for OmittedBlock {}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct Transaction {
     pub hash: String,

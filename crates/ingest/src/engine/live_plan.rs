@@ -63,12 +63,13 @@ pub async fn plan_live_continuation(
         .heads()
         .await
         .map_err(|error| provider_error("failed to fetch live target heads", error))?;
-    require_checkpoint_heads(&snapshot, "live")?;
+    let node_finalized = require_checkpoint_heads(&snapshot, "live")?;
     let node_head = Marker {
         number: snapshot.latest.number,
         hash: snapshot.latest.hash,
     };
-    let (_, ancestor) = published_ancestor(pool, chain_id, provider, &node_head).await?;
+    let (_, ancestor) =
+        published_ancestor(pool, chain_id, provider, &node_head, node_finalized).await?;
     Ok(LiveContinuation {
         ancestor: ancestor.unwrap_or_else(|| node_head.clone()),
         node_head,
@@ -85,19 +86,19 @@ pub async fn admit_ingest_checkpoint_heads(provider: &VerificationProvider) -> R
         .heads()
         .await
         .map_err(|error| provider_error("failed to fetch ingest target heads", error))?;
-    require_checkpoint_heads(&snapshot, "ingest")
+    require_checkpoint_heads(&snapshot, "ingest").map(drop)
 }
 
 /// Normal Ingest and live follow both publish safe and finalized heads with every block they
 /// load, so a node that reports neither can serve neither. `work` names the batch in the
-/// error the way that batch reports it.
-pub(super) fn require_checkpoint_heads(snapshot: &HeadSnapshot, work: &str) -> Result<()> {
-    if snapshot.safe.is_none() || snapshot.finalized.is_none() {
-        return Err(IngestError::data_integrity(format!(
+/// error the way that batch reports it. Returns the number of the finalized head.
+pub(super) fn require_checkpoint_heads(snapshot: &HeadSnapshot, work: &str) -> Result<i64> {
+    match (&snapshot.safe, &snapshot.finalized) {
+        (Some(_), Some(finalized)) => Ok(finalized.number),
+        _ => Err(IngestError::data_integrity(format!(
             "{work} provider must report safe and finalized checkpoint heads"
-        )));
+        ))),
     }
-    Ok(())
 }
 
 /// The published head and the block live follow extends from, or `None` for the block when
@@ -107,6 +108,7 @@ pub(super) async fn published_ancestor(
     chain_id: &str,
     provider: &ChainProvider,
     node_latest: &Marker,
+    node_finalized: i64,
 ) -> Result<(PublishedHead, Option<Marker>)> {
     let published = load_published_head(pool, chain_id).await?.ok_or_else(|| {
         IngestError::data_integrity(format!(
@@ -130,6 +132,7 @@ pub(super) async fn published_ancestor(
         provider,
         published.latest.number.min(node_latest.number),
         floor,
+        node_finalized,
     )
     .await?;
     if let Some(finalized) = &published.finalized
@@ -149,6 +152,7 @@ async fn find_common_ancestor(
     provider: &ChainProvider,
     mut from: i64,
     floor: i64,
+    node_finalized: i64,
 ) -> Result<Marker> {
     if from < floor {
         return Err(IngestError::data_integrity(format!(
@@ -163,6 +167,7 @@ async fn find_common_ancestor(
                 &format!("failed to walk live head ancestry {chunk_floor}..={from}"),
                 error,
             )
+            .retry_omitted_above(floor.max(node_finalized))
         })?;
         let stored = load_readable_hashes(pool, chain_id, chunk_floor, from).await?;
         if let Some(block) = resolved

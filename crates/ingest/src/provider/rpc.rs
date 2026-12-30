@@ -10,8 +10,8 @@ use super::{
     log_filter_split::{FilterPart, merge_split_logs, split_filter},
     request::{BatchCall, backoff},
     types::{
-        Block, BlockBundle, BlockTag, HeadSnapshot, Log, Receipt, ResolvedBlock, Transaction,
-        TransactionPayload, block_number_parameter, hash_log_filter, range_log_filter,
+        Block, BlockBundle, BlockTag, HeadSnapshot, Log, OmittedBlock, Receipt, ResolvedBlock,
+        Transaction, TransactionPayload, block_number_parameter, hash_log_filter, range_log_filter,
     },
 };
 
@@ -96,7 +96,7 @@ impl JsonRpcProvider {
         let mut resolved = Vec::with_capacity(numbers.len());
         for (number, value) in numbers.iter().zip(self.parallel_batches(calls).await?) {
             let block = value
-                .with_context(|| format!("provider omitted block {number}"))
+                .ok_or_else(|| OmittedBlock(*number).into())
                 .and_then(Block::from_value)?;
             if block.number != *number {
                 bail!(

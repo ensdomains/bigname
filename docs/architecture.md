@@ -801,7 +801,8 @@ persistent disagreement remains a data-integrity failure. The retried class is
 every provider read failure that ingest does not already treat as transient,
 such as a complete response that is not valid JSON-RPC: a one-off bad answer
 recovers within the same window, and one that outlasts both retries is
-terminal. Each retry logs a warning with the window, attempt, and cause.
+terminal, unless it is a missing block above the finalized head (below). Each
+retry logs a warning with the window, attempt, and cause.
 Database writes, Coinbase SQL intake, and local reth reads are outside this
 recovery loop.
 
@@ -824,6 +825,27 @@ restarted, until the provider answers. They include Verify's range log read,
 a window-sized log read, a single call, and the head fetch. A block receipt
 lookup over 256 transactions is retried the same way. Other transient errors
 are retried only, without a fallback.
+
+A gateway can answer from nodes that are not equally far. A block at or below
+the head it announced can then be missing from its next answer, above all
+right after a reorganization. Above the finalized head, Ingest and Live treat
+that as transient: the runner restarts the phase, which reads the provider's
+heads again. The finalized head is the provider's own, or in Live's walk the
+published one when that is higher. So a block that was finalized while bigname
+was down counts as finalized. When the block read that resolves a window misses
+a finalized block, that is lost history and stays a data-integrity error. An
+Ingest redo, Verify and the direct reader of a local node's database treat any
+missing block there as a data-integrity error.
+
+Only `null` counts as a missing block. A JSON-RPC answer with neither a result
+nor an error is malformed, whatever the call, and is a data-integrity error.
+
+Ingest reads its target block once to fix the batch's end and again in the
+window that reaches it. When a reorganization replaces the target in between,
+and the target is above the finalized head, Ingest starts over from fresh heads
+the same way. When it also replaces a block that an earlier batch stored, the
+chain still stops, on the lineage gap between the two. It also still stops when
+the target was read first without a valid hash and then with one.
 
 The phase runner persists exact per-source and per-phase block-hash cursors.
 Historical work is an explicit finite `ingest`, `interpret`, `project`, or
@@ -1784,8 +1806,9 @@ retryable snapshot change, not a terminal lineage failure.
 The required header fetch also rechecks every initially resolved height after
 the range-log queries. A changed hash or a now-missing height invalidates the
 window before facts are stored; Live retries from fresh provider heads.
-Missing blocks during initial resolution and malformed headers retain their
-existing data-integrity classification.
+A height above the finalized head that is already missing during initial
+resolution is retried the same way. A missing finalized block and a malformed
+header keep their data-integrity classification.
 
 The `phase-runner rewind` command is a thin head-publication operation. It takes
 the ingest, interpret, project, and live advisory locks so it cannot race a head

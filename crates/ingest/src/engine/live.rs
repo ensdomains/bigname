@@ -22,14 +22,20 @@ impl Engine {
             .heads()
             .await
             .map_err(|error| provider_error("failed to fetch live target heads", error))?;
-        require_checkpoint_heads(&snapshot, "live")?;
+        let node_finalized = require_checkpoint_heads(&snapshot, "live")?;
 
         let node_latest = Marker {
             number: snapshot.latest.number,
             hash: snapshot.latest.hash.clone(),
         };
-        let (published, common) =
-            published_ancestor(&self.pool, &request.chain_id, &provider, &node_latest).await?;
+        let (published, common) = published_ancestor(
+            &self.pool,
+            &request.chain_id,
+            &provider,
+            &node_latest,
+            node_finalized,
+        )
+        .await?;
         let Some(common) = common else {
             return Ok(LiveBatchOutcome {
                 caught_up: true,
@@ -60,7 +66,8 @@ impl Engine {
                     // prefetched range could be read before the reorg that changes it.
                     None,
                 )
-                .await?;
+                .await
+                .map_err(|error| error.retry_omitted_above(node_finalized))?;
             self.require_loaded_suffix_descends_from(&request.chain_id, &loaded.marker, &common)
                 .await?;
             (loaded.marker, loaded.estimated_write_bytes)
