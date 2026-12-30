@@ -208,6 +208,7 @@ pub use resolution_support::{
 pub use resolver::ResolverCurrentRow;
 pub use serving_pool::{
     IDLE_IN_TRANSACTION_MARGIN_MS, MAX_REQUEST_DEADLINE_MS, cancel_reads_on_drop,
+    end_transactions_left_open,
 };
 pub use snapshot_selection::{
     ChainPosition, ChainPositions, PROJECT_PUBLICATION_LAG_TOLERANCE_BLOCKS, SelectedSnapshot,

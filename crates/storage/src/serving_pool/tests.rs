@@ -367,7 +367,7 @@ async fn full_pool_with_every_connection_left_in_a_transaction_serves_every_read
     db.cleanup().await
 }
 
-/// The second line on its own: a pool without the acquire check, as every pool but the API's is.
+/// The second line on its own: a pool without the acquire check.
 #[tokio::test]
 async fn read_snapshot_pin_starts_again_once_after_a_transaction_left_open() -> Result<()> {
     let db = database("serving_pool_pin_retry").await?;

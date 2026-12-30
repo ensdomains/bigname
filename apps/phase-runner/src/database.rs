@@ -50,15 +50,16 @@ impl RunnerDatabase {
         // it. PostgreSQL cannot advance the database's `datfrozenxid` past that table while
         // the connection lives. sqlx's default `max_lifetime` of 30 minutes is the bound. Do
         // not set `max_lifetime(None)` on this pool.
-        let pool = PgPoolOptions::new()
-            .max_connections(maximum_connections.max(1))
-            .connect_with(connect_options.clone())
-            .await
-            .map_err(|error| {
-                RunnerError::transient(format!(
-                    "failed to connect phase-runner database pool: {error}"
-                ))
-            })?;
+        let pool = bigname_storage::end_transactions_left_open(
+            PgPoolOptions::new().max_connections(maximum_connections.max(1)),
+        )
+        .connect_with(connect_options.clone())
+        .await
+        .map_err(|error| {
+            RunnerError::transient(format!(
+                "failed to connect phase-runner database pool: {error}"
+            ))
+        })?;
         Ok(Self {
             pool,
             connect_options,
