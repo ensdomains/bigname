@@ -774,17 +774,26 @@ command could finish it:
   refuses to start beside it.
 
 The refusal leaves heads, lineage, cursors, and redo state unchanged and reports
-the ancestor, retained range, and redo command. Complete that redo with the
-configured sources before retrying the rewind; an interrupted one resumes from
-its retained checkpoint. This check does not depend on whether a checkpoint has
-already been saved or on the phase's lifecycle status. It does not repair state
-stranded by an earlier rewind. It does not cover an unfinished Project redo. A
-Verify redo needs no check. It ends at or below a finalized block, and a rewind
-below the safe block is refused.
+the ancestor, retained range, and redo command. The command names the
+invalidation token when the redo was begun with `--attest-watch-set-coverage`.
+Complete that redo with the configured sources before retrying the rewind; an
+interrupted one resumes from its retained checkpoint. This check does not depend
+on whether a checkpoint has already been saved or on the phase's lifecycle
+status. It does not repair state stranded by an earlier rewind. It does not cover
+an unfinished Project redo. A Verify redo needs no check. It ends at or below a
+finalized block, and a rewind below the safe block is refused.
 
-The rewind is accepted while a required Ingest redo is in progress, whatever
-Interpret holds, and while a required Interpret redo is pending. Live intake
-brings their ends back.
+A rewind below a block that Interpret has read leaves Interpret a required redo,
+and only Live fetches the blocks of that redo again. Live starts after Project
+has completed, or beside a pending required Project redo. The rewind records such
+a redo only on a Project that has reached the rewound blocks. So the rewind is
+also refused while Project has not completed and stands at or below the ancestor,
+as before Project's first run. Let the runner complete Project first.
+
+The rewind is accepted while a required Interpret redo is pending, unless Project
+keeps Live from starting in that way. It is accepted while a required Ingest redo
+is in progress, whatever Interpret and Project hold. Live intake brings the ends
+of both back.
 
 The rewind does not write raw facts or normalized events. An uncompleted
 required Ingest redo remains stamped if its end moves above the readable head.

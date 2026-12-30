@@ -1753,13 +1753,15 @@ identifying an exact stored readable ancestor. If rewind reports an interrupted
 Ingest or Interpret redo, leave the retained state intact. Complete the
 `phase-runner redo --chain <chain> --phase <ingest|interpret|recompute-flags>
 --from-block <retained-start> --to-block <retained-end>` command reported by the
-refusal, using the same configured sources and deployment profile. A retained
+refusal, using the same configured sources and deployment profile, and the
+`--attest-watch-set-coverage` token when the refusal names one. A retained
 checkpoint lets that redo resume without restarting the completed prefix.
 After it succeeds, retry the original rewind. Do not clear redo markers,
-edit cursors, or lower the range end to force it through. Required Ingest work
-and a pending required Interpret redo keep their documented
-[Live recovery path](../chain-intake.md#redo-and-rewind) when rewind moves their
-end above the readable head.
+edit cursors, or lower the range end to force it through. If rewind reports that
+Project has not completed, start the runner, let it complete Project, and retry.
+Required Ingest work and a pending required Interpret redo otherwise keep their
+documented [Live recovery path](../chain-intake.md#redo-and-rewind) when rewind
+moves their end above the readable head.
 
 Verification mismatches require
 the chain-scoped repair procedure in

@@ -1316,8 +1316,9 @@ head publication to orphan the suffix, clear affected divergence observations,
 and stamp downstream redo. It
 [refuses while an unfinished Ingest or Interpret redo](chain-intake.md#redo-and-rewind)
 would be left ending above the readable head, and prints the command that
-finishes that redo. If the rewind makes the end of an uncompleted
-required Ingest redo unreadable, the next supervised run first uses Live intake
+finishes that redo. It also refuses while Project has not completed and would
+keep Live from fetching the rewound blocks again. If the rewind makes the end of
+an uncompleted required Ingest redo unreadable, the next supervised run first uses Live intake
 to publish the winning suffix and then repeats the pending command prefix and
 source instruction. When
 finite Ingest was interrupted before it recorded a handoff, that recovery-only

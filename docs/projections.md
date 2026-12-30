@@ -2207,7 +2207,8 @@ displaced suffix orphaned through normal head publication, and stamps downstream
 redo. Before changing heads or lineage, it refuses to orphan the end of an
 unfinished Ingest or Interpret redo that
 [Live cannot bring back](chain-intake.md#redo-and-rewind). Complete the reported
-redo with configured sources before retrying.
+redo with configured sources before retrying. It also refuses while Project has
+not completed and would keep Live from starting.
 Historical API reads serve only when eligible projection materialization
 exists for the selected positions; they never overwrite newer current rows or
 fall forward to current state.

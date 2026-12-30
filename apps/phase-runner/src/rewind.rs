@@ -6,6 +6,7 @@ use crate::{
     heads::{BlockMarker, HeadMarkers, publish_heads},
     phase::{BlockRange, PhaseName},
     phase_lock::PhaseLock,
+    redo_manifest_audit::pending_generation,
     redo_stamp::{REQUIRED_REDO_PREFIX, owns_required_redo},
     transitions::redo_rerun_instruction,
 };
@@ -222,7 +223,8 @@ async fn require_rewind_preserves_interrupted_redo(
         let phase: PhaseName = row.phase_name.parse()?;
         let owner = row.last_error.as_deref().unwrap_or_default();
         // Required Ingest work can recover its readable suffix through Live intake, whatever
-        // Interpret holds. For a required Interpret redo, Live starts only while it is pending.
+        // Interpret and Project hold. For a required Interpret redo, Live starts only while it is
+        // pending.
         if phase == PhaseName::Ingest && owns_required_redo(owner) {
             return Ok(());
         }
@@ -242,12 +244,61 @@ async fn require_rewind_preserves_interrupted_redo(
         if end_after_rewind > ancestor {
             let instruction =
                 redo_rerun_instruction(chain_id, phase, row.redo_mode.as_deref(), Some(range));
+            let token = if phase == PhaseName::Interpret {
+                pending_generation(pool, chain_id).await?
+            } else {
+                None
+            };
+            let attestation = token
+                .map(|token| format!(" and --attest-watch-set-coverage {token}"))
+                .unwrap_or_default();
             return Err(RunnerError::data_integrity(format!(
                 "cannot rewind chain {chain_id} to ancestor block {ancestor}: interrupted {phase} \
-                 redo {from}..{to} would be left ending above the readable head; {instruction} to \
-                 complete it before rewinding"
+                 redo {from}..{to} would be left ending above the readable head; \
+                 {instruction}{attestation} to complete it before rewinding"
             )));
         }
+    }
+    require_live_can_start_after_rewind(pool, chain_id, ancestor).await
+}
+
+/// The rewind leaves Interpret a required redo when it has read past the ancestor, and only Live
+/// fetches those blocks again. Live starts beside a completed Project or one with a pending
+/// required redo, and the rewind records that redo only on a Project that has reached the rewound
+/// blocks.
+async fn require_live_can_start_after_rewind(
+    pool: &PgPool,
+    chain_id: &str,
+    ancestor: i64,
+) -> RunnerResult<()> {
+    let stranded: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1
+             FROM chain_phase_state interpret
+             JOIN chain_phase_state project
+               ON project.chain_id = interpret.chain_id AND project.phase_name = 'project'
+             WHERE interpret.chain_id = $1 AND interpret.phase_name = 'interpret'
+               AND GREATEST(interpret.redo_to_block_number, interpret.current_block_number) > $2
+               AND project.phase_status <> 'completed' AND NOT project.redo_in_progress
+               AND COALESCE(project.current_block_number <= $2, true)
+         )",
+    )
+    .bind(chain_id)
+    .bind(ancestor)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| {
+        RunnerError::database(
+            format!("failed to load the Project state before rewinding chain {chain_id}"),
+            error,
+        )
+    })?;
+    if stranded {
+        return Err(RunnerError::data_integrity(format!(
+            "cannot rewind chain {chain_id} to ancestor block {ancestor}: Interpret has read past \
+             it, and Live cannot fetch the blocks above it again before Project has completed; \
+             let the runner complete Project, stop it, then rewind"
+        )));
     }
     Ok(())
 }
