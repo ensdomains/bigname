@@ -7,7 +7,9 @@ use super::super::super::{
     resolver_source::ResolverSource,
     source,
 };
-use super::*;
+use super::{
+    record_key_plan_tests::RECORD_ARM_SQL, resolver_mode_plan_tests::RESOLVER_CONDITION, *,
+};
 
 /// The rows the plain statement returns for `filter`, in its order, unpaged.
 async fn plain_identities(pool: &PgPool, filter: &EventHistoryReadFilter) -> Result<Vec<String>> {
@@ -16,6 +18,10 @@ async fn plain_identities(pool: &PgPool, filter: &EventHistoryReadFilter) -> Res
     push_history_filters(&mut query, filter, true, ResolverSource::Condition);
     push_product_history_duplicate_filter(&mut query, filter, true);
     push_history_order(&mut query, filter.order);
+    ensure!(
+        !query.sql().contains(ARM_MARKER),
+        "the plain statement reads the resolver arms"
+    );
     Ok(query.build_query_scalar().fetch_all(pool).await?)
 }
 
@@ -153,6 +159,18 @@ const ARM_ORDER_FIXTURE: &str = r#"
 /// Only the pointer-set arm tests a `candidate` row's new resolver for equality.
 const ARM_MARKER: &str = "lower(candidate.after_state ->> 'resolver') = ";
 
+/// Whether the page itself reads arms. The handoff duplicate subquery reads the resolver arms too,
+/// so [`ARM_MARKER`] alone also matches a page on the plain source. Such a page carries the
+/// resolver condition. A page with a record key reads the record arms instead and keeps the
+/// condition.
+fn outer_page_takes_its_arms(sql: &str, filter: &EventHistoryReadFilter) -> bool {
+    if filter.record_key.is_some() {
+        sql.contains(RECORD_ARM_SQL)
+    } else {
+        sql.contains(ARM_MARKER) && !sql.contains(RESOLVER_CONDITION)
+    }
+}
+
 async fn full_summary(pool: &PgPool, filter: &EventHistoryReadFilter) -> Result<HistorySummary> {
     load_history_page(
         pool,
@@ -255,10 +273,15 @@ async fn arm_shape_requests_match_the_plain_statement() -> Result<()> {
                 let label = format!("{address} {name} {:?}", filter.order);
                 let mut probe = QueryBuilder::<Postgres>::new("");
                 push_history_page_query(&mut probe, &filter, true, None, false, 2);
-                if !probe.sql().contains(ARM_MARKER) {
-                    failures.push(format!("{label}: the request does not take the arms"));
+                if !outer_page_takes_its_arms(probe.sql(), &filter) {
+                    failures.push(format!("{label}: the outer page does not take its arms"));
                 }
-                let expected = plain_identities(pool, &filter).await?;
+                // The same request with `diagnostics` set falls outside the arm shape and reads
+                // the plain source with the resolver condition. With no selector, `diagnostics`
+                // changes nothing else, so its rows and summary are the plain statement's.
+                let mut plain_filter = filter.clone();
+                plain_filter.diagnostics = true;
+                let expected = plain_identities(pool, &plain_filter).await?;
                 if expected.is_empty() && !EMPTY_VARIANTS.contains(&name) {
                     failures.push(format!("{label}: the fixture gives no rows, so it cannot fail"));
                 }
@@ -298,11 +321,6 @@ async fn arm_shape_requests_match_the_plain_statement() -> Result<()> {
                     }
                 }
                 let full = full_summary(pool, &filter).await?;
-                // The same request with `diagnostics` set falls outside the arm shape and reads
-                // the plain source with the resolver condition. With no selector, `diagnostics`
-                // changes nothing else, so its summary is the plain statement's.
-                let mut plain_filter = filter.clone();
-                plain_filter.diagnostics = true;
                 let plain_full = full_summary(pool, &plain_filter).await?;
                 if full.total_count != u64::try_from(expected.len())? {
                     failures.push(format!(

@@ -1,7 +1,9 @@
 //! The stored child pages of TYR-455 over the 2,000-child fixture (`performance_tests.rs`,
 //! `install`), with name summaries that leave a third of the children without an expiry and a
 //! half without a registration time. Each case names its row of the TYR-455 table.
-use anyhow::{Result, ensure};
+use std::time::Duration;
+
+use anyhow::{Result, bail, ensure};
 use bigname_test_support::{TestDatabase, TestDatabaseConfig};
 use serde_json::Value;
 use sqlx::{PgConnection, raw_sql};
@@ -48,6 +50,34 @@ async fn listed(conn: &mut PgConnection) -> Result<()> {
         .execute(&mut *conn)
         .await?;
     Ok(())
+}
+
+/// Vacuums the listing until all of its pages are marked all-visible. The planner prices an
+/// index-only scan by that share, and VACUUM leaves a page unmarked while a snapshot older than
+/// its rows is open in the database, such as the one an autoanalyze of another table holds.
+async fn vacuum_until_all_visible(conn: &mut PgConnection) -> Result<()> {
+    const ATTEMPTS: usize = 120;
+    let mut pages = (0, 0);
+    for _ in 0..ATTEMPTS {
+        raw_sql("VACUUM ANALYZE project_child_listing")
+            .execute(&mut *conn)
+            .await?;
+        pages = sqlx::query_as::<_, (i32, i32)>(
+            "SELECT relallvisible, relpages FROM pg_class
+             WHERE oid = 'project_child_listing'::regclass",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if pages.0 >= pages.1 {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    bail!(
+        "{} of {} listing pages are all-visible after {ATTEMPTS} vacuums",
+        pages.0,
+        pages.1
+    )
 }
 
 fn sorted(
@@ -344,9 +374,7 @@ async fn a_filtered_total_counts_the_name_index_only() -> Result<()> {
         ))
         .execute(&mut *conn)
         .await?;
-        raw_sql("VACUUM ANALYZE project_child_listing")
-            .execute(&mut *conn)
-            .await?;
+        vacuum_until_all_visible(&mut conn).await?;
         raw_sql("SET enable_seqscan = off")
             .execute(&mut *conn)
             .await?;

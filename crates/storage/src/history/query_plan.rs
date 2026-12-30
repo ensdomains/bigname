@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::Value;
 use sqlx::{Arguments, Connection, Execute, PgPool, Postgres, QueryBuilder};
 
@@ -17,6 +17,8 @@ use super::{
     },
 };
 
+/// `EXPLAIN (COSTS OFF)` of the generic plan of each statement a registration history read runs,
+/// the plan a cached prepared statement settles on, with sequential scans disabled.
 pub(super) async fn explain_history_filter_for_test(
     pool: &PgPool,
     filter: EventHistoryReadFilter,
@@ -24,61 +26,38 @@ pub(super) async fn explain_history_filter_for_test(
     canonical_only: bool,
 ) -> Result<String> {
     let mut transaction = pool.begin().await?;
-    sqlx::query("SET LOCAL plan_cache_mode = force_generic_plan")
-        .execute(&mut *transaction)
-        .await?;
     sqlx::query("SET LOCAL enable_seqscan = off")
         .execute(&mut *transaction)
         .await?;
     let filter = filter.with_attributed_records(&mut transaction).await?;
 
-    let mut forward = QueryBuilder::<Postgres>::new("EXPLAIN (COSTS OFF) ");
+    let mut forward = QueryBuilder::<Postgres>::new("");
     push_wrapped_registrar_resources_query(&mut forward, lookup.logical_name_id, canonical_only);
-    let forward_plan = forward
-        .build_query_scalar::<String>()
-        .fetch_all(&mut *transaction)
-        .await?
-        .join("\n");
+    let forward_plan = explain_generic_text(&mut transaction, forward).await?;
 
-    let mut grants = QueryBuilder::<Postgres>::new("EXPLAIN (COSTS OFF) ");
+    let mut grants = QueryBuilder::<Postgres>::new("");
     push_registrar_grant_resources_query(&mut grants, lookup.logical_name_id, canonical_only);
-    let grant_plan = grants
-        .build_query_scalar::<String>()
-        .fetch_all(&mut *transaction)
-        .await?
-        .join("\n");
+    let grant_plan = explain_generic_text(&mut transaction, grants).await?;
 
-    let mut anchors = QueryBuilder::<Postgres>::new("EXPLAIN (COSTS OFF) ");
+    let mut anchors = QueryBuilder::<Postgres>::new("");
     push_registrar_namehash_anchors_query(&mut anchors, lookup.registration_id, canonical_only);
-    let anchor_plan = anchors
-        .build_query_scalar::<String>()
-        .fetch_all(&mut *transaction)
-        .await?
-        .join("\n");
+    let anchor_plan = explain_generic_text(&mut transaction, anchors).await?;
 
     let anchor = ResourceNamehashAnchor {
         chain_id: lookup.chain_id.to_owned(),
         namespace: lookup.namespace.to_owned(),
         namehash: lookup.namehash.to_owned(),
     };
-    let mut surfaces = QueryBuilder::<Postgres>::new("EXPLAIN (COSTS OFF) ");
+    let mut surfaces = QueryBuilder::<Postgres>::new("");
     push_namehash_surfaces_query(&mut surfaces, &anchor, canonical_only);
-    let surface_plan = surfaces
-        .build_query_scalar::<String>()
-        .fetch_all(&mut *transaction)
-        .await?
-        .join("\n");
+    let surface_plan = explain_generic_text(&mut transaction, surfaces).await?;
 
-    let mut builder = QueryBuilder::<Postgres>::new("EXPLAIN (COSTS OFF) ");
+    let mut builder = QueryBuilder::<Postgres>::new("");
     let resolver_source = push_history_select(&mut builder, &filter, canonical_only, false, false);
     push_history_filters(&mut builder, &filter, canonical_only, resolver_source);
     push_product_history_duplicate_filter(&mut builder, &filter, canonical_only);
     push_history_order(&mut builder, filter.order);
-    let plan = builder
-        .build_query_scalar::<String>()
-        .fetch_all(&mut *transaction)
-        .await?
-        .join("\n");
+    let plan = explain_generic_text(&mut transaction, builder).await?;
     transaction.rollback().await?;
     Ok(format!(
         "name-to-registrar association:\n{forward_plan}\n\nregistrar grants by name:\n{grant_plan}\n\nregistrar namehash anchors:\n{anchor_plan}\n\nexact-namehash surfaces:\n{surface_plan}\n\nhistory page:\n{plan}"
@@ -182,9 +161,31 @@ pub async fn explain_stored_event_count_for_test(
 
 async fn explain_prepared(
     transaction: &mut sqlx::PgConnection,
-    mut query: QueryBuilder<'_, Postgres>,
+    query: QueryBuilder<'_, Postgres>,
     generic_plan: bool,
 ) -> Result<Value> {
+    let options = "ANALYZE, BUFFERS, FORMAT JSON";
+    let mut rows = explain_prepared_rows(transaction, query, generic_plan, options).await?;
+    rows.pop().context("EXPLAIN returned no plan")
+}
+
+async fn explain_generic_text(
+    transaction: &mut sqlx::PgConnection,
+    query: QueryBuilder<'_, Postgres>,
+) -> Result<String> {
+    let lines: Vec<String> = explain_prepared_rows(transaction, query, true, "COSTS OFF").await?;
+    Ok(lines.join("\n"))
+}
+
+async fn explain_prepared_rows<T>(
+    transaction: &mut sqlx::PgConnection,
+    mut query: QueryBuilder<'_, Postgres>,
+    generic_plan: bool,
+    options: &str,
+) -> Result<Vec<T>>
+where
+    T: for<'r> sqlx::Decode<'r, Postgres> + sqlx::Type<Postgres> + Send + Unpin,
+{
     let (setting, expected) = if generic_plan {
         ("force_generic_plan", (1, 0))
     } else {
@@ -193,7 +194,7 @@ async fn explain_prepared(
     sqlx::query(&format!("SET LOCAL plan_cache_mode = {setting}"))
         .execute(&mut *transaction)
         .await?;
-    sqlx::raw_sql(&format!("PREPARE history_count AS {}", query.sql()))
+    sqlx::raw_sql(&format!("PREPARE explained AS {}", query.sql()))
         .execute(&mut *transaction)
         .await?;
     let mut built = query.build();
@@ -212,16 +213,16 @@ async fn explain_prepared(
             .persistent(false)
             .fetch_one(&mut *transaction)
             .await?;
-    let plan: Value = sqlx::query_scalar(&format!(
-        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE history_count({})",
+    let rows = sqlx::query_scalar(&format!(
+        "EXPLAIN ({options}) EXECUTE explained({})",
         literals.join(", ")
     ))
     .persistent(false)
-    .fetch_one(&mut *transaction)
+    .fetch_all(&mut *transaction)
     .await?;
     let plans: (i64, i64) = sqlx::query_as(
         "SELECT generic_plans, custom_plans FROM pg_prepared_statements
-         WHERE name = 'history_count'",
+         WHERE name = 'explained'",
     )
     .fetch_one(&mut *transaction)
     .await?;
@@ -229,5 +230,8 @@ async fn explain_prepared(
         plans == expected,
         "expected {setting} plan counts {expected:?}, found {plans:?}"
     );
-    Ok(plan)
+    sqlx::raw_sql("DEALLOCATE explained")
+        .execute(&mut *transaction)
+        .await?;
+    Ok(rows)
 }
