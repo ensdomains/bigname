@@ -31,8 +31,9 @@ jobs:
       # and merge queue runs skip the API, phase-runner and e2e suites, so their
       # success is not enough. Only pull requests and pushes to ci/** run every
       # suite, and those runs record the tree they tested as an artifact named
-      # full-suite-tree-<tree>. A fork's run is not accepted, because a fork can
-      # change what its run records.
+      # full-suite-tree-<tree>. The record only finds the runs. That a run tested
+      # this tree is worked out from its commits, and then the ci.yml that ran is
+      # the one in the tagged tree. A fork's run is not accepted.
       - name: Require a released commit on main or a release branch with a green full CI run
         id: commit
         shell: bash
@@ -55,12 +56,26 @@ jobs:
           fi
           tree="$(git rev-parse "$sha^{tree}")"
           full_suite_runs() {
-            local ids id
-            ids="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=full-suite-tree-$tree&per_page=100" \
+            local ids id run head
+            ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=full-suite-tree-$tree&per_page=100" \
               --jq '.artifacts[].workflow_run | select(.head_repository_id == .repository_id) | .id')" || return 1
             for id in $ids; do
-              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" \
-                --jq '{status, conclusion, url: .html_url}' || return 1
+              run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" \
+                --jq 'select(.path == ".github/workflows/ci.yml")
+                  | {status, conclusion, event, head_branch, head_sha, tree: .head_commit.tree_id, url: .html_url}')" || return 1
+              case "$(jq -r '"\(.event) \(.head_branch)"' <<<"$run")" in
+                # A push run tests the pushed commit.
+                "push ci/"*) [[ "$(jq -r .tree <<<"$run")" == "$tree" ]] || continue ;;
+                # A pull request's run tests the merge of its head into the base,
+                # which a squash onto that base reproduces.
+                "pull_request "*)
+                  head="$(jq -r .head_sha <<<"$run")"
+                  git fetch --quiet --no-tags origin "$head" || return 1
+                  [[ "$(git merge-tree --write-tree "$sha^" "$head")" == "$tree" ]] || continue
+                  ;;
+                *) continue ;;
+              esac
+              echo "$run"
             done
           }
           # A run still in progress and a failed query are retried until the deadline.

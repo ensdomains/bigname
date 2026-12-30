@@ -89,11 +89,13 @@ hold:
   from forks do not count either.
 
 Each full run records the tree it tested as an artifact named
-`full-suite-tree-<tree>`, and the publish job looks that name up. A pull
-request's run tests GitHub's merge of the head into its base, not the head
-itself. So a squash commit matches when its pull request's last run was
-merged onto the commit that the squash landed on. It does not match when the
-base branch moved between that run and the merge.
+`full-suite-tree-<tree>`, and the publish job finds the runs by that name. The
+name alone does not count. The run must be one of `ci.yml`, and the job works
+out from the run's commits that it tested the tagged tree. A push run tests the
+pushed commit. A pull request's run tests GitHub's merge of the head into its
+base, not the head itself. So a squash commit matches when its pull request's
+last run was merged onto the commit that the squash landed on. It does not
+match when the base branch moved between that run and the merge.
 
 Without a match the job fails and names the tree. Artifacts expire after 90
 days, so an older run does not match either. Push the commit to a `ci/` branch,
@@ -163,10 +165,12 @@ Tests have time limits:
   `TIMEOUT`, which fails the run. The limit is the default profile's
   `slow-timeout` in `.config/nextest.toml`.
 - `cargo test` has no per-test limit. CI runs the core suite as three entries
-  and gives each one's run step 20 minutes. `core-arms` runs only the test in
-  `crates/storage/src/history/resolver_arm_equivalence_tests.rs`.
-  `core-history` runs the other tests whose path contains `history::`, which
-  are the storage crate's history reads and their query plans. `core` runs
+  and gives each one's run step 20 minutes. `core-arms` runs the test in
+  `crates/storage/src/history/resolver_arm_equivalence_tests.rs`. In a second
+  step with a limit of 10 minutes it also runs the address history plan test
+  with 6,000 names, which is ignored in every other run. `core-history` runs
+  the other tests whose path contains `history::`, which are the storage
+  crate's history reads and their query plans. `core` runs
   every other test except the largest locked-controller replays in
   `crates/adapters/src/schema_v2/tests/migration/locked_controller_replays.rs`.
   Those run in their own job, `test (locked-controller replays)`, on every pull
