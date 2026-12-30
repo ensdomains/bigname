@@ -10,7 +10,10 @@ tests:
       - series: 'phase_runner_phase_status{job="bigname-phase-runner",chain="ethereum-mainnet",phase="interpret",status="failed"}'
         values: '1x12'
     alert_rule_test:
-      - eval_time: 15s
+      - eval_time: 1m45s
+        alertname: BignamePhaseFailed
+        exp_alerts: []
+      - eval_time: 2m
         alertname: BignamePhaseFailed
         exp_alerts:
           - exp_labels:
@@ -20,8 +23,133 @@ tests:
               severity: page
               status: failed
             exp_annotations:
-              threshold: "A phase reports status=failed on one evaluation."
+              threshold: "A phase reports status=failed continuously for 2 minutes."
               meaning: "The named chain phase stored an error; it may be retrying or may have stopped."
+
+  - name: a failed phase that runs again within 2 minutes does not page
+    interval: 15s
+    input_series:
+      - series: 'phase_runner_phase_status{job="bigname-phase-runner",instance="phase-runner:9465",chain="ethereum-mainnet",phase="live",status="failed"}'
+        values: '0 1 0x80'
+      - series: 'phase_runner_phase_status{job="bigname-phase-runner",instance="phase-runner:9465",chain="ethereum-mainnet",phase="interpret",status="failed"}'
+        values: '0 1x7 0x74'
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: BignamePhaseFailed
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: BignamePhaseFailed
+        exp_alerts: []
+      - eval_time: 2m15s
+        alertname: BignamePhaseFailed
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: BignamePhaseFailed
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: BignamePhaseRunnerPhaseRetrying
+        exp_alerts: []
+
+  - name: a phase that keeps failing after each retry pages although it runs in between
+    interval: 15s
+    input_series:
+      - series: 'phase_runner_phase_status{job="bigname-phase-runner",instance="phase-runner:9465",chain="ethereum-mainnet",phase="ingest",status="failed"}'
+        values: '1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: BignamePhaseFailed
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: BignamePhaseFailed
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: BignamePhaseFailed
+        exp_alerts: []
+      - eval_time: 14m45s
+        alertname: BignamePhaseRunnerPhaseRetrying
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: BignamePhaseRunnerPhaseRetrying
+        exp_alerts:
+          - exp_labels:
+              chain: ethereum-mainnet
+              instance: phase-runner:9465
+              job: bigname-phase-runner
+              phase: ingest
+              severity: page
+              status: failed
+            exp_annotations:
+              threshold: "A phase reports status=failed at least once, but not always, in every 10-minute window for 15 minutes."
+              meaning: "The named chain phase keeps failing with a retryable error and is retried without limit. The runner's warnings name the error."
+
+  - name: a stopped phase pages as failed, not as retrying
+    interval: 1m
+    input_series:
+      - series: 'phase_runner_phase_status{job="bigname-phase-runner",instance="phase-runner:9465",chain="ethereum-mainnet",phase="project",status="failed"}'
+        values: '0x5 1x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: BignamePhaseRunnerPhaseRetrying
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: BignamePhaseRunnerPhaseRetrying
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: BignamePhaseRunnerPhaseRetrying
+        exp_alerts: []
+
+  - name: a chain that keeps failing between its phases pages, at a fast and at a slow retry rate
+    interval: 1m
+    input_series:
+      - series: 'phase_runner_chain_consecutive_retries{job="bigname-phase-runner",instance="phase-runner:9465",chain="ethereum-mainnet"}'
+        values: '0 5+2x20'
+      - series: 'phase_runner_chain_consecutive_retries{job="bigname-phase-runner",instance="phase-runner:9465",chain="base-mainnet"}'
+        values: '0 1x8 2x8 3x8 4x8 5x8'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: BignamePhaseRunnerChainRetrying
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: BignamePhaseRunnerChainRetrying
+        exp_alerts:
+          - exp_labels:
+              chain: ethereum-mainnet
+              instance: phase-runner:9465
+              job: bigname-phase-runner
+              severity: page
+            exp_annotations: &chain_retrying_annotations
+              threshold: "The runner has run the chain again at least 3 times in a row, and at least once in every 10-minute window, for 15 minutes."
+              meaning: "The named chain keeps failing with a retryable error outside a phase's own retry and is retried without limit. The runner's warnings name the error."
+      - eval_time: 34m
+        alertname: BignamePhaseRunnerChainRetrying
+        exp_alerts:
+          - exp_labels:
+              chain: base-mainnet
+              instance: phase-runner:9465
+              job: bigname-phase-runner
+              severity: page
+            exp_annotations: *chain_retrying_annotations
+
+  - name: chain retries that end do not page, also when a long catch-up follows
+    interval: 1m
+    input_series:
+      - series: 'phase_runner_chain_consecutive_retries{job="bigname-phase-runner",instance="phase-runner:9465",chain="ethereum-mainnet"}'
+        values: '0 2 5 8x60'
+      - series: 'phase_runner_chain_consecutive_retries{job="bigname-phase-runner",instance="phase-runner:9465",chain="base-mainnet"}'
+        values: '0 1 0 1 0 2 0 1 0 1 0 1 0 2 0 1 0 1 0 1 0 1 0 1 0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: BignamePhaseRunnerChainRetrying
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: BignamePhaseRunnerChainRetrying
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: BignamePhaseRunnerChainRetrying
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: BignamePhaseRunnerChainRetrying
+        exp_alerts: []
 
   - name: an RPC chain mismatch pages and outlives the stopped runner
     interval: 15s
@@ -346,7 +474,7 @@ tests:
               severity: page
               status: failed
             exp_annotations:
-              threshold: "A phase reports status=failed on one evaluation."
+              threshold: "A phase reports status=failed continuously for 2 minutes."
               meaning: "The named chain phase stored an error; it may be retrying or may have stopped."
       - eval_time: 3m
         alertname: BignamePhaseRunnerLoopStale
