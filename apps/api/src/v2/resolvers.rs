@@ -55,7 +55,7 @@ use super::{
     StrictQueryParams, V2Error, V2Result, api_error_to_v2, build_name_record,
     contains_boundary_vocabulary, encode_at_token, numeric_to_slug, resolve_v2_snapshot_for,
     snapshot_meta, snapshot_slot_for_slug,
-    vocab::{Resolver, Status},
+    vocab::{Completeness, Resolver, Status},
 };
 
 const BOUND_NAMES_SORT_TOKEN: &str = "name_asc";
@@ -280,7 +280,13 @@ pub(crate) async fn get_resolver(
             has_more,
         },
     };
-    let meta = snapshot_meta(&selected_snapshot)?;
+    let mut meta = snapshot_meta(&selected_snapshot)?;
+    if let Some(reason) = unsupported_section_reason(&row.declared_summary, "bindings")? {
+        // The names with a current registration are listed all the same.
+        meta.completeness = Some(Completeness::Partial);
+        meta.unsupported_fields = Some(vec!["bound_names".to_owned()]);
+        meta.unsupported_reason = Some(reason);
+    }
     let data = build_resolver_overview(row, numeric_chain_id, bound_names);
     publication.finish(&state).await?;
 
@@ -485,6 +491,21 @@ pub(crate) fn resolver_snapshot_scope(chain_id_slug: &str) -> V2Result<SnapshotS
         );
         V2Error::internal_error("failed to build resolver snapshot scope")
     })
+}
+
+/// Why the stored summary does not support `section`; none when it does.
+fn unsupported_section_reason(declared_summary: &Value, section: &str) -> V2Result<Option<String>> {
+    let summary = declared_summary.get(section);
+    let field = |key| summary?.get(key)?.as_str();
+    if field("status") == Some("supported") {
+        return Ok(None);
+    }
+    field("unsupported_reason")
+        .map_or_else(
+            || Ok("resolver_overview_not_supported".to_owned()),
+            product_resolver_reason,
+        )
+        .map(Some)
 }
 
 fn product_resolver_reason(reason: &str) -> V2Result<String> {
