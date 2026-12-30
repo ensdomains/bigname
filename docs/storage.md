@@ -794,6 +794,8 @@ Family indexes serve these concrete readers:
   `20261005140000_project_ens_v2_registry_entries.sql` adds the two tables and these indexes.
   One of the three now has a reader: `project:families.resolution_paths.prepare` reads
   `project_ens_v2_entry_owner_resource_idx` in its `slots` and `chains` steps, listed below.
+  The permission reads probe the same index for the entries of released registrations
+  (`storage:families.control.permissions.live_entries`).
 - The composed name reader's resource pointer lookup
   (`storage:families.name.resource_pointers`) can probe `project_resource_pointer_pkey` by
   resource and the partial `project_resource_pointer_root_node_idx` (ENSv2 root registry
@@ -3797,7 +3799,10 @@ audit](glossary.md#resource-audit-context) read. A resource with no such event
 has no namespace membership but remains visible to unscoped reads.
 
 For ENSv2, a latest state-derived `RegistryPathExpired` release removes that resource's effective
-permission rows without removing its partial-coverage summary. A later
+permission rows without removing its partial-coverage summary, unless the resource's
+[registry entry](projections.md#ensv2-registry-entries) is still `registered` with an
+`expiry` after the publication's block time, as when only an ancestor of the name
+expired. A later
 `RegistrationRenewed` marked as a revival readmits retained grants when the same
 resource has an earlier path-expiry release, regardless of whether that release
 named a surface. A grant or reservation also readmits the resource. A new

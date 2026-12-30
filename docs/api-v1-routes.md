@@ -3305,11 +3305,13 @@ introduces it rebuilds Project from full history before serving the option; see
   an owner who did not approve the account, once the approval is revoked, and
   from the first publication whose block time reaches the entry's own expiry;
   a renewal brings it back. An account that also holds a role of its own has
-  both rows. Like the direct rows, operator rows follow the name's
-  registration: once the name's path is released, because the entry or an
-  ancestor of the name expired, the registration serves no rows, although the
-  registry contract still honours roles on an entry whose own expiry has not
-  passed.
+  both rows. The direct, operator and root-holder rows of a registration all
+  end at its entry's own expiry, not at an ancestor's. When only an ancestor
+  of the name expired, a read by `registration_id` still lists all of them,
+  because the registry contract still honours those roles. A read by `address`
+  still lists the direct and operator rows, and it lists a role held on the
+  registry's root only as a row of the root resource. A read by `name` selects
+  no registration then, because the name no longer resolves to one.
   (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L622-L636 @ ens_v2_sepolia_20261001@07e55a05)
   (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L350-L352 @ ens_v2_sepolia_20261001@07e55a05)
 

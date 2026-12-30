@@ -1097,14 +1097,19 @@ joins each approved `ens_v2_registry` approval to the
 registry and serves the operator with the powers of the owner's own served
 grant on the entry's current resource: no root grant, no grant the owner has
 only as another owner's operator, and nothing once the publication's block
-time reaches the entry's own expiry. The owner's grant is taken as served, so
-the path-expiry drop of the direct rows applies to operators too: a child
-whose ancestor's path expired serves no rows while its own entry is still
-live in the registry.
+time reaches the entry's own expiry.
+
+Interpret writes the same path-expiry release for an entry's own expiry and for
+an ancestor's. The permission reader tells them apart by the registry entry. It
+drops the rows of a released registration unless its resource is the current
+one of a `registered` entry whose `expiry` is after the publication's block
+time. A child whose ancestor expired therefore keeps its rows while its own
+entry is live in the registry.
+(upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L657-L668 @ ens_v2_sepolia_20261001@07e55a05)
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L622-L636 @ ens_v2_sepolia_20261001@07e55a05)
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L350-L352 @ ens_v2_sepolia_20261001@07e55a05)
 A read bound to one ENSv2 registry token resource also serves the registry's
-root grants as rows of that resource, under the same path-expiry drop. A
+root grants as rows of that resource, under the same expiry rule. A
 root holder of `can_transfer_admin` does not pass the transfer gate, which
 checks that role only among the token owner's own roles on the token, and has
 no ERC-1155 approval from it. The holder can revoke the role from an account
