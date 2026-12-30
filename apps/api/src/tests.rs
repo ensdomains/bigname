@@ -600,6 +600,8 @@ include!("tests/v2_admission_manifest_sync.rs");
 mod lookup_redo;
 #[path = "tests/v2_read_only_lookup.rs"]
 mod read_only_lookup;
+#[path = "tests/v2_unreached_rpc_chain.rs"]
+mod unreached_rpc_chain;
 #[path = "tests/v2_family_lookup_release.rs"]
 mod v2_family_lookup_release;
 #[path = "tests/v2_registration_lifecycle.rs"]
