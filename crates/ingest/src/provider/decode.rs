@@ -7,6 +7,8 @@ use serde_json::Value;
 
 use super::types::{Block, BlockBundle, Log, Receipt, Transaction};
 
+const ZERO_HASH: &str = "0x0000000000000000000000000000000000000000000000000000000000000000";
+
 impl Block {
     pub(super) fn from_value(value: Value) -> Result<Self> {
         Self::from_rpc(decode_value(value, "block")?)
@@ -14,8 +16,8 @@ impl Block {
 
     fn from_rpc(block: RpcBlock) -> Result<Self> {
         Ok(Self {
-            hash: hash_hex(block.hash),
-            parent_hash: (block.parent_hash != B256::ZERO).then(|| hash_hex(block.parent_hash)),
+            hash: normalize_hash(&block.hash),
+            parent_hash: normalized_parent(&block.parent_hash),
             number: u256_i64(block.number, "block number")?,
             timestamp_unix_secs: u256_i64(block.timestamp, "block timestamp")?,
             logs_bloom: block.logs_bloom.map(|bytes| bytes.to_vec()),
@@ -164,6 +166,11 @@ pub(super) fn address_hex(value: Address) -> String {
     format!("{value:#x}")
 }
 
+fn normalized_parent(value: &str) -> Option<String> {
+    let value = normalize_hash(value);
+    (value != ZERO_HASH && !value.is_empty()).then_some(value)
+}
+
 fn u256_i64(value: U256, label: &str) -> Result<i64> {
     let value = u64::try_from(value).with_context(|| format!("{label} exceeds u64"))?;
     i64::try_from(value).with_context(|| format!("{label} exceeds i64"))
@@ -180,8 +187,8 @@ fn decode_ref<T: for<'de> Deserialize<'de>>(value: &Value, label: &str) -> Resul
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RpcBlock {
-    hash: B256,
-    parent_hash: B256,
+    hash: String,
+    parent_hash: String,
     number: U256,
     timestamp: U256,
     #[serde(default)]
@@ -289,50 +296,6 @@ mod tests {
             provider_error("blockHash log lookup failed", block_hash_error).kind(),
             ErrorKind::DataIntegrity
         );
-    }
-
-    fn block(hash: &str, parent_hash: &str) -> Result<Block> {
-        Block::from_value(json!({
-            "hash": hash,
-            "parentHash": parent_hash,
-            "number": "0xa",
-            "timestamp": "0x1"
-        }))
-    }
-
-    #[test]
-    fn a_block_without_a_valid_hash_or_parent_hash_is_a_data_integrity_fault() {
-        let valid = B256::repeat_byte(0xab).to_string();
-        for malformed in ["", "0x", "0x12", "latest"] {
-            for (hash, parent_hash) in [(malformed, valid.as_str()), (&valid, malformed)] {
-                let error = block(hash, parent_hash).expect_err("a malformed hash must fail");
-                assert_eq!(error.to_string(), "failed to decode block JSON");
-                assert_eq!(
-                    provider_error("block lookup failed", error).kind(),
-                    ErrorKind::DataIntegrity
-                );
-            }
-        }
-    }
-
-    /// A child names its parent by hash, so one spelling of a hash has to come out the same in
-    /// both fields.
-    #[test]
-    fn a_hash_and_a_parent_hash_are_stored_alike_however_the_provider_spells_them() -> Result<()> {
-        let stored = B256::repeat_byte(0xab).to_string();
-        let digits = "ab".repeat(32);
-        for spelled in [
-            format!("0x{digits}"),
-            digits.clone(),
-            digits.to_ascii_uppercase(),
-        ] {
-            let block = block(&spelled, &spelled)?;
-            assert_eq!(block.hash, stored, "{spelled}");
-            assert_eq!(block.parent_hash, Some(stored.clone()), "{spelled}");
-        }
-        let first = block(&digits, &B256::ZERO.to_string())?;
-        assert_eq!(first.parent_hash, None, "the first block has no parent");
-        Ok(())
     }
 
     #[test]

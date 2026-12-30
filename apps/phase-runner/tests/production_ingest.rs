@@ -331,45 +331,59 @@ fn lacking_node_chain(chain_id: &str, endpoint: &str) -> RunnerResult<ChainConfi
     )
 }
 
-/// A finalized block does not change in a reorganization, so a target that does is wrong data.
+/// Two reads of the target that differ stop the chain unless a reorganization explains it: a
+/// finalized block does not change in one, and an empty hash names no block.
 #[tokio::test]
-async fn ingest_stops_when_its_finalized_target_changes_during_the_load() -> Result<()> {
-    let scratch = ScratchDatabase::create("production_ingest_changed_finalized").await?;
-    let chain_id = "changed-finalized-target";
-    seed_watch_set(scratch.pool(), chain_id).await?;
-    let node = LackingNode {
-        replaced_from: 1,
-        ..LackingNode::new("0x1", 0..0)
-    };
-    let (endpoint, server) = spawn_lacking_node_rpc(node).await?;
-    let error = production_ingest_runner(scratch.runner(), chain_id)?
-        .run_chain(
-            &lacking_node_chain(chain_id, &endpoint)?,
-            CancellationToken::new(),
-        )
-        .await
-        .expect_err("a finalized target that changes must stop the chain");
-    server.abort();
-    assert_eq!(error.kind(), ErrorKind::DataIntegrity);
-    assert!(
-        error
-            .to_string()
-            .contains("different current and target hashes at block 1"),
-        "{error}"
-    );
+async fn ingest_stops_when_its_target_differs_without_a_reorganization() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_ingest_differing_target").await?;
+    for (chain_id, node, message) in [
+        (
+            "changed-finalized-target",
+            LackingNode {
+                replaced_from: 1,
+                ..LackingNode::new("0x1", 0..0)
+            },
+            "different current and target hashes at block 1",
+        ),
+        (
+            "target-without-a-hash",
+            LackingNode {
+                answer: LackingAnswer::BlankHash,
+                ..LackingNode::new("0x0", 0..1)
+            },
+            "block marker hash must not be empty",
+        ),
+    ] {
+        seed_watch_set(scratch.pool(), chain_id).await?;
+        let (endpoint, server) = spawn_lacking_node_rpc(node).await?;
+        let error = production_ingest_runner(scratch.runner(), chain_id)?
+            .run_chain(
+                &lacking_node_chain(chain_id, &endpoint)?,
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("the differing target must stop the chain");
+        server.abort();
+        assert_eq!(
+            error.kind(),
+            ErrorKind::DataIntegrity,
+            "{chain_id}: {error}"
+        );
+        assert!(error.to_string().contains(message), "{chain_id}: {error}");
+    }
     scratch.cleanup().await
 }
 
 /// A provider without a block at or below its finalized head has lost history, which asking again
-/// does not bring back. An answer with neither a result nor an error, or a block without a hash, is
-/// malformed, so it stops the chain above the finalized head too.
+/// does not bring back. An answer with neither a result nor an error says nothing about the block,
+/// so it stops the chain above the finalized head too.
 #[tokio::test]
 async fn ingest_stops_on_a_missing_finalized_block_and_on_a_malformed_answer() -> Result<()> {
     let scratch = ScratchDatabase::create("production_ingest_missing_finalized").await?;
     let chain_id = "missing-finalized-block";
     seed_watch_set(scratch.pool(), chain_id).await?;
-    let malformed = |answer, lacking| LackingNode {
-        answer,
+    let malformed = |lacking| LackingNode {
+        answer: LackingAnswer::NoResult,
         ..LackingNode::new("0x0", lacking)
     };
     // A refused batch is asked again call by call, so a malformed answer takes two reads.
@@ -383,19 +397,15 @@ async fn ingest_stops_on_a_missing_finalized_block_and_on_a_malformed_answer() -
             "failed to resolve ingest blocks 0..=1: provider omitted block 1",
         ),
         (
-            malformed(LackingAnswer::NoResult, 0..2),
+            malformed(0..2),
             "failed to resolve target block 1: batch fallback failed for eth_getBlockByNumber: \
              provider returned neither a result nor an error for eth_getBlockByNumber",
         ),
         (
-            malformed(LackingAnswer::NoResult, 1..7),
+            malformed(1..7),
             "failed to resolve ingest blocks 0..=1: batch fallback failed for \
              eth_getBlockByNumber: provider returned neither a result nor an error for \
              eth_getBlockByNumber",
-        ),
-        (
-            malformed(LackingAnswer::BlankHash, 0..1),
-            "failed to resolve target block 1: failed to decode block JSON: invalid string length",
         ),
     ] {
         let (endpoint, server) = spawn_lacking_node_rpc(node).await?;
