@@ -1,0 +1,112 @@
+//! Planner statistics for the tables a Project batch reads, on a database that has none: a new
+//! one Interpret has just filled, or one a restore loaded. Without them PostgreSQL can plan
+//! Project's joins as nested scans of whole tables, until autovacuum analyzes those tables.
+//! Project's rebuild analyzes the tables it writes itself (`crates/project/src/families/driver`).
+use std::{
+    collections::BTreeSet,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+
+use bigname_project::families::FamilyMode;
+use sqlx::PgPool;
+
+/// The Interpret tables Project reads, then the Project tables the API's permission reads join.
+const TABLES: [&str; 13] = [
+    "normalized_events",
+    "name_surfaces",
+    "surface_bindings",
+    "chain_lineage",
+    "discovery_edges",
+    "contract_instance_addresses",
+    "project_grant",
+    "project_account_approval",
+    "project_ens_v2_entry_owner",
+    "project_ens_v2_registry_parent",
+    "project_registry_binding_observation",
+    "project_binding_candidate",
+    "project_lifecycle_key_state",
+];
+
+/// The limits of Interpret's own refresh (`crates/interpret/src/engine/statistics.rs`).
+const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+const STATEMENT_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Default)]
+pub(super) struct MissingStatistics {
+    /// The chains this process has looked for.
+    looked: Mutex<BTreeSet<String>>,
+    /// Held while the tables are analyzed, so a second chain that has to look waits and then
+    /// finds the statistics in place. A chain that follows the head does not take it.
+    filling: tokio::sync::Mutex<()>,
+}
+
+impl MissingStatistics {
+    /// Called before a batch that continues no other. A rebuild or a redo always looks. A batch
+    /// that follows the head looks only when it is the chain's first in this process, which can
+    /// resume a rebuild. A failure only costs plan quality, so it is logged.
+    pub(super) async fn fill(&self, pool: &PgPool, chain_id: &str, mode: &FamilyMode) {
+        if matches!(mode, FamilyMode::Normal) && self.looked().contains(chain_id) {
+            return;
+        }
+        let _filling = self.filling.lock().await;
+        for table in TABLES {
+            let started = Instant::now();
+            match analyze_if_missing(pool, table).await {
+                Ok(true) => tracing::info!(
+                    chain_id,
+                    table,
+                    duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "project analyzed a table that had no planner statistics"
+                ),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    chain_id,
+                    table,
+                    %error,
+                    "project could not give a table planner statistics"
+                ),
+            }
+        }
+        self.looked().insert(chain_id.to_owned());
+    }
+
+    fn looked(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.looked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// `pg_class.reltuples` does not answer this: the index builds that end a restore set it and
+/// store no column statistics. An empty table is left alone, since `ANALYZE` stores none for it.
+async fn analyze_if_missing(pool: &PgPool, table: &str) -> sqlx::Result<bool> {
+    let missing: bool = sqlx::query_scalar(
+        "/* phase-runner:project.statistics.missing */
+         SELECT pg_relation_size(class.oid) > 0 AND NOT EXISTS (
+             SELECT 1 FROM pg_stats stats
+             WHERE stats.schemaname = class.relnamespace::regnamespace::text
+               AND stats.tablename = class.relname)
+         FROM pg_class class WHERE class.oid = $1::regclass",
+    )
+    .bind(table)
+    .fetch_one(pool)
+    .await?;
+    if !missing {
+        return Ok(false);
+    }
+    // In a transaction of its own, so the limits end with it.
+    let mut transaction = pool.begin().await?;
+    sqlx::query(
+        "SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
+    )
+    .bind(format!("{}ms", LOCK_TIMEOUT.as_millis()))
+    .bind(format!("{}ms", STATEMENT_TIMEOUT.as_millis()))
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query(&format!(
+        "/* phase-runner:project.statistics.fill */ ANALYZE {table}"
+    ))
+    .execute(&mut *transaction)
+    .await?;
+    transaction.commit().await?;
+    Ok(true)
+}

@@ -10,6 +10,7 @@ use bigname_project::{
 use sqlx::PgPool;
 
 mod family_batch;
+mod statistics;
 #[cfg(test)]
 mod tests;
 
@@ -71,6 +72,7 @@ pub struct ProjectPhase {
     families: FamilySettings,
     /// A budgeted family batch resumes after the runner records its progress.
     family_continuations: Arc<Mutex<BTreeMap<String, family_batch::Continuation>>>,
+    missing_statistics: statistics::MissingStatistics,
 }
 
 impl ProjectPhase {
@@ -81,6 +83,7 @@ impl ProjectPhase {
             metrics_feed: None,
             families: FamilySettings::default(),
             family_continuations: Arc::default(),
+            missing_statistics: statistics::MissingStatistics::default(),
         }
     }
 

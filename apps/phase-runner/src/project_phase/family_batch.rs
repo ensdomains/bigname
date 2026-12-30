@@ -82,6 +82,11 @@ impl ProjectPhase {
                     .await?
             }
         };
+        if continued.is_none() {
+            self.missing_statistics
+                .fill(&self.pool, chain_id, &mode)
+                .await;
+        }
         let target = project_marker(&target);
         let token = match bigname_project::families::input_token(&self.pool, chain_id).await {
             Ok(token) => token,
