@@ -49,6 +49,8 @@ mod contracts {
             bytes4 callbackFunction,
             bytes extraData
         );
+        error HttpError(uint16 status, string message);
+        error ResolverError(bytes errorData);
     }
 }
 
@@ -197,6 +199,13 @@ pub(crate) async fn follow_ccip_read(
             lookup = next;
             continue;
         }
+        if let Err(error) = &callback_result.result
+            && let Some(status) = gateway_http_error_status(error)
+        {
+            return Err(CcipReadError::malformed(format!(
+                "CCIP-Read callback reverted with a gateway's HttpError, status {status}"
+            )));
+        }
         return Ok(Some(CcipReadOutcome {
             result: callback_result,
         }));
@@ -224,6 +233,21 @@ fn offchain_lookup_from_rpc_error(error: &JsonRpcCallError) -> Result<Option<Off
         callback_function: decoded.callbackFunction.into(),
         extra_data: decoded.extraData.to_vec(),
     }))
+}
+
+/// The status in the `HttpError` a callback reverts with when a gateway failed. The Universal
+/// Resolver reverts with it as it is
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/universalResolver/AbstractNormalizedUniversalResolver.sol:L145-L148 @ ens_v2_mainnet_20261002@4f47cbcc).
+/// For an ENSv1 name its mirror resolver made the query, so it comes inside `ResolverError`
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/universalResolver/AbstractNormalizedUniversalResolver.sol:L489-L496 @ ens_v2_mainnet_20261002@4f47cbcc).
+fn gateway_http_error_status(error: &JsonRpcCallError) -> Option<u16> {
+    let data = error.data.as_ref().and_then(rpc_error_hex_data)?;
+    let revert = hex_to_bytes(data).ok()?;
+    let error = contracts::ResolverError::abi_decode_validate(&revert)
+        .map_or(revert, |wrapped| wrapped.errorData.to_vec());
+    contracts::HttpError::abi_decode_validate(&error)
+        .ok()
+        .map(|error| error.status)
 }
 
 fn rpc_error_hex_data(value: &Value) -> Option<&str> {

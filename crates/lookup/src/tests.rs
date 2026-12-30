@@ -4739,6 +4739,7 @@ fn assert_hash_pinned(requests: &[Value], expected_hash: &str) {
 
 mod ens_ccip;
 mod family_marker;
+mod gateway_batch_failure;
 mod gateway_destination;
 mod gateway_unreachable;
 mod textless;

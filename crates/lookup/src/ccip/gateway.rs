@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::{
     OffchainLookup,
+    contracts::HttpError,
     destination::{self, GatewayRefusalClass},
 };
 use crate::abi::{hex_string, hex_to_bytes};
@@ -134,8 +135,7 @@ async fn fetch_batch(requests: Vec<BatchRequest>) -> Result<Vec<u8>> {
                 Ok(()) => continue,
                 Err(error) => {
                     failures.push(true);
-                    alloy_sol_types::Revert::from(format!("CCIP gateway request failed: {error}"))
-                        .abi_encode()
+                    failed_entry(&error)
                 }
             },
         };
@@ -155,6 +155,20 @@ async fn fetch_batch(requests: Vec<BatchRequest>) -> Result<Vec<u8>> {
         .map(|response| Bytes::copy_from_slice(response))
         .collect::<Vec<_>>();
     Ok((failures, responses).abi_encode_params())
+}
+
+/// A failed entry in the batch gateway protocol's own error
+/// (upstream: .refs/ens_v1/contracts/ccipRead/IBatchGateway.sol:L8-L10 @ ens_v1@91c966f), by which
+/// the callback's revert is recognised. Status 0 stands for any failure but the status, such as an
+/// undecodable body.
+fn failed_entry(error: &anyhow::Error) -> Vec<u8> {
+    HttpError {
+        status: error
+            .downcast_ref::<GatewayStatusError>()
+            .map_or(0, |error| error.status.as_u16()),
+        message: format!("CCIP gateway request failed: {error}"),
+    }
+    .abi_encode()
 }
 
 #[cfg(test)]
