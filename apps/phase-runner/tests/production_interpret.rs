@@ -27,6 +27,8 @@ mod mainnet_admission;
 mod mainnet_numeric_lease;
 #[path = "production_interpret/sepolia_redeploy.rs"]
 mod sepolia_redeploy;
+#[path = "production_interpret/stamped_recompute.rs"]
+mod stamped_recompute;
 #[path = "production_interpret/statistics.rs"]
 mod statistics;
 use phase_runner::{

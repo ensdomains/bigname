@@ -23,15 +23,15 @@
 
 use super::*;
 
-const TIP: i64 = 2;
+pub(super) const TIP: i64 = 2;
 
-fn fork_hash(chain_id: &str, number: i64) -> String {
+pub(super) fn fork_hash(chain_id: &str, number: i64) -> String {
     format!("{chain_id}-fork-b-{number}")
 }
 
 /// When the Interpret redo publishes the competing fork.
 #[derive(Clone, Copy, PartialEq)]
-enum Publish {
+pub(super) enum Publish {
     Never,
     DuringBatch,
     AfterProgress,
@@ -124,7 +124,7 @@ async fn seed_fork(scratch: &ScratchDatabase, chain_id: &str) -> Result<()> {
 /// The state a supervisor leaves when it stops inside Live, then a supervisor
 /// start-up that settles it. This route to a redo exists without the redo
 /// settling Live itself.
-async fn chain_settled_by_supervisor_start(chain_id: &str) -> Result<ScratchDatabase> {
+pub(super) async fn chain_settled_by_supervisor_start(chain_id: &str) -> Result<ScratchDatabase> {
     let scratch = ScratchDatabase::create(chain_id).await?;
     let store = PhaseStore::new(scratch.pool().clone());
     store.initialize_chain(chain_id).await?;
@@ -443,7 +443,7 @@ async fn assert_repair_kept(
 }
 
 /// A supervisor that runs every phase once and returns.
-async fn run_supervisor_once(scratch: &ScratchDatabase, chain_id: &str) -> Result<()> {
+pub(super) async fn run_supervisor_once(scratch: &ScratchDatabase, chain_id: &str) -> Result<()> {
     let live = Arc::new(FunctionPhase {
         name: PhaseName::Live,
         handler: Arc::new(|_| Ok(PhaseBatchOutcome::Complete(PhaseProgress::default()))),

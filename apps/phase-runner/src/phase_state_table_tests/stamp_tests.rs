@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::{
-    EARLIER_FAILURE, PENDING, RANGE, Row, Scratch, State, completed, expect_check_refusal,
+    ACTIVE, EARLIER_FAILURE, PENDING, RANGE, Row, Scratch, State, completed, expect_check_refusal,
     expect_state, expect_unchanged, failed, idle, marker, operator_redo, paused, read, redo,
     refusal, required_active, running, seed, unchanged_except, with_redo_progress, writes,
 };
@@ -216,16 +216,6 @@ async fn extend_stamp_widens_and_keeps_ownership() -> Result<()> {
             with_redo_progress(required_active("extend-active", interpret)),
             State::RequiredActive,
         ),
-        // Pinned finding: a required range merged into a flag recomputation keeps its mode.
-        (
-            "extend-recompute",
-            redo(
-                completed("extend-recompute", interpret),
-                "recompute_flags",
-                None,
-            ),
-            State::RecomputeRedo,
-        ),
     ] {
         let before = seeded(pool, chain, row).await?;
         ensure!(stamp(pool, chain, interpret, 50).await?, "{chain}");
@@ -238,6 +228,33 @@ async fn extend_stamp_widens_and_keeps_ownership() -> Result<()> {
         ensure!(after["redo_current_block_number"].is_null());
         ensure!(after["redo_attempt_generation"] == json!(2));
         unchanged_except(&before, &after, writes::EXTEND_STAMP)?;
+    }
+
+    // A flag recomputation keeps its mode and records the stamp in its owner text. A second stamp
+    // keeps the first one's text.
+    for (chain, error, owner) in [
+        ("extend-recompute", None, ACTIVE.to_owned()),
+        (
+            "extend-recompute-failed",
+            Some(EARLIER_FAILURE),
+            format!("{ACTIVE}; last attempt failed: {EARLIER_FAILURE}"),
+        ),
+        (
+            "extend-recompute-pending",
+            Some(PENDING),
+            PENDING.to_owned(),
+        ),
+    ] {
+        let row = redo(completed(chain, interpret), "recompute_flags", error);
+        let before = seeded(pool, chain, row).await?;
+        ensure!(stamp(pool, chain, interpret, 50).await?, "{chain}");
+        let after = read(pool, chain, interpret).await?;
+        expect_state(&after, State::RecomputeRedo)?;
+        ensure!(after["last_error"] == json!(owner), "{chain}: {after}");
+        ensure!(range(&after) == (json!(RANGE.from), json!(100)));
+        ensure!(after["redo_attempt_generation"] == json!(2));
+        let written = [writes::EXTEND_STAMP, &["last_error"]].concat();
+        unchanged_except(&before, &after, &written)?;
     }
 
     // A stamp inside the range moves only the generation and the progress.
