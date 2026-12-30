@@ -172,8 +172,8 @@ dashboard panel.
 
 `phase_runner_chain_consecutive_retries{chain}` counts how many times in a row the runner has run
 the chain again after a retryable error outside a phase's own retry. It returns to `0` when the
-chain completes a Live round, which is one Live phase and the Interpret and Project work after it,
-and when the chain stops. A batch that completes earlier in an attempt does not reset it, because a
+chain completes a [Live round](../glossary.md#live-round), which is one Live phase and the Interpret
+and Project work after it, and when the chain stops. A batch that completes earlier in an attempt does not reset it, because a
 chain that fails after Live completes such batches in every attempt. The `attempt` number in the
 log is a different count: it starts again when an attempt outlasts the longest backoff. The gauge
 is not on a dashboard panel.
@@ -588,7 +588,7 @@ Do not edit markers or delete the event. Report the message and block.
 | Alert | Threshold | Plain-language meaning |
 | --- | --- | --- |
 | `BignamePhaseFailed` | A phase reports `failed` continuously for 2 minutes. | A terminal error stopped the chain, or a phase keeps failing so soon after each retry that no scrape sees it run. A retryable error that heals within 2 minutes does not page. Use the logs and subsequent state to distinguish them. |
-| `BignamePhaseRunnerPhaseRetrying` | A phase reports `failed` at least once, but not always, in every 10-minute window for 15 minutes. | The phase keeps failing with a retryable error and is retried without limit. It reports `running` during each attempt, which can keep `BignamePhaseFailed` quiet. The log line `phase failed with a retryable error` names the error. Attempts that each run for 10 minutes or longer before they fail can stay unpaged. |
+| `BignamePhaseRunnerPhaseRetrying` | A phase reports `failed` at least once, but not always, in every 10-minute window for 25 minutes. | The phase keeps failing with a retryable error and is retried without limit. It reports `running` during each attempt, which can keep `BignamePhaseFailed` quiet. The log line `phase failed with a retryable error` names the error. Two failures that each heal within 2 minutes do not page. Three or more can, when each comes within 10 minutes of the one before. Attempts that each run for 10 minutes or longer before they fail can stay unpaged. |
 | `BignamePhaseRunnerChainRetrying` | `phase_runner_chain_consecutive_retries` is at least 3 and rose in every 10-minute window for 15 minutes. | The chain keeps failing with a retryable error outside a phase's own retry, for example in a database read after Live, and is run again without limit. The log line `chain supervisor runs the chain again after a retryable error` names the error. Attempts that each run for 10 minutes or longer before they fail stay unpaged. |
 | `BignamePhaseRunnerRpcChainMismatch` | `phase_runner_rpc_chain_mismatch` reads `1` on any scrape within 10 minutes. | The named source's RPC endpoint now serves another chain than configured, so that chain stopped. A mismatch found while running leaves the runner up with the gauge set, so a scrape sees it. A refusal at start-up exits before a scrape sees the gauge, and is caught by `BignamePhaseRunnerDown` and the refusal log instead. A restart refuses to start until the endpoint is fixed. The startup log names the chain, source, expected and observed chain id, the expected genesis hash where the chain pins one, and the observed genesis hash when block 0 was read. An endpoint that could not be read logs the chain, source and error. A chain with no pinned genesis, such as Base, is held to the genesis hash its ingest cursor recorded: at startup the refusal comes once the database is open, or when Ingest, Live or Verify next starts, as an error naming both hashes. That refusal stops the chain without setting this gauge: look for the refusal log, or `BignamePhaseRunnerDown` when it came at start-up. A running runner's mismatch error names the recorded hash as the expected one when the endpoint reports the right chain id but another block 0. A wrong or unreadable chain id is refused before block 0 is read, so that error names chain ids only. |
 | `BignameUniversalResolverUnadmitted` | `phase_runner_universal_resolver_unadmitted` reads `1` for 5 minutes while `phase_runner_served_lag_blocks` is between 0 and 30 and no Project redo is running. | The chain's client-facing Universal Resolver ends at an implementation the `ens_execution` manifest does not admit. It moves no name: the chain stays [cut over](#universal-resolver-cutover), and names keep the expiry, grace and resolvability they had. Clients on chain no longer resolve through the deployment bigname models. Nothing is broken in the pipeline and no repair helps. Read the proxy, the implementation and the block from the warning log, then check the `ens_execution` manifest history. If a manifest change removed that implementation, restore it. Otherwise the installed deployment was never admitted, usually because upstream repointed the proxy: pin the deployment the implementation belongs to under `.refs/` and admit it in the `ens_execution` manifest (with the rest of the deployment when upstream redeployed), as for any re-admission ([manifests](../manifests.md#universal_resolver_implementations)). The log's block is the latest `Upgraded` among the proxies on the client-facing chain, the block from which it has ended there, so on a chain of proxies it can be an earlier proxy's repoint rather than the last proxy's upgrade. Either manifest change rotates the interpreter content hash, and the redo it requires reclassifies the proxy, which clears the alert. Neither moves a name. With `BIGNAME_API_PUBLICATION_LAG_TOLERANCE_BLOCKS` above 30, the proxy can drift while the API serves a publication more than 30 blocks behind, and this rule stays quiet. |
@@ -652,10 +652,17 @@ A chain that completes a Live round between failures never reaches three
 retries in a row, so only the warning shows it. A lock held once the chain is
 running, by a redo or a second runner, still stops the chain.
 
-A slow crash loop remains unpaged when its restart period is five minutes or
-longer, each outage lasts less than two minutes, and no phase failure has yet
-been stored; one concrete case is a fresh deployment that is OOM-killed several
-minutes into every startup.
+A slow crash loop, with a restart period of five minutes or longer and outages
+of less than two minutes, can page only through a stored phase failure. A start
+stores `failed` on an Interpret, Project or Verify phase that the last exit
+interrupted, until that phase runs again.
+
+| Slow crash loop | Page |
+| --- | --- |
+| The phase stays `failed` for 2 minutes after a start | `BignamePhaseFailed` |
+| It runs again sooner, and scrapes see it `failed` at least once in every 10 minutes | `BignamePhaseRunnerPhaseRetrying` after 25 minutes |
+| It runs again sooner, and scrapes see no `failed` for 10 minutes in each cycle, such as with restarts 12 minutes apart | None |
+| No phase failure is stored, such as a fresh deployment that is OOM-killed several minutes into every startup | None |
 
 A restart no longer costs Interpret a restore of a chain's whole retained
 history: Ethereum mainnet, Ethereum Sepolia and Base all use the
