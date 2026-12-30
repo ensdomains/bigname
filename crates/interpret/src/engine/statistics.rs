@@ -11,14 +11,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 
 use super::{Engine, RunMode};
 
 /// The fewest ENSv2 events between two refreshes that follow a first one.
 const REFRESH_FLOOR: u64 = 1_000;
 /// A failed refresh is not tried again sooner than this.
-const RETRY_AFTER: Duration = Duration::from_secs(60);
+pub(super) const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// `ANALYZE` waits behind another `ANALYZE`, a `VACUUM` or an index build on the table. The
 /// lock wait bounds that; the statement limit bounds the lock wait and the sample together.
@@ -167,9 +167,12 @@ pub(super) fn ensv2_events<'a>(source_families: impl IntoIterator<Item = &'a str
     u64::try_from(count).unwrap_or(u64::MAX)
 }
 
-/// In a transaction of its own, so the limits end with it and the lock is held no longer
-/// than the statement.
-async fn analyze(pool: &PgPool, timeouts: Timeouts) -> sqlx::Result<()> {
+/// A transaction of its own for one maintenance statement, so the limits end with it and the
+/// lock is held no longer than the statement.
+pub(super) async fn begin_bounded(
+    pool: &PgPool,
+    timeouts: Timeouts,
+) -> sqlx::Result<Transaction<'static, Postgres>> {
     let mut transaction = pool.begin().await?;
     sqlx::query(
         "SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
@@ -178,6 +181,11 @@ async fn analyze(pool: &PgPool, timeouts: Timeouts) -> sqlx::Result<()> {
     .bind(format!("{}ms", timeouts.statement.as_millis()))
     .execute(&mut *transaction)
     .await?;
+    Ok(transaction)
+}
+
+async fn analyze(pool: &PgPool, timeouts: Timeouts) -> sqlx::Result<()> {
+    let mut transaction = begin_bounded(pool, timeouts).await?;
     sqlx::query("/* interpret:statistics.refresh */ ANALYZE normalized_events")
         .execute(&mut *transaction)
         .await?;

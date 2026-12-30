@@ -54,6 +54,7 @@ pub struct Engine {
     loader_choices: loader_choice::LoaderChoices,
     prior_sessions: prior_sessions::PriorSessions,
     statistics: statistics::Schedule,
+    pending_list: pending_list::Schedule,
 }
 
 impl Engine {
@@ -73,6 +74,7 @@ impl Engine {
             loader_choices: loader_choice::LoaderChoices::default(),
             prior_sessions: prior_sessions::PriorSessions::default(),
             statistics: statistics::Schedule::default(),
+            pending_list: pending_list::Schedule::default(),
         }
     }
 
@@ -322,6 +324,8 @@ impl Engine {
         );
         self.statistics
             .record(&request.chain_id, request.mode, complete, ensv2_events);
+        self.pending_list
+            .record(&request.chain_id, request.mode, ensv2_events);
         profile_phase(profile, "write_batch", phase_started, None);
         let phase_started = Instant::now();
         // Lookahead restores each batch from the database, so it keeps no session.
@@ -436,6 +440,8 @@ pub(crate) mod adaptive;
 mod inconsistent_skips;
 #[path = "engine/loader_choice.rs"]
 mod loader_choice;
+#[path = "engine/pending_list.rs"]
+mod pending_list;
 #[path = "engine/planning.rs"]
 mod planning;
 #[path = "engine/prior_sessions.rs"]
