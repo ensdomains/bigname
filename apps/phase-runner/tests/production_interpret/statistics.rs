@@ -6,6 +6,9 @@ use phase_runner::phase::{AfterProgressFuture, PhaseBatchOutcome};
 
 use super::*;
 
+#[path = "pending_list.rs"]
+mod pending_list;
+
 const REFRESHED: &str = "interpret refreshed normalized_events statistics";
 
 /// The production Interpret phase, one block per batch, with each batch and each refresh
@@ -100,7 +103,18 @@ async fn analyzed_rows(pool: &PgPool) -> Result<f32> {
 async fn redo(
     scratch: &ScratchDatabase,
     chain: &str,
-    phase: Arc<ObservedInterpret>,
+    phase: Arc<dyn Phase>,
+    cancellation: CancellationToken,
+) -> Result<(phase_runner::error::RunnerResult<()>, String)> {
+    redo_through(scratch, chain, 2, phase, cancellation).await
+}
+
+/// Runs an operator Interpret redo of blocks 0 to `to` and returns its result with the log.
+async fn redo_through(
+    scratch: &ScratchDatabase,
+    chain: &str,
+    to: i64,
+    phase: Arc<dyn Phase>,
     cancellation: CancellationToken,
 ) -> Result<(phase_runner::error::RunnerResult<()>, String)> {
     let phases = PhaseSet::with_ingest_and_interpret(
@@ -124,7 +138,7 @@ async fn redo(
         .redo(
             &chain_config(chain)?,
             RedoPhase::Phase(PhaseName::Interpret),
-            BlockRange::new(0, 2)?,
+            BlockRange::new(0, to)?,
             cancellation,
         )
         .with_subscriber(subscriber)
