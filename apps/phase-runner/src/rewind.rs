@@ -6,7 +6,7 @@ use crate::{
     heads::{BlockMarker, HeadMarkers, publish_heads},
     phase::{BlockRange, PhaseName},
     phase_lock::PhaseLock,
-    redo_stamp::owns_required_redo,
+    redo_stamp::{REQUIRED_REDO_PREFIX, owns_required_redo},
     transitions::redo_rerun_instruction,
 };
 
@@ -14,6 +14,16 @@ use crate::{
 pub struct RewindOutcome {
     pub previous: BlockMarker,
     pub ancestor: BlockMarker,
+}
+
+#[derive(sqlx::FromRow)]
+struct InterruptedRedoRow {
+    phase_name: String,
+    redo_mode: Option<String>,
+    redo_from_block_number: Option<i64>,
+    redo_to_block_number: Option<i64>,
+    end_after_rewind: Option<i64>,
+    last_error: Option<String>,
 }
 
 pub async fn rewind_to_ancestor(
@@ -169,7 +179,7 @@ async fn rewind_with_lock(
             safe.as_ref().expect("checked safe marker").number
         )));
     }
-    require_rewind_preserves_operator_redo(pool, chain_id, ancestor.number).await?;
+    require_rewind_preserves_interrupted_redo(pool, chain_id, ancestor.number).await?;
     publish_heads(
         pool,
         chain_id,
@@ -183,45 +193,61 @@ async fn rewind_with_lock(
     Ok(RewindOutcome { previous, ancestor })
 }
 
-async fn require_rewind_preserves_operator_redo(
+async fn require_rewind_preserves_interrupted_redo(
     pool: &PgPool,
     chain_id: &str,
     ancestor: i64,
 ) -> RunnerResult<()> {
-    let row: Option<(Option<i64>, Option<i64>, Option<String>)> = sqlx::query_as(
-        "SELECT redo_from_block_number, redo_to_block_number, last_error
+    // The rewind stamp widens an Interpret redo through Interpret's recorded head.
+    let rows: Vec<InterruptedRedoRow> = sqlx::query_as(
+        "SELECT phase_name, redo_mode, redo_from_block_number, redo_to_block_number,
+                CASE WHEN phase_name = 'interpret'
+                     THEN GREATEST(redo_to_block_number, current_block_number)
+                     ELSE redo_to_block_number END AS end_after_rewind,
+                last_error
          FROM chain_phase_state
-         WHERE chain_id = $1 AND phase_name = 'ingest' AND redo_in_progress",
+         WHERE chain_id = $1 AND phase_name IN ('ingest', 'interpret') AND redo_in_progress
+         ORDER BY phase_name",
     )
     .bind(chain_id)
-    .fetch_optional(pool)
+    .fetch_all(pool)
     .await
     .map_err(|error| {
         RunnerError::database(
-            format!("failed to load retained Ingest redo before rewinding chain {chain_id}"),
+            format!("failed to load retained redo before rewinding chain {chain_id}"),
             error,
         )
     })?;
-    let Some((from, to, last_error)) = row else {
-        return Ok(());
-    };
-    // Required Ingest work can recover its readable suffix through Live intake.
-    if last_error.as_deref().is_some_and(owns_required_redo) {
-        return Ok(());
-    }
-    let (from, to) = from.zip(to).ok_or_else(|| {
-        RunnerError::data_integrity(format!(
-            "retained Ingest redo for chain {chain_id} is missing its range before rewind"
-        ))
-    })?;
-    let range = BlockRange::new(from, to)?;
-    if range.to > ancestor {
-        let instruction = redo_rerun_instruction(chain_id, PhaseName::Ingest, None, Some(range));
-        return Err(RunnerError::data_integrity(format!(
-            "cannot rewind chain {chain_id} to ancestor block {ancestor}: interrupted Ingest \
-             redo {from}..{to} would lose its readable range end; {instruction} to complete \
-             the covering Ingest repair before rewinding"
-        )));
+    for row in rows {
+        let phase: PhaseName = row.phase_name.parse()?;
+        let owner = row.last_error.as_deref().unwrap_or_default();
+        // Required Ingest work can recover its readable suffix through Live intake, whatever
+        // Interpret holds. For a required Interpret redo, Live starts only while it is pending.
+        if phase == PhaseName::Ingest && owns_required_redo(owner) {
+            return Ok(());
+        }
+        if phase == PhaseName::Interpret && owner.starts_with(REQUIRED_REDO_PREFIX) {
+            continue;
+        }
+        let (Some(from), Some(to), Some(end_after_rewind)) = (
+            row.redo_from_block_number,
+            row.redo_to_block_number,
+            row.end_after_rewind,
+        ) else {
+            return Err(RunnerError::data_integrity(format!(
+                "retained {phase} redo for chain {chain_id} is missing its range before rewind"
+            )));
+        };
+        let range = BlockRange::new(from, to)?;
+        if end_after_rewind > ancestor {
+            let instruction =
+                redo_rerun_instruction(chain_id, phase, row.redo_mode.as_deref(), Some(range));
+            return Err(RunnerError::data_integrity(format!(
+                "cannot rewind chain {chain_id} to ancestor block {ancestor}: interrupted {phase} \
+                 redo {from}..{to} would be left ending above the readable head; {instruction} to \
+                 complete it before rewinding"
+            )));
+        }
     }
     Ok(())
 }
