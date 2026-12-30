@@ -37,9 +37,9 @@ pub const CREATE_STAMP: &str = "UPDATE chain_phase_state
 ///
 /// A flag recomputation keeps its mode, because an Interpret redo refuses labels whose flags are
 /// stale. The text records that the merged range still needs an Interpret redo, which the
-/// recomputation's completion stamps. It is the pending text, also over an active one: a rewind can
-/// leave the merged range ending above the published head, and Live, which has to fetch those
-/// blocks, starts beside a pending redo only.
+/// recomputation's completion stamps. It is the pending text, also over an active one: a reorg to
+/// a shorter chain, or a rewind, can leave the merged range ending above the published head, and
+/// Live, which has to fetch those blocks, starts beside a pending redo only.
 #[doc(hidden)]
 pub const EXTEND_STAMP: &str = "UPDATE chain_phase_state
      SET redo_attempt_generation = redo_attempt_generation + 1,

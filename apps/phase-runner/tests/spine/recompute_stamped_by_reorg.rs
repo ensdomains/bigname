@@ -281,17 +281,16 @@ async fn a_fork_after_the_last_recompute_progress_beside_a_project_redo_keeps_th
     assert_every_range("progress-project", Publish::AfterProgress, true).await
 }
 
-/// A rewind leaves the stamped range ending above the published head, where a rerun is refused.
-/// Only Live can fetch the missing block, so the stamp must let a supervisor start run it, whatever
-/// text the interrupted recomputation left on the row.
+/// A rewind over a recomputation that a reorg has stamped leaves the merged range ending above the
+/// published head, where a rerun is refused. Only Live can fetch the missing block, so the stamp
+/// must let a supervisor start run it. Without a stamp the rewind itself is refused.
 #[tokio::test]
 async fn a_rewind_over_an_interrupted_recompute_is_filled_by_live() -> Result<()> {
     for (row, left_text) in [
-        ("killed", None),
-        ("failed", Some("recompute interrupted")),
+        ("stamped", "required downstream redo: an earlier reorg"),
         (
-            "killed-rerun",
-            Some("required downstream redo active: an earlier reorg"),
+            "stamped-failed",
+            "required downstream redo: an earlier reorg; last attempt failed: recompute interrupted",
         ),
     ] {
         let chain_id = format!("rewind-recompute-{row}");
