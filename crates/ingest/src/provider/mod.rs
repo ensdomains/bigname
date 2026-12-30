@@ -28,6 +28,8 @@ mod request_tests;
 mod reth_db;
 mod rpc;
 #[cfg(test)]
+mod smaller_log_read_tests;
+#[cfg(test)]
 mod tuning_tests;
 mod types;
 

@@ -8,9 +8,9 @@ use crate::{
     IngestConfig,
     engine::prefetch::RangeLogCache,
     test_chain::{
-        CUT_BODIES, NOISE_ADDRESS, NOISE_TOPIC, Tamper, TestBlock, TestChain, TestLog,
-        TestTransaction, WATCHED_ADDRESS, WATCHED_TOPIC, WIDEST_FILTER_POSITION, hash_of, serve,
-        serve_with_config,
+        BLOCK_RECEIPTS, BlockReceiptsAnswer, CUT_BODIES, NOISE_ADDRESS, NOISE_TOPIC, Tamper,
+        TestBlock, TestChain, TestLog, TestTransaction, WATCHED_ADDRESS, WATCHED_TOPIC,
+        WIDEST_FILTER_POSITION, hash_of, serve, serve_with_config,
     },
 };
 
@@ -159,6 +159,38 @@ async fn a_cut_prefetch_no_wider_than_the_window_is_not_read_again() -> Result<(
             .contains("failed to prefetch selected chain logs"),
         "{error}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_window_whose_blocks_are_each_over_the_log_cap_stores_the_same_facts() -> Result<()> {
+    let chain = TestChain::synthetic(FIRST, 4, 2);
+    let tamper = Tamper::LogCap {
+        logs: 1,
+        refusal: (-32602, "query exceeds max results 20000"),
+        receipts: BlockReceiptsAnswer::Complete,
+    };
+    let filter = filter(FIRST + 3);
+    let mut facts = Vec::new();
+    for tamper in [tamper, Tamper::None] {
+        let node = serve(chain.clone(), tamper).await?;
+        let window = WindowReader {
+            provider: &Arc::new(node.provider),
+            coinbase: None,
+            prefetch: None,
+            filter: &filter,
+        }
+        .fetch(FIRST, FIRST + 3)
+        .await?;
+        facts.push(window.facts);
+        let receipts = if tamper == Tamper::None { 0 } else { 2 };
+        assert_eq!(node.counts.get(BLOCK_RECEIPTS), receipts);
+    }
+    assert_eq!(facts[0].blocks, facts[1].blocks);
+    assert_eq!(facts[0].transactions, facts[1].transactions);
+    assert_eq!(facts[0].receipts, facts[1].receipts);
+    assert_eq!(facts[0].logs, facts[1].logs);
+    assert_eq!(facts[1].logs.len(), 6);
     Ok(())
 }
 

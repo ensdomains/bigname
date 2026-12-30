@@ -82,6 +82,35 @@ pub(crate) enum Tamper {
     /// Every range log query over more than 256 blocks, such as a prefetch, is cut part-way
     /// through its body. Narrower range queries are answered.
     CutWideLogBodies,
+    /// Range queries that match more than `logs` logs are refused with `refusal`, a JSON-RPC
+    /// code and message, and `eth_getBlockReceipts` answers `receipts`.
+    LogCap {
+        logs: usize,
+        refusal: (i64, &'static str),
+        receipts: BlockReceiptsAnswer,
+    },
+    /// Range queries over more than `blocks` blocks time out.
+    SlowRanges {
+        blocks: i64,
+        timeout: Timeout,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BlockReceiptsAnswer {
+    Complete,
+    Empty,
+    Null,
+    Refused(i64, &'static str),
+}
+
+/// How a timed-out range query is answered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Timeout {
+    JsonRpc(i64, &'static str),
+    Http(&'static str),
+    /// Never, on a connection that stays open.
+    Silence,
 }
 
 impl Tamper {
@@ -89,15 +118,27 @@ impl Tamper {
         match self {
             Self::CutBatchBodies => request.is_array(),
             Self::CutBlockReceiptsBodies => request["method"] == "eth_getBlockReceipts",
-            Self::CutWideLogBodies => {
-                let bound = |key: &str| request["params"][0][key].as_str().and_then(parse_quantity);
-                request["method"] == "eth_getLogs"
-                    && matches!((bound("fromBlock"), bound("toBlock")),
-                        (Some(from), Some(to)) if to - from >= 256)
-            }
+            Self::CutWideLogBodies => range_query_blocks(request) > Some(256),
             _ => false,
         }
     }
+
+    fn times_out(self, request: &Value) -> Option<Timeout> {
+        match self {
+            Self::SlowRanges { blocks, timeout } if range_query_blocks(request) > Some(blocks) => {
+                Some(timeout)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Blocks a range log query spans, or `None` for any other request.
+fn range_query_blocks(request: &Value) -> Option<i64> {
+    let bound = |key: &str| request["params"][0][key].as_str().and_then(parse_quantity);
+    (request["method"] == "eth_getLogs")
+        .then(|| Some(bound("toBlock")? - bound("fromBlock")? + 1))
+        .flatten()
 }
 
 #[derive(Clone, Debug)]
@@ -310,11 +351,39 @@ impl TestNode {
                 if let Some(error) = self.refuse_range_logs(&filter) {
                     return json!({ "jsonrpc": "2.0", "id": id, "error": error });
                 }
-                self.logs(&filter)
+                let logs = self.logs(&filter);
+                if let Tamper::LogCap {
+                    logs: cap,
+                    refusal: (code, message),
+                    ..
+                } = self.tamper
+                    && logs.as_array().is_some_and(|logs| logs.len() > cap)
+                {
+                    let error = json!({ "code": code, "message": message });
+                    return json!({ "jsonrpc": "2.0", "id": id, "error": error });
+                }
+                logs
             }
             "eth_getBlockReceipts" => {
                 self.counts.record(BLOCK_RECEIPTS);
-                self.block_receipts(&params)
+                match self.tamper {
+                    Tamper::LogCap {
+                        receipts: BlockReceiptsAnswer::Refused(code, message),
+                        ..
+                    } => {
+                        let error = json!({ "code": code, "message": message });
+                        return json!({ "jsonrpc": "2.0", "id": id, "error": error });
+                    }
+                    Tamper::LogCap {
+                        receipts: BlockReceiptsAnswer::Empty,
+                        ..
+                    } => json!([]),
+                    Tamper::LogCap {
+                        receipts: BlockReceiptsAnswer::Null,
+                        ..
+                    } => Value::Null,
+                    _ => self.block_receipts(&params),
+                }
             }
             "eth_getTransactionReceipt" => {
                 self.counts.record("eth_getTransactionReceipt");
@@ -466,7 +535,11 @@ impl TestNode {
         params
             .first()
             .and_then(Value::as_str)
-            .and_then(|hash| self.chain.block_by_hash(hash))
+            .and_then(|block| {
+                self.chain
+                    .block_by_hash(block)
+                    .or_else(|| self.chain.block(parse_quantity(block)?))
+            })
             .map_or(Value::Null, |block| {
                 Value::Array(
                     block
@@ -698,6 +771,8 @@ pub(crate) const NULL_RECEIPT_ANSWERS: &str = "null receipt answers";
 pub(crate) const NULL_TRANSACTION_ANSWERS: &str = "null transaction answers";
 /// Label for each response a `Cut*Bodies` tamper cut after its headers.
 pub(crate) const CUT_BODIES: &str = "cut bodies";
+/// Label for each range query a `SlowRanges` tamper timed out.
+pub(crate) const TIMED_OUT: &str = "timed out";
 
 pub(crate) struct TestEndpoint {
     pub(crate) endpoint: String,
@@ -742,6 +817,33 @@ pub(crate) async fn serve_with_config(
                         );
                         let _ = socket.write_all(cut.as_bytes()).await;
                         break;
+                    }
+                    if let Some(timeout) = node.tamper.times_out(&request) {
+                        node.counts.record(TIMED_OUT);
+                        let (status, body) = match timeout {
+                            Timeout::JsonRpc(code, message) => (
+                                "200 OK",
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": request["id"],
+                                    "error": { "code": code, "message": message },
+                                })
+                                .to_string(),
+                            ),
+                            Timeout::Http(status) => (status, String::new()),
+                            Timeout::Silence => {
+                                let _ = socket.read(&mut [0_u8; 1]).await;
+                                break;
+                            }
+                        };
+                        let answer = format!(
+                            "HTTP/1.1 {status}\r\ncontent-length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if socket.write_all(answer.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        continue;
                     }
                     let response =
                         serde_json::from_str::<Value>(&body).map_or(Value::Null, |request| {
