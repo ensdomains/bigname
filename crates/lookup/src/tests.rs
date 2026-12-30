@@ -2507,8 +2507,8 @@ async fn hanging_gateways_are_cut_off_by_the_ccip_read_budget_in_band() -> AnyRe
     assert_eq!(record.value, None);
     assert_eq!(
         record.failure_reason.as_deref(),
-        Some("resolver_call_failed"),
-        "budget exhaustion must fail this record in band, like a configured timeout"
+        Some("ccip_read_failed"),
+        "budget exhaustion must fail this record in band"
     );
     // One stalled URL alone would take the 1500 ms per-request timeout; the
     // 400 ms test budget must have ended the chain well before that.
@@ -4740,4 +4740,5 @@ fn assert_hash_pinned(requests: &[Value], expected_hash: &str) {
 mod ens_ccip;
 mod family_marker;
 mod gateway_destination;
+mod gateway_unreachable;
 mod textless;

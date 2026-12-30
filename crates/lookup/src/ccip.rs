@@ -20,7 +20,7 @@ pub use destination::{
     install_gateway_refusal_observer,
 };
 #[cfg(test)]
-pub(crate) use gateway::encode_batch_query_for_test;
+pub(crate) use gateway::{encode_batch_query_for_test, fetch as fetch_gateway_for_test};
 
 const MAX_CCIP_REDIRECTS: usize = 4;
 /// Gateway time one CCIP-Read resolution may spend in total, summed over every
