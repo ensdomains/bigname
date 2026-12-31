@@ -1835,15 +1835,19 @@ names the full range.
 An Interpret redo that stopped at a label with a stale flag would stop there
 again. The refusal then names the [flag
 recomputation](deployment.md#phase-runner-configuration) that has to come first.
-While Project records a manifest change or another content hash, that one is
-refused too, and the refusal names no command.
+All chains share their labels, so that can be one on another chain, which
+observed the label last. Once the flag is current, the refusal names the
+Interpret redo again. While Project records a manifest change or another content
+hash, a recomputation on the same chain is refused too, and the refusal names no
+command.
 
 An interrupted Interpret redo or flag recomputation needs a completed Ingest. So
-does the Interpret redo that has to come before an interrupted Project redo. A
-start with another source list records a completed Ingest as failed. Until the
-next start has checked it again, the refusal names no command and asks for a
-supervisor start. One with the right sources checks Ingest although the redo is
-unfinished, and then stops and prints what has to come next.
+does the Interpret redo that has to come before an interrupted Project redo.
+While Ingest has a required redo, the refusal names that one. A start with
+another source list records a completed Ingest as failed. Until the next start
+has checked it again, the refusal names no command and asks for a supervisor
+start. One with the right sources checks Ingest although the redo is unfinished,
+and then stops and prints what has to come next.
 
 The row that changes the owner ends a standstill. A reorg stamps Interpret and
 Project together. The operator's Project redo cannot be rerun until Interpret
@@ -1872,7 +1876,8 @@ refusal says what has to come first:
   over such a redo.
 - A manifest change that Interpret has not adopted. A discovered contract is
   watched while the manifest version that found it is active, so Interpret has
-  to find it again under a new version.
+  to find it again under a new version. When the change also widened the watch
+  plan, the Ingest redo that it requires comes first.
 
 When one of the first two begins just before the attempt reads the list, the
 attempt fails and its retry gets that refusal.

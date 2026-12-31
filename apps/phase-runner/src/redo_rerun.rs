@@ -5,9 +5,9 @@ use sqlx::{Postgres, Transaction};
 use crate::{
     error::{RunnerError, RunnerResult},
     phase::{BlockRange, PhaseName, RunMode},
-    redo_extent::stopped_at_a_stale_flag,
     redo_hash_adoption::full_hash_range,
     redo_manifest_attestation::{has_marker_prefix, token_to_attest},
+    redo_stale_flag,
     transitions::{
         PhaseStateRow, expected_content_hash, redo_rerun_instruction, stale_content_hash,
     },
@@ -34,34 +34,13 @@ pub(crate) async fn interpret_rerun(
     let redo_mode = interpret.redo_mode.as_deref();
     let command =
         |range| redo_rerun_instruction(chain_id, PhaseName::Interpret, redo_mode, Some(range));
-    let mode = RunMode::RecomputeFlags(recorded_range);
-    if stopped_at_a_stale_flag(interpret) {
-        let BlockRange { from, to } = recorded_range;
-        match stale_content_hash(rows, PhaseName::Interpret, &mode)? {
-            None => {
-                return Ok(InterpretRerun::Command {
-                    text: format!(
-                        "run `phase-runner redo --chain {chain_id} --phase recompute-flags \
-                         --from-block {from} --to-block {to}`"
-                    ),
-                    attests: false,
-                    caution: "; that redo stopped at a stale label flag, so the range must also \
-                              reach the block that first showed the label",
-                });
-            }
-            // The redo adopts this binary's hash first, and stops there again.
-            Some(stale) if stale.recorded_phase == PhaseName::Interpret => {}
-            Some(stale) => {
-                return Ok(InterpretRerun::Refused(format!(
-                    "it stopped at a stale label flag, and this binary refuses the flag \
-                     recomputation that it needs, because phase {} records {}",
-                    stale.recorded_phase,
-                    stale.recorded.as_deref().unwrap_or("no content hash")
-                )));
-            }
-        }
+    let recomputation =
+        redo_stale_flag::recomputation(transaction, chain_id, rows, interpret, recorded_range);
+    if let Some(recomputation) = recomputation.await? {
+        return Ok(recomputation);
     }
     if redo_mode == Some("recompute_flags") {
+        let mode = RunMode::RecomputeFlags(recorded_range);
         let Some(stale) = stale_content_hash(rows, PhaseName::Interpret, &mode)? else {
             return Ok(InterpretRerun::Command {
                 text: command(recorded_range),

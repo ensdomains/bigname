@@ -1335,6 +1335,17 @@ The Interpret redo replays from the first block of the recorded range to
 Interpret's cursor. After a recompute over the full retained range that is a
 full replay.
 
+All chains share their labels, and a recompute always finds a label on the chain
+and at the block that observed it last. When that was another chain, run
+`recompute-flags` on that chain over a range that holds the block, and then
+rerun the stopped redo. A redo, rewind or start that waits for the stopped redo
+prints the command for the right chain and range. The label's row says it too:
+
+```sql
+SELECT provenance ->> 'chain_id', provenance ->> 'block_number'
+FROM bigname_phase.label_preimages WHERE labelhash = '<hash from the error>';
+```
+
 An unrelated ordinary Project redo remains pending and unchanged unless a
 visibility transition expands its demanded range. There is no preliminary
 Project refresh or separate handoff marker. Recompute and bounded Project
@@ -3027,11 +3038,13 @@ What changes for an operator:
   `InvalidTransition` before.
 - A redo blocked by another phase's interrupted redo names the command that
   finishes that redo. For an Interpret redo that stopped at a stale label flag
-  that is a flag recomputation. While Interpret records another interpreter
-  content hash, an interrupted Project redo cannot be finished. The refusal then
-  asks for the Interpret redo that has to come first. At an interrupted flag
-  recomputation it names no command. While Ingest reads `failed` after a start
-  with other sources, it asks for a supervisor start that checks Ingest again.
+  that is a flag recomputation, which can be one on another chain. While
+  Interpret records another interpreter content hash, an interrupted Project redo
+  cannot be finished. The refusal then asks for the Interpret redo that has to
+  come first. At an interrupted flag recomputation it names no command. When an
+  Interpret redo has to run and Ingest has a required redo, it names that one.
+  While Ingest reads `failed` after a start with other sources, it asks for a
+  supervisor start that checks Ingest again.
 - A supervisor start that stops at an interrupted Project redo after such a
   change asks for that Interpret redo too. It named the Project command before,
   which was refused.

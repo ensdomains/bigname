@@ -163,14 +163,46 @@ async fn a_recompute_takes_over_the_interpret_redo_that_a_stale_label_stopped() 
             "{kind}: {stopped}"
         );
         if !required {
-            let blocked = redo(RedoPhase::Phase(PhaseName::Ingest), 2, 2)
-                .await
-                .expect_err("the stopped redo blocks an Ingest redo");
-            let first = format!(
-                "finish it first: run `phase-runner redo --chain {chain} --phase recompute-flags \
-                 --from-block 2 --to-block 2`"
-            );
-            assert!(blocked.to_string().contains(&first), "{blocked}");
+            // What waits for the stopped redo names the chain and the blocks that hold the flag.
+            let current = bigname_domain::normalization::ENS_NORMALIZER_VERSION;
+            for (version, observed_on, block, first) in [
+                (
+                    "stale-version",
+                    "chain-b",
+                    7,
+                    "chain-b --phase recompute-flags --from-block 7 --to-block 7`; that redo \
+                     stopped at a stale label flag that this other chain observed last, so rerun \
+                     it afterwards",
+                ),
+                (current, chain, 1, "CHAIN --phase interpret --from-block 2"),
+                (
+                    "stale-version",
+                    chain,
+                    1,
+                    "CHAIN --phase recompute-flags --from-block 1 --to-block 2`; that redo \
+                     stopped at a stale label flag, and the recomputation takes it over",
+                ),
+            ] {
+                sqlx::query(
+                    "UPDATE label_preimages
+                     SET normalizer_version = $1,
+                         provenance = jsonb_build_object('chain_id', $2::text, 'block_number', $3::bigint)
+                     WHERE decoded_label = 'alice'",
+                )
+                .bind(version)
+                .bind(observed_on)
+                .bind(i64::from(block))
+                .execute(pool)
+                .await?;
+                let blocked = redo(RedoPhase::Phase(PhaseName::Ingest), 2, 2)
+                    .await
+                    .expect_err("the stopped redo blocks an Ingest redo");
+                let first = format!(
+                    "run `phase-runner redo --chain {}",
+                    first.replace("CHAIN", chain)
+                );
+                assert!(blocked.to_string().contains(&first), "{blocked}");
+            }
         }
         let short = redo(RedoPhase::RecomputeFlags, 0, 1)
             .await

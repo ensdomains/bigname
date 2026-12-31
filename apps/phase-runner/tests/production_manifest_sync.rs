@@ -1129,13 +1129,60 @@ fn copy_deployment_profile_with_ens_v2_registries(
 /// version, Interpret has to find it again before a reference can confirm the stored logs.
 #[tokio::test]
 async fn a_manifest_change_refuses_a_verify_redo_with_a_reference() -> Result<()> {
+    let checked_in = checked_in_sepolia_root();
+    let version_4 = std::env::temp_dir().join(format!("bigname-registry-v4-{}", Uuid::new_v4()));
+    copy_dir(&checked_in, &version_4)?;
+    let family = version_4.join("ethereum/ens/ens_v2_registry_l1");
+    let manifest = fs::read_to_string(family.join("v3.toml"))?;
+    let manifest = manifest.replacen("manifest_version = 3", "manifest_version = 4", 1);
+    fs::write(family.join("v4.toml"), manifest)?;
+    fs::remove_file(family.join("v3.toml"))?;
+    let narrow =
+        copy_deployment_profile_with_ens_v2_registries(&checked_in, without_approval_for_all)?;
+    let ingest_first = "--phase ingest --from-block 10893181 --to-block 12000000`";
+    for (before, after, is_watched_after, next, next_beside_a_redo) in [
+        (
+            &checked_in,
+            &version_4,
+            false,
+            "start the interpreter content-hash rotation",
+            "finish it first: rerun `phase-runner redo --chain ethereum-sepolia --phase interpret",
+        ),
+        // The change also watches one more event, and Interpret waits for its logs.
+        (&narrow, &checked_in, true, ingest_first, ingest_first),
+    ] {
+        let (refusals, is_watched) = verify_redos_after_a_manifest_change(before, after).await?;
+        assert_eq!(is_watched, (true, is_watched_after));
+        let [refused, beside_a_redo] = refusals;
+        let reason = "before Interpret has adopted the manifest change";
+        assert!(
+            refused.contains(reason) && refused.contains(next),
+            "{refused}"
+        );
+        let reason = "while phase interpret is running";
+        assert!(beside_a_redo.contains(reason), "{beside_a_redo}");
+        assert!(
+            beside_a_redo.contains(next_beside_a_redo),
+            "{beside_a_redo}"
+        );
+    }
+    fs::remove_dir_all(&version_4)?;
+    fs::remove_dir_all(&narrow)?;
+    Ok(())
+}
+
+/// The refusals after the change and then beside an unfinished Interpret redo, and whether a
+/// contract that Interpret found is watched before and after the change.
+async fn verify_redos_after_a_manifest_change(
+    before: &std::path::Path,
+    after: &std::path::Path,
+) -> Result<([String; 2], (bool, bool))> {
     const CHAIN: &str = "ethereum-sepolia";
     const FOUND: &str = "0x00000000000000000000000000000000000000d1";
     const HEAD: i64 = 12_000_000;
     let scratch = ScratchDatabase::create("production_manifest_change_verify_redo").await?;
     let pool = scratch.pool();
-    let version_3 = checked_in_sepolia_root();
-    sync_schema_v2_repository(pool, &load_repository(&version_3)?).await?;
+    sync_schema_v2_repository(pool, &load_repository(before)?).await?;
     let intake = seed_completed_ingest_range_through(&scratch, CHAIN, HEAD).await?;
     seed_announced_registry_address(pool, CHAIN, "ens", FOUND).await?;
     sqlx::query(
@@ -1162,18 +1209,9 @@ async fn a_manifest_change_refuses_a_verify_redo_with_a_reference() -> Result<()
         let mut addresses = queries.iter().flat_map(|query| &query.addresses);
         anyhow::Ok(addresses.any(|address| address == FOUND))
     };
-    assert!(is_watched().await?);
-
-    let version_4 = std::env::temp_dir().join(format!("bigname-registry-v4-{}", Uuid::new_v4()));
-    copy_dir(&version_3, &version_4)?;
-    let family = version_4.join("ethereum/ens/ens_v2_registry_l1");
-    let manifest = fs::read_to_string(family.join("v3.toml"))?;
-    let manifest = manifest.replacen("manifest_version = 3", "manifest_version = 4", 1);
-    fs::write(family.join("v4.toml"), manifest)?;
-    fs::remove_file(family.join("v3.toml"))?;
-    sync_schema_v2_repository(pool, &load_repository(&version_4)?).await?;
-    fs::remove_dir_all(&version_4)?;
-    assert!(!is_watched().await?);
+    let watched_before = is_watched().await?;
+    sync_schema_v2_repository(pool, &load_repository(after)?).await?;
+    let watched = (watched_before, is_watched().await?);
 
     let mut sources = intake.sources.to_vec();
     sources.push(SourceConfig::new_with_role(
@@ -1186,19 +1224,31 @@ async fn a_manifest_change_refuses_a_verify_redo_with_a_reference() -> Result<()
         "http://127.0.0.1:2",
     )?);
     let runner = loopback_runner(&scratch, "manifest-change-verify-redo")?;
-    let refused = runner
-        .redo(
-            &ChainConfig::new(CHAIN, sources, false)?,
-            RedoPhase::Phase(PhaseName::Verify),
-            BlockRange::new(0, HEAD)?,
-            CancellationToken::new(),
-        )
-        .await
-        .expect_err("a contract is missing until Interpret has run under the new version");
-    let reason = "before Interpret has adopted the manifest change";
-    assert!(refused.to_string().contains(reason), "{refused}");
+    let chain = ChainConfig::new(CHAIN, sources, false)?;
+    let range = BlockRange::new(0, HEAD)?;
+    let refused = || async {
+        let verify = RedoPhase::Phase(PhaseName::Verify);
+        let refused = runner.redo(&chain, verify, range, CancellationToken::new());
+        let refused = refused.await.expect_err("a contract can be missing");
+        refused.to_string()
+    };
+    let after_the_change = refused().await;
+    sqlx::query(
+        "UPDATE chain_phase_state
+         SET phase_status = 'running', redo_in_progress = true, redo_mode = 'redo',
+             redo_previous_phase_status = 'completed', redo_previous_started_at = started_at,
+             redo_previous_finished_at = finished_at, finished_at = NULL,
+             redo_attempt_generation = redo_attempt_generation + 1,
+             redo_from_block_number = 0, redo_to_block_number = current_block_number
+         WHERE chain_id = $1 AND phase_name = 'interpret'",
+    )
+    .bind(CHAIN)
+    .execute(pool)
+    .await?;
+    let refusals = [after_the_change, refused().await];
     drop(runner);
-    scratch.cleanup().await
+    scratch.cleanup().await?;
+    Ok((refusals, watched))
 }
 
 fn without_approval_for_all(manifest: String) -> String {

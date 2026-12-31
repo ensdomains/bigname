@@ -207,9 +207,26 @@ fn require_completed_ingest_redo(
     {
         return Ok(());
     }
+    required_ingest_redo(rows, chain_id)?.map_or(Ok(()), Err)
+}
+
+/// What has to happen before an Interpret redo can start, or None beside a completed Ingest.
+pub(crate) fn ingest_first(rows: &[PhaseStateRow], chain_id: &str) -> RunnerResult<Option<String>> {
+    if let Some(required) = required_ingest_redo(rows, chain_id)? {
+        return Ok(Some(required.to_string()));
+    }
+    let ingest = row_for(rows, PhaseName::Ingest)?.status()?;
+    Ok((ingest != PhaseStatus::Completed)
+        .then(|| "let a supervisor start check Ingest first".to_owned()))
+}
+
+fn required_ingest_redo(
+    rows: &[PhaseStateRow],
+    chain_id: &str,
+) -> RunnerResult<Option<RunnerError>> {
     let ingest = row_for(rows, PhaseName::Ingest)?;
     if !is_required_downstream_redo(ingest) {
-        return Ok(());
+        return Ok(None);
     }
     let range = ingest
         .redo_from_block_number
@@ -220,7 +237,7 @@ fn require_completed_ingest_redo(
             ))
         })
         .and_then(|(from, to)| BlockRange::new(from, to))?;
-    Err(required_ingest_redo_error(chain_id, range))
+    Ok(Some(required_ingest_redo_error(chain_id, range)))
 }
 
 pub(crate) fn required_ingest_redo_error(chain_id: &str, range: BlockRange) -> RunnerError {
@@ -392,12 +409,9 @@ async fn way_out(
         stale = current(rows, PhaseName::Interpret)?;
     }
     if (phase == PhaseName::Interpret || stale.is_some())
-        && row_for(rows, PhaseName::Ingest)?.status()? != PhaseStatus::Completed
+        && let Some(first) = ingest_first(rows, chain_id)?
     {
-        return Ok(
-            "; its redo waits for a completed Ingest, so let a supervisor start check Ingest first"
-                .to_owned(),
-        );
+        return Ok(format!("; its redo waits for a completed Ingest: {first}"));
     }
     if let Some(stale) = stale {
         let refusal =
