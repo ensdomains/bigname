@@ -263,7 +263,11 @@ async fn unrecoverable_interpret(
         .last_error
         .as_deref()
         .is_some_and(|owner| owner.starts_with(REQUIRED_REDO_PREFIX));
-    if let Some(rerun) = rerun.as_ref().filter(|_| !pending) {
+    // Nothing finishes a recomputation that this binary refuses to resume, pending or not.
+    if let Some(rerun) = rerun
+        .as_ref()
+        .filter(|rerun| !pending || matches!(rerun, InterpretRerun::Refused(_)))
+    {
         let range = retained_range(chain_id, interpret)?;
         // The operator reruns a flag recomputation, also one that a required redo was stamped onto.
         let required = interpret.redo_mode.as_deref() == Some("redo")

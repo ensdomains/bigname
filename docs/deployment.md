@@ -1307,8 +1307,9 @@ An interrupted recompute resumes its durable Interpret marker over the same
 range. A reorg or a required Ingest redo can ask for blocks to be derived again
 while a recompute is running or interrupted. The marker then covers both ranges
 and stays a recompute, which derives nothing again itself. A rewind can widen
-such a request. Without one, a `phase-runner rewind` below Interpret's cursor is
-refused until the recompute completes. To recover:
+such a request while the runner can still resume the recompute. Without a
+request, a `phase-runner rewind` below Interpret's cursor is refused until the
+recompute completes. To recover:
 
 1. After a reorg to a shorter chain, or such a rewind, the recorded range can
    end above the published head. A recompute is refused there with

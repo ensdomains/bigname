@@ -233,11 +233,40 @@ async fn rewind_waits_for_an_interrupted_recompute_below_the_ancestor() -> Resul
     scratch.cleanup().await
 }
 
+/// A manifest change asks for blocks 2 and 3 again, and their Ingest redo stamps a required redo
+/// onto the interrupted recomputation.
+async fn stamp_the_recompute(
+    scratch: &ScratchDatabase,
+    chain: &str,
+    configured: &ChainConfig,
+) -> Result<()> {
+    let mut transaction = scratch.pool().begin().await?;
+    bigname_manifests::install_required_ingest(
+        &mut transaction,
+        chain,
+        2,
+        bigname_manifests::RequiredIngestCause::ManifestWatchWidening,
+    )
+    .await?;
+    transaction.commit().await?;
+    leave_required_interpret_redo(scratch, configured, 2).await
+}
+
 #[tokio::test]
 async fn rewind_names_no_command_for_a_recompute_that_cannot_resume() -> Result<()> {
-    let (scratch, fixture, chain) = ready("rewind_cut_off_recompute").await?;
+    recompute_that_cannot_resume("rewind_cut_off_recompute", false).await
+}
+
+/// Its required redo is pending, but Live would only fill blocks for a redo that nothing finishes.
+#[tokio::test]
+async fn rewind_names_no_command_for_a_stamped_recompute_that_cannot_resume() -> Result<()> {
+    recompute_that_cannot_resume("rewind_cut_off_stamped_recompute", true).await
+}
+
+async fn recompute_that_cannot_resume(label: &str, stamped: bool) -> Result<()> {
+    let (scratch, fixture, chain) = ready(label).await?;
     let configured = live_chain(&chain, &fixture.endpoint)?;
-    let range = BlockRange::new(0, 1)?;
+    let mut range = BlockRange::new(0, 1)?;
     runner_with_interpret_phase(&scratch, "recompute", Arc::new(FailingInterpretPhase))?
         .redo(
             &configured,
@@ -247,6 +276,10 @@ async fn rewind_names_no_command_for_a_recompute_that_cannot_resume() -> Result<
         )
         .await
         .expect_err("the fixture must leave the recomputation unfinished");
+    if stamped {
+        stamp_the_recompute(&scratch, &chain, &configured).await?;
+        range = BlockRange::new(0, HEAD)?;
+    }
     record_marker(&scratch, &chain, "later-token").await?;
     let before = rewind_snapshot(scratch.pool(), &chain).await?;
 
@@ -603,18 +636,7 @@ async fn rewind_names_a_stamped_recompute_beside_a_failed_ingest_check() -> Resu
         )
         .await
         .expect_err("the fixture must leave the recomputation unfinished");
-    // A manifest change asks for blocks 2 and 3 again, and their Ingest redo stamps the
-    // recomputation.
-    let mut transaction = scratch.pool().begin().await?;
-    bigname_manifests::install_required_ingest(
-        &mut transaction,
-        &chain,
-        2,
-        bigname_manifests::RequiredIngestCause::ManifestWatchWidening,
-    )
-    .await?;
-    transaction.commit().await?;
-    leave_required_interpret_redo(&scratch, &configured, 2).await?;
+    stamp_the_recompute(&scratch, &chain, &configured).await?;
     let stamped = BlockRange::new(0, HEAD)?;
     let runner =
         runner_with_interpret_phase(&scratch, "killed", Arc::new(PanickingInterpretPhase))?;
