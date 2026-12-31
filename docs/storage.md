@@ -1685,13 +1685,14 @@ during that hold stops that chain with `LockHeld`. This redo also settles
 before it checks its range. When it is then refused for its range, a stale
 `live` row has already been recorded `completed`.
 
-An attempt of any phase that loses its lock connection is dropped wherever it
-waits. When it was waiting for the reply to a `BEGIN`, its pooled connection can
-come back with that transaction still open. The runner's writer pool therefore
-makes the same check as the API's pools before it hands out an idle connection.
-It rolls such a transaction back and logs a warning, so the retry's statements
-do not run inside it. The check takes the place of the database driver's ping,
-so an acquire costs no extra round trip.
+When the runner finds the lock connection of a phase lost during a batch, it
+drops the batch wherever it waits. When the batch was waiting for the reply to a
+`BEGIN`, its pooled connection can come back with that transaction still open.
+The runner's writer pool therefore makes the same check as the API's pools
+before it hands out an idle connection. It rolls such a transaction back and
+logs a warning, so the retry's statements do not run inside it. The check takes
+the place of the database driver's ping, so an acquire that finds no such
+transaction costs no extra round trip.
 
 A Live attempt probes its lock connection once per live poll interval, one
 second by default. An attempt whose lock connection is lost can keep writing
