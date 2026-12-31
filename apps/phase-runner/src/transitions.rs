@@ -300,10 +300,27 @@ async fn require_compatible_active_phase(
     ))
 }
 
-/// An unfinished Verify redo refuses no start once its lock is free. An Ingest redo widens it and
-/// clears its progress as it begins, and may have to fetch the logs that it misses.
+/// An interrupted Verify redo refuses no start. An Ingest redo widens it and clears its progress
+/// as it begins, and may have to fetch the logs that it misses.
 fn is_unfinished_verify_redo(row: &PhaseStateRow) -> bool {
     row.redo_in_progress && row.phase_name == PhaseName::Verify.as_str()
+}
+
+/// A Verify redo can begin after the command that starts an Ingest redo has looked at its lock,
+/// and would lose its attempt to that redo. This transaction keeps the lock, so none begins before
+/// the Ingest redo is on record and refuses it.
+pub(crate) async fn require_no_running_verify_redo(
+    transaction: &mut Transaction<'_, Postgres>,
+    rows: &[PhaseStateRow],
+    chain_id: &str,
+) -> RunnerResult<()> {
+    let phase = PhaseName::Verify;
+    if is_unfinished_verify_redo(row_for(rows, phase)?)
+        && !crate::phase_lock::try_in_transaction(transaction, chain_id, phase).await?
+    {
+        return Err(crate::phase_lock::held(chain_id, phase));
+    }
+    Ok(())
 }
 
 /// The other phases' `running` or `paused` rows that this start cannot run beside.
@@ -376,8 +393,10 @@ async fn way_out(
             );
         }
         // The Interpret redo that adopts the new hash supersedes the Project redo.
-        if current(rows, PhaseName::Interpret)?.is_some() {
-            return Ok(String::new());
+        if let Some(stale) = current(rows, PhaseName::Interpret)? {
+            let refusal =
+                crate::content_hash_refusal::refusal(transaction, rows, chain_id, phase, stale);
+            return Ok(format!("; {}", refusal.await?));
         }
         let stale =
             crate::content_hash_refusal::stale_project_redo_instruction(chain_id, rows, row);

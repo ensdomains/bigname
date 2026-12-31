@@ -699,6 +699,34 @@ async fn a_redo_blocked_by_an_interrupted_operator_redo_names_its_command() -> R
     scratch.cleanup().await
 }
 
+#[tokio::test]
+async fn a_redo_blocked_by_a_project_redo_of_another_interpreter_asks_for_its_redo() -> Result<()> {
+    let chain_id = "stopped-project-interpreter";
+    let scratch = chain_settled_by_supervisor_start(chain_id).await?;
+    redo_blocked_in(&scratch, chain_id, PhaseName::Project)
+        .await?
+        .kill(&scratch, chain_id, PhaseName::Project)
+        .await?;
+    sqlx::query(
+        "UPDATE chain_phase_state SET input_content_hash = 'another-interpreter'
+         WHERE chain_id = $1 AND phase_name IN ('interpret', 'project')",
+    )
+    .bind(chain_id)
+    .execute(scratch.pool())
+    .await?;
+
+    let refused = redo(&scratch, chain_id, RedoPhase::Phase(PhaseName::Ingest))
+        .await
+        .expect_err("the interrupted Project redo blocks an Ingest redo")
+        .to_string();
+    assert!(
+        refused.contains("while phase project is running; refusing derived writes for chain")
+            && refused.contains("full-range Interpret redo"),
+        "{refused}"
+    );
+    scratch.cleanup().await
+}
+
 /// The command would be refused, because its prerequisite Interpret is not completed.
 #[tokio::test]
 async fn a_supervisor_that_meets_a_project_redo_behind_its_own_repair_names_the_next_start()

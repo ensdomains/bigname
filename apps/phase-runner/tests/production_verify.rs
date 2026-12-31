@@ -3196,13 +3196,13 @@ async fn verify_redo_is_completed_after_a_failure_that_follows_its_last_batch() 
             .fetch_one(scratch.pool())
             .await?;
     assert_eq!(completions, 2);
-    // The second attempt asks for the last block only.
+    // The whole range again: the first attempt could have compared it with another reference.
     let ranges: Vec<_> = reference
         .calls()
         .iter()
         .map(|call| (call.from, call.to))
         .collect();
-    assert_eq!(ranges, [(2, 3), (3, 3)]);
+    assert_eq!(ranges, [(2, 3), (2, 3)]);
     let state: (String, bool, i64) = sqlx::query_as(
         "SELECT phase_status, redo_in_progress, current_block_number
          FROM chain_phase_state WHERE chain_id = $1 AND phase_name = 'verify'",

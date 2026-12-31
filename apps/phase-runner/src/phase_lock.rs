@@ -1,6 +1,6 @@
 use std::{future::Future, time::Duration};
 
-use sqlx::{Connection, PgConnection, postgres::PgConnectOptions};
+use sqlx::{Connection, PgConnection, Postgres, Transaction, postgres::PgConnectOptions};
 use tokio::time::MissedTickBehavior;
 
 use crate::{
@@ -41,13 +41,7 @@ impl PhaseLock {
             ))
         })?;
         if !acquired {
-            return Err(RunnerError::new(
-                ErrorKind::LockHeld,
-                format!(
-                    "phase advisory lock is already held for chain {chain_id} phase {phase}; \
-                     refusing a second runner"
-                ),
-            ));
+            return Err(held(chain_id, phase));
         }
         Ok(Self {
             connection,
@@ -147,6 +141,34 @@ impl PhaseLock {
             ))
         })
     }
+}
+
+pub(crate) fn held(chain_id: &str, phase: PhaseName) -> RunnerError {
+    RunnerError::new(
+        ErrorKind::LockHeld,
+        format!(
+            "phase advisory lock is already held for chain {chain_id} phase {phase}; refusing a \
+             second runner"
+        ),
+    )
+}
+
+/// Takes the phase's lock until the transaction ends. Returns false when a process holds it.
+pub(crate) async fn try_in_transaction(
+    transaction: &mut Transaction<'_, Postgres>,
+    chain_id: &str,
+    phase: PhaseName,
+) -> RunnerResult<bool> {
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0::bigint))")
+        .bind(lock_name(chain_id, phase))
+        .fetch_one(&mut **transaction)
+        .await
+        .map_err(|error| {
+            RunnerError::database(
+                format!("failed to probe the lock of chain {chain_id} phase {phase}"),
+                error,
+            )
+        })
 }
 
 pub(crate) fn lock_name(chain_id: &str, phase: PhaseName) -> String {

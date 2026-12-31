@@ -3026,18 +3026,20 @@ What changes for an operator:
   afterwards, the redo now fails with `LockHeld`. It failed with
   `InvalidTransition` before.
 - A redo blocked by another phase's interrupted redo names the command that
-  finishes that redo. It names none while Interpret records another interpreter
-  content hash and that command would be refused.
+  finishes that redo. While Interpret records another interpreter content hash,
+  an interrupted Project redo cannot be finished. The refusal then asks for the
+  Interpret redo that has to come first. At an interrupted flag recomputation it
+  names no command.
 - A supervisor start that stops at an interrupted Project redo after such a
-  change asks for the Interpret redo that has to come first. It named the Project
-  command before, which was refused.
+  change asks for that Interpret redo too. It named the Project command before,
+  which was refused.
 - After a reorg or a rewind, the supervisor finishes an interrupted operator
   Project redo itself when Interpret also has to be repaired.
 - An interrupted operator Verify redo no longer refuses an Ingest redo. It stays
   the operator's to finish, with any mismatch it recorded.
 - A Verify redo that stopped between its last batch and its completion can be
-  finished with its own command. The command failed with `verification cursor ...
-  is above target ...` before.
+  finished with its own command, which compares the whole range again. The
+  command failed with `verification cursor ... is above target ...` before.
 - A rewind no longer waits for a required Interpret redo whose process was
   killed. The next supervisor start returns that redo to pending.
 

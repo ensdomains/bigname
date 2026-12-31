@@ -1823,14 +1823,14 @@ finishes the redo.
 
 After a release that changes the [interpreter content
 hash](glossary.md#interpreter-content-hash), an interrupted Project redo or
-flag recomputation cannot be rerun until Interpret records the new hash. The
-refusal then names no command. The full-range Interpret redo that adopts the
-new hash supersedes the Project redo, and a supervisor start that stops at the
-Project redo asks for it. An interrupted flag recomputation refuses that
-Interpret redo too, so finish it before such a release. Beside an
-interrupted Interpret redo the refusal names the full range, whatever the redo
-began with. When the release also changed the manifests it names the range on
-record. The runner may refuse that one, and then names the full range.
+flag recomputation cannot be rerun until Interpret records the new hash. At the
+Project redo the refusal asks for the full-range Interpret redo that adopts the
+new hash, which supersedes the Project redo. An interrupted flag recomputation
+refuses that Interpret redo too, and the refusal names no command, so finish it
+before such a release. Beside an interrupted Interpret redo the refusal names
+the full range, whatever the redo began with. When the release also changed the
+manifests it names the range on record. The runner may refuse that one, and then
+names the full range.
 
 An interrupted Interpret redo or flag recomputation needs a completed Ingest. A
 start with another source list records a completed Ingest as failed. Until the
@@ -1847,14 +1847,21 @@ the required redo stops at the Project redo instead, and asks for another start.
 
 An operator's Verify redo keeps its owner. A mismatch that it found stays
 recorded, and the runner cannot know which reference the operator compared with.
-It does not refuse an Ingest redo either, because the logs that Verify misses can
-be the ones that redo fetches. When an Ingest redo reaches blocks at or below the
-end of Verify's recorded extent, it widens the Verify redo over them as it begins
-and clears its progress. The Verify redo then compares all of its range again.
+An interrupted one does not refuse an Ingest redo either, because the logs that
+Verify misses can be the ones that redo fetches. When an Ingest redo reaches
+blocks at or below the end of Verify's recorded extent, it widens the Verify redo
+over them as it begins and clears its progress. The Verify redo then compares all
+of its range again.
+
+A running Verify redo refuses an operator's Ingest redo with `LockHeld`. The
+Ingest redo tries Verify's lock again in the transaction that records it, so a
+Verify redo that began after the first look refuses it too.
 
 An Ingest redo that the runner starts itself, for a contract it has discovered,
 takes no lock but its own. It can overtake a Verify redo that still runs. That
-redo then fails as it does after a reorg, and has to be rerun.
+redo then ends like one that a reorg stamps, as described above: with an error,
+or without one when it had only its completion left and its range was widened. In
+both cases it stays in progress, and has to be rerun over the range on its row.
 
 A process that lost only its lock connection leaves the lock free as well. It
 can write until its next probe fails, as described for Live above.

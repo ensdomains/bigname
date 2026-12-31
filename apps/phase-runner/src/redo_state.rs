@@ -7,7 +7,8 @@ use crate::{
     redo_manifest_audit::{ManifestAuthorityAttestationAudit, matches_active_redo},
     state::PhaseStatus,
     transitions::{
-        PhaseStateRow, invalid_transition, lock_chain_phase_state, require_start, row_for,
+        PhaseStateRow, invalid_transition, lock_chain_phase_state, require_no_running_verify_redo,
+        require_start, row_for,
     },
 };
 
@@ -55,6 +56,9 @@ pub(crate) async fn begin(
     })?;
     let rows = lock_chain_phase_state(&mut transaction, chain_id).await?;
     require_start(&mut transaction, &rows, chain_id, phase, mode).await?;
+    if phase == PhaseName::Ingest && !automatic_discovery_ingest {
+        require_no_running_verify_redo(&mut transaction, &rows, chain_id).await?;
+    }
     let mut previous = row_for(&rows, phase)?.clone();
     let range = mode.range().ok_or_else(|| {
         RunnerError::data_integrity("explicit redo transition is missing its block range")
