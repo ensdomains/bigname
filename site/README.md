@@ -81,6 +81,11 @@ These run in CI's `site` job and in the API crate's suite:
   commands quote every value with `shq()`; no server-side placeholder or
   retired hostname. It checks patterns, so it
   catches the usual regressions rather than proving every request is right.
+- `scripts/check-contract-vocabulary` holds the names on the pages against
+  `apps/api/openapi.json`: a field, parameter or enum value that the contract
+  no longer has fails with its file and line. It covers the API clients in
+  `tools/benchmark-gate/` too. A new value of a field that the contract types
+  as a plain string goes on the list in the script.
 - `node --test scripts/tests/site.test.mjs` exercises the logic in
   `network.js` (exported when it is loaded outside a browser): query and link
   merging, the `?api=` rules, which networks can be selected, one outstanding

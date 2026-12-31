@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Check that the documentation site and the benchmark tools use only names the API has.
+
+The contract is apps/api/openapi.json: its property names, parameter names and enum values. A
+page or a tool that uses a name no part of the contract has fails here. The check does not know
+which route a name belongs to, so a name that leaves one route and stays on another passes.
+
+- site/: every snake_case word outside paths and function calls. In the API reference also the
+  names of one word in field lists, parameter lists, lists of terms and code tags that hold a
+  name, a path, a shape or name=value. Routes that the contract leaves out, such as /healthz, are
+  held against the source of the API.
+- tools/benchmark-gate/: every snake_case name that the API clients in it read from a response,
+  send as a query parameter or put into a fixture. All of its Python has to compile.
+
+Usage: check-contract-vocabulary [ROOT]
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+# Values of fields that the contract types as plain strings, and keys of its open maps. Each has
+# to occur in the Rust source.
+SERVED = """
+abi_content_type_not_single_bit abi_observations_not_supported abi_observations_stale basenames
+binding_enumeration_not_supported ccip_read_failed claim_name_not_normalizable claim_not_normalized
+conflicting_current_ens_authority current_authority_not_projected ens gateway_destination_refused
+independent_ens_deployments_overlap inventory_not_authoritative inventory_not_available
+mixed_exact_name_corpus name_history name_profile no_live_ens_v2_entry not_supported_for_namespace
+permission_support_unknown permissions_partially_listed quick_synced read_failed
+record_links_not_applicable resolved_target_mismatch subnames temporarily_unavailable
+unsupported_reason_missing unsupported_reason_unrecognized verified_records
+"""
+# Words that are neither a field nor a value of the contract, by what they are.
+OTHER = {
+    "prose, JSON and example words in code tags": """
+        alice alicex avatar base cacheable candidate escape eth ethereum evm exhaustiveness false
+        manifest null projection""",
+    "internal terms that the reference explains": """
+        derivation_kind event_identity logical_name_id resource_control resource_id""",
+    "a placeholder": "numeric_chain_id",
+    "a removed relation, in the sentence that says so": "former_registrant",
+    "removed maps, in the test that a body with only them counts as empty": """
+        content_hash text_records""",
+    "keys of the benchmark's own input and report": """
+        byte_observation bytes_epoch_visible changed_resolver changed_text_url direct_children
+        http_200 interpreter_content_hash resolver_cohort response_sha256 rolling_keccak256
+        source_head warm_budget_pass""",
+}
+
+REFERENCE = "site/docs/index.html"
+PAGES = ("site/index.html", REFERENCE)
+TOOLS = "tools/benchmark-gate"
+CLIENTS = ("node-scale-http.py", "src/api_load.rs", "src/api_load/**/*.rs")
+# These parts of api_load read the database.
+DATABASE_READERS = re.compile(r"/api_load/(corpus|preflight)\b")
+
+NAME = re.compile(r"(?<![\w-])[a-z][a-z0-9_]*(?![\w(-])")
+SNAKE_CASE = re.compile(r"(?<![\w$/-])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![\w(-])")
+CITATION = re.compile(r"\(upstream: [^)]*\)")
+ROUTE = re.compile(r"(?ms)^\{\n.*?path: '([^']+)'.*?^\},?$")
+FIELD_LIST = re.compile(r"(?s)fields: \[(.*?)'\s*\],?\s*\]")
+LABEL = re.compile(
+    r"<code>(\{[^<]*|[a-z][\w.]*(?==|</code>))"
+    r"|<dt>([a-z]\w*(?:, [a-z]\w*)*)</dt>"
+    r"|\{ name: '([^']+)', in: '"
+)
+FIELD = re.compile(r"\['([^']+)', '")
+READ = re.compile(r"""\["(\w+)"\]|\.get\("(\w+)"|\.pointer\("([\w/]+)"|[?&](\w+)=""")
+FIXTURE = re.compile(r'"(\w+)":')
+
+
+def contract_names(node, names, parent=None):
+    if isinstance(node, dict):
+        if isinstance(node.get("name"), str) and "in" in node:
+            names.add(node["name"])
+        for key, value in node.items():
+            if parent == "properties":
+                names.add(key)
+            if key == "enum":
+                names.update(map(str, value))
+            if key == "const":
+                names.add(str(value))
+            contract_names(value, names, key)
+    elif isinstance(node, list):
+        for item in node:
+            contract_names(item, names, parent)
+    return names
+
+
+def source_words(root, folder):
+    files = (root / folder).rglob("*.rs")
+    served = [path for path in files if "tests" not in str(path.relative_to(root))]
+    return {word for path in served for word in re.findall(r"\w+", path.read_text())}
+
+
+def reference_names(text):
+    """The names in the labels of the API reference, each with its offset."""
+    labels = [(label.start(), label.group(label.lastindex)) for label in LABEL.finditer(text)]
+    for fields in FIELD_LIST.finditer(text):
+        for field in FIELD.finditer(fields.group(1)):
+            labels.append((fields.start(1) + field.start(), field.group(1)))
+    for offset, label in labels:
+        for name in NAME.findall(re.sub(r"(?<=\.)\{\w+\}|'[^']*'", "", label)):
+            yield offset, name
+
+
+def client_names(path):
+    """The snake_case names an API client reads, sends or puts into a fixture, with their line."""
+    text = path.read_text()
+    patterns = [READ, FIXTURE] if path.suffix == ".rs" else [READ]
+    for match in (match for pattern in patterns for match in pattern.finditer(text)):
+        for name in match.group(match.lastindex).split("/"):
+            if SNAKE_CASE.fullmatch(name):
+                yield text.count("\n", 0, match.start()) + 1, name
+
+
+def main(root):
+    contract = json.loads((root / "apps/api/openapi.json").read_text())
+    served = set(SERVED.split())
+    listed = served.union(*(words.split() for words in OTHER.values()))
+    names = contract_names(contract, set())
+    api_source = source_words(root, "apps/api/src")
+    problems, used = [], set()
+
+    def check(file, line, name, known):
+        used.add(name)
+        if name not in known and name not in listed:
+            problems.append(f"{file}:{line}: the API contract has no {name}")
+
+    for page in PAGES:
+        text = CITATION.sub(lambda match: " " * len(match.group()), (root / page).read_text())
+        unlisted = [
+            route.span() for route in ROUTE.finditer(text) if route[1] not in contract["paths"]
+        ]
+        used_names = [(word.start(), word.group()) for word in SNAKE_CASE.finditer(text)]
+        if page == REFERENCE:
+            used_names += reference_names(text)
+        for offset, name in used_names:
+            inside = any(start <= offset < end for start, end in unlisted)
+            known = names | api_source if inside else names
+            check(page, text.count("\n", 0, offset) + 1, name, known)
+    for path in sorted((root / TOOLS).glob("*.py")):
+        try:
+            compile(path.read_text(), str(path), "exec")
+        except SyntaxError as error:
+            problems.append(f"{path.relative_to(root)}:{error.lineno}: {error.msg}")
+    clients = {path for client in CLIENTS for path in (root / TOOLS).glob(client)}
+    for path in sorted(path for path in clients if not DATABASE_READERS.search(str(path))):
+        for line, name in client_names(path):
+            check(path.relative_to(root), line, name, names)
+
+    source = api_source | source_words(root, "crates")
+    unfounded = [(name, "not in the source") for name in served - source]
+    unfounded += [(name, "used nowhere") for name in listed - used]
+    problems += [f"{name} is listed in this script but {reason}" for name, reason in sorted(unfounded)]
+    for problem in dict.fromkeys(problems):
+        print(f"[check-contract-vocabulary] ERROR: {problem}", file=sys.stderr)
+    if not problems:
+        print(f"[check-contract-vocabulary] ok: {len(used)} names")
+    return bool(problems)
+
+
+if __name__ == "__main__":
+    ROOT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent.parent
+    sys.exit(main(ROOT.resolve()))
