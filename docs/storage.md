@@ -1832,11 +1832,12 @@ the full range, whatever the redo began with. When the release also changed the
 manifests it names the range on record. The runner may refuse that one, and then
 names the full range.
 
-An interrupted Interpret redo or flag recomputation needs a completed Ingest. A
+An interrupted Interpret redo or flag recomputation needs a completed Ingest. So
+does the Interpret redo that has to come before an interrupted Project redo. A
 start with another source list records a completed Ingest as failed. Until the
-next start has checked it again, a refusal beside that redo names no command
-either. A supervisor start with the right sources checks Ingest although the redo
-is unfinished, and then stops at the redo and prints its command.
+next start has checked it again, the refusal names no command and asks for a
+supervisor start. One with the right sources checks Ingest although the redo is
+unfinished, and then stops and prints what has to come next.
 
 The row that changes the owner ends a standstill. A reorg stamps Interpret and
 Project together. The operator's Project redo cannot be rerun until Interpret
@@ -1847,6 +1848,10 @@ the required redo stops at the Project redo instead, and asks for another start.
 
 An operator's Verify redo keeps its owner. A mismatch that it found stays
 recorded, and the runner cannot know which reference the operator compared with.
+For the same reason a Verify redo that compares with a reference resumes at its
+checkpoint only in the process that compared the blocks up to it. Any other
+process starts it over from its first block. A redo without a reference compares
+nothing and reports `quick_synced` at most, so it always resumes there.
 An interrupted one does not refuse an Ingest redo either, because the logs that
 Verify misses can be the ones that redo fetches. When an Ingest redo reaches
 blocks at or below the end of Verify's recorded extent, it widens the Verify redo

@@ -452,10 +452,9 @@ async fn a_stale_interpret_row_gets_no_recompute_flags_hint() -> Result<()> {
     let error = redo(&runner, chain_id, PhaseName::Interpret, 0, 9)
         .await
         .expect_err("an Interpret redo does not replace an interrupted flag recomputation");
-    assert!(
-        error.to_string().contains("has an interrupted redo"),
-        "{error}"
-    );
+    let message = error.to_string();
+    assert!(message.contains("has an interrupted redo"), "{message}");
+    assert!(!message.contains("phase-runner redo"), "{message}");
     scratch.cleanup().await
 }
 

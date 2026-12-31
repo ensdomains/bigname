@@ -3,7 +3,8 @@ use sqlx::{Postgres, Transaction};
 use crate::{
     error::{RunnerError, RunnerResult},
     phase::{BlockRange, PhaseName, RunMode},
-    transitions::{PhaseStateRow, redo_rerun_instruction},
+    redo_rerun::{InterpretRerun, interpret_rerun},
+    transitions::{PhaseStateRow, redo_rerun_instruction, row_for},
 };
 
 pub(crate) async fn require_recorded_extent(
@@ -73,14 +74,16 @@ pub(crate) fn recompute_takes_over(mode: &RunMode, previous: &PhaseStateRow) -> 
         })
 }
 
-pub(crate) fn require_interrupted_redo_coverage(
+pub(crate) async fn require_interrupted_redo_coverage(
+    transaction: &mut Transaction<'_, Postgres>,
+    rows: &[PhaseStateRow],
     chain_id: &str,
     phase: PhaseName,
     redo_mode: &str,
-    previous: &PhaseStateRow,
     takes_over: bool,
     range: BlockRange,
 ) -> RunnerResult<()> {
+    let previous = row_for(rows, phase)?;
     if !previous.redo_in_progress {
         return Ok(());
     }
@@ -90,14 +93,23 @@ pub(crate) fn require_interrupted_redo_coverage(
     if covered && (takes_over || previous.redo_mode.as_deref() == Some(redo_mode)) {
         return Ok(());
     }
+    let then = " before starting a different redo";
     let instruction = match interrupted {
         Some(BlockRange { from, to }) if takes_over => {
-            format!("run recompute-flags over a range that covers {from}..={to}")
+            format!("run recompute-flags over a range that covers {from}..={to}{then}")
         }
-        _ => redo_rerun_instruction(chain_id, phase, previous.redo_mode.as_deref(), interrupted),
+        _ if phase == PhaseName::Interpret => {
+            match interpret_rerun(transaction, chain_id, rows, previous).await? {
+                InterpretRerun::Command { text, caution, .. } => format!("{text}{then}{caution}"),
+                InterpretRerun::Refused(reason) => reason,
+            }
+        }
+        _ => {
+            let mode = previous.redo_mode.as_deref();
+            redo_rerun_instruction(chain_id, phase, mode, interrupted) + then
+        }
     };
     Err(RunnerError::data_integrity(format!(
-        "chain {chain_id} phase {phase} has an interrupted redo; {instruction} before starting a \
-         different redo"
+        "chain {chain_id} phase {phase} has an interrupted redo; {instruction}"
     )))
 }

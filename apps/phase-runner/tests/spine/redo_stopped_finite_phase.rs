@@ -724,6 +724,24 @@ async fn a_redo_blocked_by_a_project_redo_of_another_interpreter_asks_for_its_re
             && refused.contains("full-range Interpret redo"),
         "{refused}"
     );
+
+    // That redo needs a completed Ingest, which only a supervisor start checks again.
+    sqlx::query(
+        "UPDATE chain_phase_state SET phase_status = 'failed', last_error = $2
+         WHERE chain_id = $1 AND phase_name = 'ingest'",
+    )
+    .bind(chain_id)
+    .bind("completed phase validation failed: the configured sources differ")
+    .execute(scratch.pool())
+    .await?;
+    let refused = redo(&scratch, chain_id, RedoPhase::Phase(PhaseName::Ingest))
+        .await
+        .expect_err("the interrupted Project redo still blocks an Ingest redo")
+        .to_string();
+    assert!(
+        refused.contains("waits for a completed Ingest, so let a supervisor start check Ingest"),
+        "{refused}"
+    );
     scratch.cleanup().await
 }
 

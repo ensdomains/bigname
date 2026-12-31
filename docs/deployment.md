@@ -3029,7 +3029,8 @@ What changes for an operator:
   finishes that redo. While Interpret records another interpreter content hash,
   an interrupted Project redo cannot be finished. The refusal then asks for the
   Interpret redo that has to come first. At an interrupted flag recomputation it
-  names no command.
+  names no command. While Ingest reads `failed` after a start with other sources,
+  it asks for a supervisor start that checks Ingest again.
 - A supervisor start that stops at an interrupted Project redo after such a
   change asks for that Interpret redo too. It named the Project command before,
   which was refused.
@@ -3038,8 +3039,12 @@ What changes for an operator:
 - An interrupted operator Verify redo no longer refuses an Ingest redo. It stays
   the operator's to finish, with any mismatch it recorded.
 - A Verify redo that stopped between its last batch and its completion can be
-  finished with its own command, which compares the whole range again. The
-  command failed with `verification cursor ... is above target ...` before.
+  finished with its own command. The command failed with `verification cursor ...
+  is above target ...` before.
+- A Verify redo that compares with a reference starts over from its first block
+  when another process reruns it. Before, it went on at its checkpoint. A redo of
+  the whole extent then got the level of the new reference, whatever the first
+  process had compared with. A long redo that is stopped now loses its progress.
 - A rewind no longer waits for a required Interpret redo whose process was
   killed. The next supervisor start returns that redo to pending.
 

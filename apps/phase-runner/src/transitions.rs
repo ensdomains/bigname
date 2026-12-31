@@ -369,21 +369,7 @@ async fn way_out(
         return Ok(String::new());
     }
     let phase = row.phase_name.parse()?;
-    if phase == PhaseName::Interpret {
-        if row_for(rows, PhaseName::Ingest)?.status()? != PhaseStatus::Completed {
-            return Ok(
-                "; its redo waits for a completed Ingest, so let a supervisor start check Ingest \
-                 first"
-                    .to_owned(),
-            );
-        }
-        return Ok(
-            match interpret_rerun(transaction, chain_id, rows, row).await? {
-                InterpretRerun::Command { text, caution, .. } => format!("{lead}{text}{caution}"),
-                InterpretRerun::Refused(reason) => format!("; {reason}"),
-            },
-        );
-    }
+    let mut stale = None;
     if phase == PhaseName::Project {
         if is_required_downstream_redo(row_for(rows, PhaseName::Interpret)?) {
             return Ok(
@@ -393,11 +379,30 @@ async fn way_out(
             );
         }
         // The Interpret redo that adopts the new hash supersedes the Project redo.
-        if let Some(stale) = current(rows, PhaseName::Interpret)? {
-            let refusal =
-                crate::content_hash_refusal::refusal(transaction, rows, chain_id, phase, stale);
-            return Ok(format!("; {}", refusal.await?));
-        }
+        stale = current(rows, PhaseName::Interpret)?;
+    }
+    if (phase == PhaseName::Interpret || stale.is_some())
+        && row_for(rows, PhaseName::Ingest)?.status()? != PhaseStatus::Completed
+    {
+        return Ok(
+            "; its redo waits for a completed Ingest, so let a supervisor start check Ingest first"
+                .to_owned(),
+        );
+    }
+    if let Some(stale) = stale {
+        let refusal =
+            crate::content_hash_refusal::refusal(transaction, rows, chain_id, phase, stale);
+        return Ok(format!("; {}", refusal.await?));
+    }
+    if phase == PhaseName::Interpret {
+        return Ok(
+            match interpret_rerun(transaction, chain_id, rows, row).await? {
+                InterpretRerun::Command { text, caution, .. } => format!("{lead}{text}{caution}"),
+                InterpretRerun::Refused(reason) => format!("; {reason}"),
+            },
+        );
+    }
+    if phase == PhaseName::Project {
         let stale =
             crate::content_hash_refusal::stale_project_redo_instruction(chain_id, rows, row);
         if !stale.is_empty() {

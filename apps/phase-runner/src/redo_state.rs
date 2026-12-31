@@ -152,17 +152,19 @@ pub(crate) async fn begin(
     }
     let redo_mode = redo_mode(mode)?;
     crate::redo_extent::require_interrupted_redo_coverage(
+        &mut transaction,
+        &rows,
         chain_id,
         phase,
         redo_mode,
-        &previous,
         takes_over,
         if phase == PhaseName::Project {
             range
         } else {
             execution_range
         },
-    )?;
+    )
+    .await?;
     if !status.can_transition_to(PhaseStatus::Running, true) {
         return Err(invalid_transition(
             chain_id,

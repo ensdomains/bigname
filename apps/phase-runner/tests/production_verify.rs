@@ -3196,13 +3196,13 @@ async fn verify_redo_is_completed_after_a_failure_that_follows_its_last_batch() 
             .fetch_one(scratch.pool())
             .await?;
     assert_eq!(completions, 2);
-    // The whole range again: the first attempt could have compared it with another reference.
+    // This process compared the range itself, so only the last block is compared again.
     let ranges: Vec<_> = reference
         .calls()
         .iter()
         .map(|call| (call.from, call.to))
         .collect();
-    assert_eq!(ranges, [(2, 3), (2, 3)]);
+    assert_eq!(ranges, [(2, 3), (3, 3)]);
     let state: (String, bool, i64) = sqlx::query_as(
         "SELECT phase_status, redo_in_progress, current_block_number
          FROM chain_phase_state WHERE chain_id = $1 AND phase_name = 'verify'",
@@ -6135,4 +6135,61 @@ async fn wait_for_backend_lock_wait_until(
     .await
     .context("phase-state update did not block before the test deadline")??;
     Ok(())
+}
+
+#[tokio::test]
+async fn a_verify_redo_started_without_the_reference_is_compared_from_its_first_block() -> Result<()>
+{
+    let scratch = ScratchDatabase::create("production_verify_redo_mid_range").await?;
+    let pool = scratch.pool();
+    seed_lineage_and_heads(pool, SEPOLIA, 8, 7, 5).await?;
+    seed_ingest_cursor(pool, SEPOLIA, "drpc-intake", 8).await?;
+    seed_watch_manifest(pool, SEPOLIA).await?;
+    insert_log(pool, SEPOLIA, 1).await?;
+    seed_completed_spine_prerequisites(pool, SEPOLIA, 8).await?;
+    let reference = Arc::new(FixtureReferences::new([reference_log(SEPOLIA, 1)]));
+    let runner = verifier_runner(&scratch, reference.clone(), Arc::new(CompleteLivePhase)).await?;
+    runner
+        .run_chain(&sepolia_chain()?, CancellationToken::new())
+        .await?;
+    let level = "SELECT verification_level FROM chain_phase_state WHERE chain_id = $1 AND phase_name = 'verify'";
+    // A redo without a reference saved its checkpoint at block 3 of 5 and was killed.
+    sqlx::query(
+        "UPDATE chain_phase_state
+         SET phase_status = 'running', redo_in_progress = true, redo_mode = 'redo',
+             redo_previous_phase_status = 'completed', redo_previous_started_at = started_at,
+             redo_previous_finished_at = finished_at, finished_at = NULL,
+             redo_attempt_generation = redo_attempt_generation + 1,
+             redo_from_block_number = 0, redo_to_block_number = 5,
+             redo_current_block_number = 3, redo_current_block_hash = $2,
+             redo_target_block_number = 5, redo_target_block_hash = $3
+         WHERE chain_id = $1 AND phase_name = 'verify'",
+    )
+    .bind(SEPOLIA)
+    .bind(block_hash(SEPOLIA, 3))
+    .bind(block_hash(SEPOLIA, 5))
+    .execute(pool)
+    .await?;
+    reference.set_log_data(SEPOLIA, 2);
+    reference.clear_calls();
+    let error = runner
+        .redo(
+            &sepolia_independent_chain()?,
+            RedoPhase::Phase(PhaseName::Verify),
+            BlockRange::new(0, 5)?,
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("the reference contradicts a block below the checkpoint");
+    assert!(
+        error.to_string().contains("ours=0x01, reference=0x02"),
+        "{error}"
+    );
+    let retained: Option<String> = sqlx::query_scalar(level)
+        .bind(SEPOLIA)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(retained.as_deref(), Some("quick_synced"));
+    drop(runner);
+    scratch.cleanup().await
 }

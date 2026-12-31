@@ -1,6 +1,6 @@
-//! `docs/phase-state.md` § Transitions, an explicit redo's life: begin (`redo_state.rs:216`),
+//! `docs/phase-state.md` § Transitions, an explicit redo's life: begin (`redo_state.rs:218`),
 //! progress (`state_persistence.rs:168`), failure (`redo_failure.rs:20`), the widened completion
-//! (`redo_completion.rs:140`), finish (`redo_state.rs:471`) and the supersede of a Project redo
+//! (`redo_completion.rs:140`), finish (`redo_state.rs:473`) and the supersede of a Project redo
 //! (`redo_supersede.rs:85`).
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
@@ -591,7 +591,7 @@ async fn supersede_restores_a_project_redo_like_a_finish() -> Result<()> {
     let project = PhaseName::Project;
 
     // The restore keeps the saved finish time where a finish of a completed row writes now
-    // (`redo_state.rs:503`), and keeps the cursor and content hash a finish rewrites.
+    // (`redo_state.rs:505`), and keeps the cursor and content hash a finish rewrites.
     for (chain, row, status, error) in [
         (
             "supersede-completed",

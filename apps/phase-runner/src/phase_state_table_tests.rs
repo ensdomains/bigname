@@ -223,7 +223,7 @@ pub(crate) fn retained_completion(chain: &str, phase: PhaseName) -> Row {
 }
 
 /// `base` with a redo marker over `RANGE`, holding `base`'s lifecycle in the `redo_previous_*`
-/// columns as a redo begin saves it (`redo_state.rs:216`).
+/// columns as a redo begin saves it (`redo_state.rs:218`).
 pub(crate) fn redo(base: Row, mode: &str, last_error: Option<&str>) -> Row {
     let project = base.phase_name() == json!("project");
     let previous_status = base.get("phase_status");
