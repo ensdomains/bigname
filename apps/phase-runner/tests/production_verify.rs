@@ -39,6 +39,7 @@ use phase_runner::{
         VerificationLevel,
     },
     phase_lock::PhaseLock,
+    rewind::rewind_to_ancestor,
     runner::{PhaseRunner, RedoPhase},
     state::PhaseStore,
     verify_phase::{
@@ -3146,6 +3147,159 @@ async fn verify_redo_rechecks_the_requested_range_and_persists_its_level() -> Re
         state,
         ("completed".to_owned(), "quick_synced".to_owned(), 5, false)
     );
+
+    drop(runner);
+    scratch.cleanup().await
+}
+
+// The redo's last batch is recorded and the write that completes the redo fails once. A process
+// that ends between the two leaves the same row for the next run of the command.
+#[tokio::test]
+async fn verify_redo_is_completed_after_a_failure_that_follows_its_last_batch() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_verify_redo_last_batch").await?;
+    seed_chain(scratch.pool(), BASE, 5, 5, 5, 1).await?;
+    let reference = Arc::new(FixtureReferences::new([reference_log(BASE, 1)]));
+    let runner = verifier_runner(&scratch, reference.clone(), Arc::new(CompleteLivePhase)).await?;
+    let chain = base_chain(true)?;
+    runner.run_chain(&chain, CancellationToken::new()).await?;
+    // A sequence keeps its value when the failed write rolls back.
+    sqlx::raw_sql(
+        "CREATE SEQUENCE bigname_phase.redo_completions;
+         CREATE FUNCTION bigname_phase.refuse_first_redo_completion() RETURNS trigger
+         LANGUAGE plpgsql AS $$
+         BEGIN
+             IF nextval('bigname_phase.redo_completions') = 1 THEN
+                 RAISE EXCEPTION 'injected failure of the completion';
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER refuse_first_redo_completion BEFORE UPDATE ON chain_phase_state
+         FOR EACH ROW
+         WHEN (OLD.phase_name = 'verify' AND OLD.redo_in_progress AND NOT NEW.redo_in_progress)
+         EXECUTE FUNCTION bigname_phase.refuse_first_redo_completion()",
+    )
+    .execute(scratch.pool())
+    .await?;
+    reference.clear_calls();
+
+    runner
+        .redo(
+            &chain,
+            RedoPhase::Phase(PhaseName::Verify),
+            BlockRange::new(2, 3)?,
+            CancellationToken::new(),
+        )
+        .await?;
+
+    let completions: i64 =
+        sqlx::query_scalar("SELECT last_value FROM bigname_phase.redo_completions")
+            .fetch_one(scratch.pool())
+            .await?;
+    assert_eq!(completions, 2);
+    // The second attempt asks for the last block only.
+    let ranges: Vec<_> = reference
+        .calls()
+        .iter()
+        .map(|call| (call.from, call.to))
+        .collect();
+    assert_eq!(ranges, [(2, 3), (3, 3)]);
+    let state: (String, bool, i64) = sqlx::query_as(
+        "SELECT phase_status, redo_in_progress, current_block_number
+         FROM chain_phase_state WHERE chain_id = $1 AND phase_name = 'verify'",
+    )
+    .bind(BASE)
+    .fetch_one(scratch.pool())
+    .await?;
+    assert_eq!(state, ("completed".to_owned(), false, 5));
+
+    drop(runner);
+    scratch.cleanup().await
+}
+
+/// The rewind leaves Project work of its own. A runner that finished the redo with it would accept
+/// from the intake alone what the reference contradicts.
+#[tokio::test]
+async fn a_verify_redo_mismatch_outlives_a_rewind_and_a_start_without_the_reference() -> Result<()>
+{
+    let scratch = ScratchDatabase::create("production_verify_redo_mismatch_rewind").await?;
+    let pool = scratch.pool();
+    seed_lineage_and_heads(pool, SEPOLIA, 8, 7, 5).await?;
+    seed_ingest_cursor(pool, SEPOLIA, "drpc-intake", 8).await?;
+    seed_watch_manifest(pool, SEPOLIA).await?;
+    insert_log(pool, SEPOLIA, 1).await?;
+    seed_completed_spine_prerequisites(pool, SEPOLIA, 8).await?;
+    let reference = Arc::new(FixtureReferences::new([reference_log(SEPOLIA, 1)]));
+    let runner = verifier_runner(&scratch, reference.clone(), Arc::new(CompleteLivePhase)).await?;
+    let independent = sepolia_independent_chain()?;
+    runner
+        .run_chain(&independent, CancellationToken::new())
+        .await?;
+    reference.set_log_data(SEPOLIA, 2);
+    runner
+        .redo(
+            &independent,
+            RedoPhase::Phase(PhaseName::Verify),
+            BlockRange::new(0, 5)?,
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("the reference holds another log");
+    let verify_row = "SELECT redo_in_progress, last_error, verification_level
+         FROM chain_phase_state WHERE chain_id = $1 AND phase_name = 'verify'";
+    let recorded: (bool, String, String) = sqlx::query_as(verify_row)
+        .bind(SEPOLIA)
+        .fetch_one(pool)
+        .await?;
+    assert!(
+        recorded.0 && recorded.1.ends_with("ours=0x01, reference=0x02"),
+        "{recorded:?}"
+    );
+
+    let ancestor = BlockMarker::new(7, block_hash(SEPOLIA, 7))?;
+    rewind_to_ancestor(&scratch.runner(), SEPOLIA, ancestor.clone()).await?;
+    // Live fetches the rewound block again.
+    publish_heads(
+        pool,
+        SEPOLIA,
+        &HeadMarkers {
+            latest: BlockMarker::new(8, block_hash(SEPOLIA, 8))?,
+            safe: Some(ancestor),
+            finalized: Some(BlockMarker::new(5, block_hash(SEPOLIA, 5))?),
+        },
+    )
+    .await?;
+    let stopped = runner
+        .run_chain(&sepolia_chain()?, CancellationToken::new())
+        .await
+        .expect_err("the redo is the operator's to finish");
+    assert!(
+        stopped
+            .to_string()
+            .contains("--phase verify --from-block 0 --to-block 5"),
+        "{stopped}"
+    );
+    let retained: (bool, String, String) = sqlx::query_as(verify_row)
+        .bind(SEPOLIA)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(retained, recorded);
+
+    reference.set_log_data(SEPOLIA, 1);
+    runner
+        .redo(
+            &independent,
+            RedoPhase::Phase(PhaseName::Verify),
+            BlockRange::new(0, 5)?,
+            CancellationToken::new(),
+        )
+        .await?;
+    let status: String = sqlx::query_scalar(
+        "SELECT phase_status FROM chain_phase_state WHERE chain_id = $1 AND phase_name = 'verify'",
+    )
+    .bind(SEPOLIA)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(status, "completed");
 
     drop(runner);
     scratch.cleanup().await

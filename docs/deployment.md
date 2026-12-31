@@ -1895,7 +1895,9 @@ Verify (`VerificationDatabase::connect` under `phase.requires_verify()`), and up
 lock is held while the Interpret phase runs beneath it
 (`run_recompute_interpret_with_project_lock`, `apps/phase-runner/src/runner_operator_redo.rs`), and every phase run
 takes its own lock (`PhaseRunner::run_phase`, `apps/phase-runner/src/runner.rs`). The advisory locks
-let a Verify-only redo run beside a supervised runner that is running Live. A
+let a Verify-only redo run beside a supervised runner that is running Live. The
+command synchronizes the manifests first and is refused if any phase lock of the
+chain is held at that moment, so beside a runner it may have to be repeated. A
 redo of Ingest, Interpret, Project, flag recomputation or all phases is refused
 with `LockHeld` while a runner holds the Live lock and the `live` row reads
 `running` or `paused`. It is refused the same way while a process runs another
@@ -3015,16 +3017,27 @@ What changes for an operator:
 - The redo runs, and the stopped row reads `failed`, or `completed` when
   Interpret or Project had saved its last checkpoint.
 - A redo of the phase directly after one that now reads `failed` is still
-  refused, because that phase is not completed. An all-phase redo is refused
+  refused, because that phase is not completed. So is a Verify-only redo after a
+  stop in Project, whose row it leaves `running`. An all-phase redo is refused
   when it reaches that phase. Start a supervisor first. This does not apply to
   a stop in Verify.
-- A redo beside a process that is still running the other phase now fails with
-  `LockHeld`. It failed with `InvalidTransition` before.
+- A redo beside a process that is still running the other phase fails at its
+  manifest synchronization, as before. When that process took its phase lock only
+  afterwards, the redo now fails with `LockHeld`. It failed with
+  `InvalidTransition` before.
 - A redo blocked by another phase's interrupted redo names the command that
   finishes that redo. It names none while Interpret records another interpreter
   content hash and that command would be refused.
+- A supervisor start that stops at an interrupted Project redo after such a
+  change asks for the Interpret redo that has to come first. It named the Project
+  command before, which was refused.
 - After a reorg or a rewind, the supervisor finishes an interrupted operator
-  Project or Verify redo itself when the phase before it also has to be repaired.
+  Project redo itself when Interpret also has to be repaired.
+- An interrupted operator Verify redo no longer refuses an Ingest redo. It stays
+  the operator's to finish, with any mismatch it recorded.
+- A Verify redo that stopped between its last batch and its completion can be
+  finished with its own command. The command failed with `verification cursor ...
+  is above target ...` before.
 - A rewind no longer waits for a required Interpret redo whose process was
   killed. The next supervisor start returns that redo to pending.
 

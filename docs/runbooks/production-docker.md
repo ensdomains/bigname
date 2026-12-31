@@ -1170,12 +1170,8 @@ in the same step.
    supervisor start-up does; do not edit
    `chain_phase_state` by hand. It refuses while another process
    still holds that phase's lock.
-   If it is refused with `cannot start phase ingest ... while phase verify is
-   running; its redo is unfinished`, an operator's Verify redo was interrupted.
-   Run the Verify command the error names, then this Ingest redo again. If the
-   Verify command is refused with `prerequisite project is not completed`, an
-   operator's Project redo may have been interrupted as well. No redo and no
-   supervisor start gets out of that state, so stop and escalate.
+   An operator's interrupted Verify redo does not refuse it. The supervisor
+   started in step 9 stops at that redo and prints the command that finishes it.
    A stop that landed while Live was polling leaves the `live` row `running`.
    Every redo in steps 6 to 8 records that row `completed` before it starts,
    while holding the Live advisory lock. It fails with a `LockHeld` error naming

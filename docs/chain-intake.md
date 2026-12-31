@@ -86,9 +86,10 @@ watch plan therefore leaves no `running` row outside a redo that blocks that
 redo, and a lock still held refuses it. A required Interpret or
 Verify redo the supervisor had begun returns to pending with its range and
 progress, so it blocks no other phase. Any other operator redo settles only the
-rows that would refuse it. An operator's own interrupted redo is not settled. A
-redo it blocks is refused with the command that finishes it, unless that command
-would be refused.
+rows that it cannot run beside. An operator's own interrupted redo is not
+settled. A Verify one blocks no other phase. A redo that one of the others
+blocks is refused with the command that finishes it, unless that command would
+be refused.
 [Rows left by a process that ended](storage.md#rows-left-by-a-process-that-ended)
 lists each case. The state update uses the same database
 connection that holds the lock. If that connection is lost, the runner runs
@@ -799,8 +800,10 @@ For an Interpret redo the refusal says what the runner asks of that redo now:
 - The command names the invalidation token when the redo has to attest one. That
   is the token of a recorded manifest-authority marker, or else the one the redo
   was begun with. A marker needs a review of the watch plan first, as above.
-- After a manifest change or a change of the interpreter content hash, the runner
-  can refuse the retained range as too short. It then names the full range.
+- After a change of the interpreter content hash alone, the command names the full
+  range. No other range adopts the new hash.
+- After a manifest change the command names the range on record. The runner can
+  refuse that one as too short, and then names the full range.
 - After either change, or a change of the projection content hash, the runner
   refuses to resume a flag recomputation. The rewind then names no command. No
   redo and no supervised run of that binary gets past such a recomputation, with

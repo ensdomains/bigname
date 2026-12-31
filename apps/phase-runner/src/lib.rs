@@ -39,6 +39,7 @@ mod redo_presence;
 mod redo_project;
 mod redo_recompute;
 mod redo_required_boundary;
+mod redo_rerun;
 mod redo_stamp;
 mod redo_state;
 mod redo_supersede;

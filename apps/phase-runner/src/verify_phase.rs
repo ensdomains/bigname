@@ -282,17 +282,15 @@ impl BatchPlan {
                 ),
             ));
         }
-        let from = context
-            .resume
-            .current
-            .as_ref()
-            .map(|marker| {
-                marker.number.checked_add(1).ok_or_else(|| {
-                    RunnerError::data_integrity("verification cursor block number overflowed")
-                })
-            })
-            .transpose()?
-            .unwrap_or(start);
+        let from = match &context.resume.current {
+            // A redo that stopped after its last batch, before it was completed, repeats that
+            // batch's last block. A normal run in this place is `completed_phase_recovery`'s.
+            Some(current) if range.is_some() && *current == target => target.number,
+            Some(current) => current.number.checked_add(1).ok_or_else(|| {
+                RunnerError::data_integrity("verification cursor block number overflowed")
+            })?,
+            None => start,
+        };
         if from > target.number {
             return Err(RunnerError::data_integrity(format!(
                 "verification cursor {from} for chain {} is above target {}",

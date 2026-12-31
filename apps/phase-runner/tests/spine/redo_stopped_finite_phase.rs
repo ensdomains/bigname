@@ -12,17 +12,21 @@
 //! | 4b | Supervisor killed in Ingest, then an all-phase redo | Unchanged: Ingest is redone, Interpret refused until a supervisor start has completed Ingest | `an_all_phase_redo_after_a_kill_in_ingest_waits_for_a_supervisor_start` |
 //! | 4c | Supervisor killed in Interpret or Project below its target, then a redo of the next phase or an all-phase redo | Unchanged: refused at the next phase until a supervisor start has completed the stopped one | `a_redo_of_the_next_phase_waits_for_a_supervisor_start` |
 //! | 5 | Supervisor running Verify, then an Ingest redo | `LockHeld`, nothing changed | `a_redo_is_refused_while_a_supervisor_is_running_another_phase` |
-//! | 6 | Project redo running, then an Interpret redo | `LockHeld`, nothing changed | `a_redo_is_refused_while_another_redo_is_running` |
+//! | 6 | Project redo running, then an Interpret redo; Verify redo running, then an Ingest redo | `LockHeld`, nothing changed | `a_redo_is_refused_while_another_redo_is_running` |
+//! | 6b | Verify redo running, then an Interpret redo that discovers a contract and so starts an Ingest redo of its own | Both run, and the Verify redo starts over | `an_ingest_redo_for_a_discovery_overtakes_a_running_verify_redo` |
 //! | 7 | Supervisor stopped in Live, then a Verify-only redo | Unchanged: redo runs, Live stays `running` | `a_verify_redo_leaves_a_stopped_live_as_it_was` |
 //! | 8 | Row 1 with a range past the readable head | `DataIntegrity`, Verify stays `running` | `a_redo_refused_for_its_range_leaves_the_stopped_phase_as_it_was` |
 //! | 9 | Project redo stamped by a reorg, then killed; then an Interpret redo or a supervisor start | Both run, every phase ends on the new fork | `a_project_redo_killed_after_a_reorg_stamped_it_no_longer_blocks_interpret` |
 //! | 10 | Row 9 with the Project redo a required one | As row 9 | `a_required_project_redo_killed_after_a_reorg_no_longer_blocks_interpret` |
 //! | 10b | Rows 9 and 10 with a rewind below the Project redo's end in place of the reorg | The next supervisor start fetches the block through Live, then runs both redos | `a_rewind_beside_a_killed_project_redo_recovers_through_live` |
 //! | 11 | Required Verify redo killed, watch plan widened, then the required Ingest redo | Redo runs, Verify's redo is pending again | `a_required_ingest_redo_runs_after_a_required_verify_redo_was_killed` |
-//! | 12 | Operator Verify redo killed, watch plan widened, then the required Ingest redo | `InvalidTransition` naming the Verify redo's command, which clears the way | `a_redo_blocked_by_an_interrupted_operator_redo_names_its_command` |
+//! | 12 | Operator Project redo killed, then an operator Ingest redo | `InvalidTransition` naming the Project redo's command, which clears the way | `a_redo_blocked_by_an_interrupted_operator_redo_names_its_command` |
 //! | 12a | Operator Interpret redo killed, then a start with another source list, then an Ingest redo | `InvalidTransition` naming no command. The next supervisor start checks Ingest and stops at the Interpret redo | `a_redo_beside_an_interpret_redo_that_waits_for_ingest_names_the_supervisor` |
-//! | 12b | Row 12 with an operator Project redo killed beside the Verify redo | Unchanged: refused, and so is each redo that would clear the way | `an_operator_project_redo_killed_beside_a_verify_redo_still_blocks_the_required_ingest_redo` |
-//! | 13 | Operator Verify redo stamped by a reorg and killed, watch plan widened, then the required Ingest redo | Redo runs | `a_verify_redo_killed_after_a_reorg_no_longer_blocks_the_required_ingest_redo` |
+//! | 12b | Operator Project redo killed, then a supervisor start whose discovery repair asks for Interpret work | `InvalidTransition` naming no command. The next supervisor start runs both redos | `a_supervisor_that_meets_a_project_redo_behind_its_own_repair_names_the_next_start` |
+//! | 13 | Operator Verify redo stopped on a mismatch, then an operator Ingest redo | Redo runs. The Verify redo stays the operator's, starts over and keeps the mismatch. The next supervisor start stops at it and names its command | `an_ingest_redo_runs_beside_an_unfinished_operator_verify_redo` |
+//! | 13b | Row 13 with the watch plan widened, so the Ingest redo is a required one | As row 13 | the same |
+//! | 13c | Row 13b with an operator Project redo killed beside the Verify redo | As row 13, and that supervisor start has redone Project | the same |
+//! | 13d | Row 13b with the Verify redo stamped by a reorg | As row 13, on the new fork | the same |
 
 use super::recompute_stamped_by_reorg::LivePublishingFork;
 use super::redo_overtaken_by_reorg::{
@@ -434,17 +438,73 @@ async fn a_redo_is_refused_while_a_supervisor_is_running_another_phase() -> Resu
 
 #[tokio::test]
 async fn a_redo_is_refused_while_another_redo_is_running() -> Result<()> {
-    let chain_id = "running-project-redo";
+    for (running, refused) in [
+        (PhaseName::Project, PhaseName::Interpret),
+        (PhaseName::Verify, PhaseName::Ingest),
+    ] {
+        let chain_id = format!("running-{running}-redo");
+        let scratch = chain_settled_by_supervisor_start(&chain_id).await?;
+        let blocked = redo_blocked_in(&scratch, &chain_id, running).await?;
+        let before = row(&scratch, &chain_id, running).await?;
+        let error = redo(&scratch, &chain_id, RedoPhase::Phase(refused))
+            .await
+            .expect_err("a redo must not run beside a running redo of this phase");
+        assert_eq!(error.kind(), ErrorKind::LockHeld, "{error}");
+        assert!(
+            error.to_string().contains(&format!("phase {running}")),
+            "{error}"
+        );
+        assert_eq!(before, row(&scratch, &chain_id, running).await?);
+        blocked.kill(&scratch, &chain_id, running).await?;
+        scratch.cleanup().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ingest_redo_for_a_discovery_overtakes_a_running_verify_redo() -> Result<()> {
+    let chain_id = "running-verify-discovery";
     let scratch = chain_settled_by_supervisor_start(chain_id).await?;
-    let project = redo_blocked_in(&scratch, chain_id, PhaseName::Project).await?;
-    let before = row(&scratch, chain_id, PhaseName::Project).await?;
-    let error = redo(&scratch, chain_id, RedoPhase::Phase(PhaseName::Interpret))
-        .await
-        .expect_err("Interpret must not run beside a running Project redo");
-    assert_eq!(error.kind(), ErrorKind::LockHeld, "{error}");
-    assert!(error.to_string().contains("phase project"), "{error}");
-    assert_eq!(before, row(&scratch, chain_id, PhaseName::Project).await?);
-    project.kill(&scratch, chain_id, PhaseName::Project).await?;
+    let verify = redo_blocked_in(&scratch, chain_id, PhaseName::Verify).await?;
+    let before = row(&scratch, chain_id, PhaseName::Verify).await?;
+    let sequence = Arc::new(Mutex::new(Vec::new()));
+    let interpret = Arc::new(DiscoveryStampInterpretPhase {
+        pool: scratch.pool().clone(),
+        calls: AtomicUsize::new(1),
+        sequence: Arc::clone(&sequence),
+    });
+    let phases = PhaseSet::new(PhaseName::ALL.map(|name| match name {
+        PhaseName::Interpret => Arc::clone(&interpret) as Arc<dyn Phase>,
+        _ => Arc::new(LoopbackPhase::new(name)) as Arc<dyn Phase>,
+    }))?;
+    runner(
+        scratch.separate_runner().await?,
+        phases,
+        available_capacity(),
+        "discovery-beside-verify",
+    )?
+    .redo(
+        &chain(chain_id)?,
+        RedoPhase::Phase(PhaseName::Interpret),
+        BlockRange::new(0, TIP)?,
+        CancellationToken::new(),
+    )
+    .await?;
+    assert_eq!(
+        *sequence.lock().expect("phase sequence lock"),
+        ["interpret:redo", "interpret:redo"]
+    );
+    let after = row(&scratch, chain_id, PhaseName::Verify).await?;
+    assert_eq!(after["redo_in_progress"], true, "{after}");
+    assert_eq!(after["last_error"], serde_json::Value::Null, "{after}");
+    assert_eq!(
+        after["redo_attempt_generation"].as_i64(),
+        before["redo_attempt_generation"]
+            .as_i64()
+            .map(|generation| generation + 1),
+        "{after}"
+    );
+    verify.kill(&scratch, chain_id, PhaseName::Verify).await?;
     scratch.cleanup().await
 }
 
@@ -614,13 +674,12 @@ async fn a_required_ingest_redo_runs_after_a_required_verify_redo_was_killed() -
 
 #[tokio::test]
 async fn a_redo_blocked_by_an_interrupted_operator_redo_names_its_command() -> Result<()> {
-    let chain_id = "stopped-operator-verify";
+    let chain_id = "stopped-operator-project";
     let scratch = chain_settled_by_supervisor_start(chain_id).await?;
-    redo_blocked_in(&scratch, chain_id, PhaseName::Verify)
+    redo_blocked_in(&scratch, chain_id, PhaseName::Project)
         .await?
-        .kill(&scratch, chain_id, PhaseName::Verify)
+        .kill(&scratch, chain_id, PhaseName::Project)
         .await?;
-    widen_watch_plan(&scratch, chain_id).await?;
 
     let error = redo(&scratch, chain_id, RedoPhase::Phase(PhaseName::Ingest))
         .await
@@ -628,15 +687,50 @@ async fn a_redo_blocked_by_an_interrupted_operator_redo_names_its_command() -> R
     assert_eq!(error.kind(), ErrorKind::InvalidTransition, "{error}");
     assert!(
         error.to_string().contains(&format!(
-            "while phase verify is running; its redo is unfinished, so if no process is running \
-             it, finish it first: rerun `phase-runner redo --chain {chain_id} --phase verify \
+            "while phase project is running; its redo is unfinished, so if no process is running \
+             it, finish it first: rerun `phase-runner redo --chain {chain_id} --phase project \
              --from-block 0 --to-block {TIP}`"
         )),
         "{error}"
     );
 
-    redo(&scratch, chain_id, RedoPhase::Phase(PhaseName::Verify)).await?;
+    redo(&scratch, chain_id, RedoPhase::Phase(PhaseName::Project)).await?;
     redo(&scratch, chain_id, RedoPhase::Phase(PhaseName::Ingest)).await?;
+    scratch.cleanup().await
+}
+
+/// The command would be refused, because its prerequisite Interpret is not completed.
+#[tokio::test]
+async fn a_supervisor_that_meets_a_project_redo_behind_its_own_repair_names_the_next_start()
+-> Result<()> {
+    let chain_id = "stopped-project-discovery";
+    let scratch = chain_settled_by_supervisor_start(chain_id).await?;
+    redo_blocked_in(&scratch, chain_id, PhaseName::Project)
+        .await?
+        .kill(&scratch, chain_id, PhaseName::Project)
+        .await?;
+    let mut transaction = scratch.pool().begin().await?;
+    bigname_manifests::install_required_ingest(
+        &mut transaction,
+        chain_id,
+        0,
+        bigname_manifests::RequiredIngestCause::DiscoveryWatchAdmission,
+    )
+    .await?;
+    transaction.commit().await?;
+
+    let error = run_supervisor_once(&scratch, chain_id)
+        .await
+        .expect_err("the interrupted Project redo blocks the Interpret repair");
+    assert!(
+        error.to_string().contains(
+            "while phase project is running; its redo waits for the required Interpret redo, so \
+             let a supervisor start run both"
+        ),
+        "{error}"
+    );
+    run_supervisor_once(&scratch, chain_id).await?;
+    assert_every_phase_completed(&scratch, chain_id, &format!("{chain_id}-block-{TIP}")).await?;
     scratch.cleanup().await
 }
 
@@ -708,47 +802,78 @@ async fn a_redo_beside_an_interpret_redo_that_waits_for_ingest_names_the_supervi
     scratch.cleanup().await
 }
 
+/// The logs that this redo compares again are the ones the Ingest redo fetches, so waiting for it
+/// could leave both unfinished.
 #[tokio::test]
-async fn an_operator_project_redo_killed_beside_a_verify_redo_still_blocks_the_required_ingest_redo()
--> Result<()> {
-    let chain_id = "stopped-operator-project-verify";
-    let scratch = chain_settled_by_supervisor_start(chain_id).await?;
-    let verify = redo_blocked_in(&scratch, chain_id, PhaseName::Verify).await?;
-    let project = redo_blocked_in(&scratch, chain_id, PhaseName::Project).await?;
-    project.kill(&scratch, chain_id, PhaseName::Project).await?;
-    verify.kill(&scratch, chain_id, PhaseName::Verify).await?;
-    widen_watch_plan(&scratch, chain_id).await?;
-
-    for (phase, refusal) in [
-        (PhaseName::Ingest, "while phase verify is running"),
-        (PhaseName::Verify, "prerequisite project is not completed"),
-        (PhaseName::Project, "--phase ingest"),
-        (PhaseName::Interpret, "--phase ingest"),
+async fn an_ingest_redo_runs_beside_an_unfinished_operator_verify_redo() -> Result<()> {
+    const MISMATCH: &str = "block 1 field raw_logs[0].data: ours=0x01, reference=0x02";
+    for (chain_id, widened, project_too, reorg) in [
+        ("mismatched-verify", false, false, false),
+        ("mismatched-verify-widened", true, false, false),
+        ("mismatched-verify-project", true, true, false),
+        ("mismatched-verify-reorg", true, false, true),
     ] {
-        let error = redo(&scratch, chain_id, RedoPhase::Phase(phase))
+        let scratch = chain_settled_by_supervisor_start(chain_id).await?;
+        let verify = redo_blocked_in(&scratch, chain_id, PhaseName::Verify).await?;
+        if project_too {
+            redo_blocked_in(&scratch, chain_id, PhaseName::Project)
+                .await?
+                .kill(&scratch, chain_id, PhaseName::Project)
+                .await?;
+        }
+        verify.kill(&scratch, chain_id, PhaseName::Verify).await?;
+        sqlx::query(
+            "UPDATE chain_phase_state
+             SET last_error = $2, redo_from_block_number = 1,
+                 redo_current_block_number = 1, redo_current_block_hash = $3,
+                 redo_target_block_number = $4, redo_target_block_hash = $5
+             WHERE chain_id = $1 AND phase_name = 'verify'",
+        )
+        .bind(chain_id)
+        .bind(MISMATCH)
+        .bind(format!("{chain_id}-block-1"))
+        .bind(TIP)
+        .bind(format!("{chain_id}-block-{TIP}"))
+        .execute(scratch.pool())
+        .await?;
+        if widened {
+            widen_watch_plan(&scratch, chain_id).await?;
+        }
+        if reorg {
+            publish_fork(&scratch, chain_id).await?;
+        }
+
+        redo(&scratch, chain_id, RedoPhase::Phase(PhaseName::Ingest)).await?;
+        let verify = row(&scratch, chain_id, PhaseName::Verify).await?;
+        for (column, expected) in [
+            ("redo_in_progress", serde_json::json!(true)),
+            ("last_error", serde_json::json!(MISMATCH)),
+            ("redo_from_block_number", serde_json::json!(0)),
+            ("redo_to_block_number", serde_json::json!(TIP)),
+            ("redo_current_block_number", serde_json::Value::Null),
+        ] {
+            assert_eq!(verify[column], expected, "{chain_id} {column}: {verify}");
+        }
+        let stopped = run_supervisor_once(&scratch, chain_id)
             .await
-            .expect_err("no redo runs from this state");
-        assert!(error.to_string().contains(refusal), "{phase}: {error}");
+            .expect_err("the supervisor stops at the operator's Verify redo");
+        assert!(
+            stopped.to_string().contains(&format!(
+                "an explicit redo was interrupted; rerun `phase-runner redo --chain {chain_id} \
+                 --phase verify --from-block 0 --to-block {TIP}`"
+            )),
+            "{stopped}"
+        );
+
+        redo(&scratch, chain_id, RedoPhase::Phase(PhaseName::Verify)).await?;
+        run_supervisor_once(&scratch, chain_id).await?;
+        let tip_hash = if reorg {
+            fork_hash(chain_id, TIP)
+        } else {
+            format!("{chain_id}-block-{TIP}")
+        };
+        assert_every_phase_completed(&scratch, chain_id, &tip_hash).await?;
+        scratch.cleanup().await?;
     }
-    let error = run_supervisor_once(&scratch, chain_id)
-        .await
-        .expect_err("the supervisor stops at the required Ingest redo");
-    assert!(error.to_string().contains("--phase ingest"), "{error}");
-    scratch.cleanup().await
-}
-
-#[tokio::test]
-async fn a_verify_redo_killed_after_a_reorg_no_longer_blocks_the_required_ingest_redo() -> Result<()>
-{
-    let chain_id = "stamped-operator-verify";
-    let scratch = chain_settled_by_supervisor_start(chain_id).await?;
-    let verify = redo_blocked_in(&scratch, chain_id, PhaseName::Verify).await?;
-    publish_fork(&scratch, chain_id).await?;
-    verify.kill(&scratch, chain_id, PhaseName::Verify).await?;
-    widen_watch_plan(&scratch, chain_id).await?;
-
-    redo(&scratch, chain_id, RedoPhase::Phase(PhaseName::Ingest)).await?;
-    run_supervisor_once(&scratch, chain_id).await?;
-    assert_every_phase_completed(&scratch, chain_id, &fork_hash(chain_id, TIP)).await?;
-    scratch.cleanup().await
+    Ok(())
 }

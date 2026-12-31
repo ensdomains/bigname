@@ -51,8 +51,8 @@ impl PhaseRunner {
         }
     }
 
-    /// The same for the finite phases, for the rows that would refuse this redo. A row
-    /// whose lock is free was left by a process that ended.
+    /// The same for the finite phases, for the rows that this redo cannot run beside. A
+    /// row whose lock is free was left by a process that ended.
     pub(super) async fn recover_phases_left_active(
         &self,
         chain: &ChainConfig,
@@ -130,36 +130,33 @@ async fn resolve_stopped_phase(
     Ok(())
 }
 
-/// An operator's Project or Verify redo cannot be rerun while the phase before it carries a
-/// required redo, and its row keeps that required redo from starting. The runner takes it over
-/// as required work, which waits its turn.
+/// An operator's Project redo cannot be rerun while Interpret carries a required redo, and its
+/// row keeps that required redo from starting. The runner takes it over as required work, which
+/// waits its turn. A Verify redo stays the operator's, who alone knows the reference it is to be
+/// compared with.
 async fn hand_blocked_redo_to_the_runner(
     lock_connection: &mut sqlx::PgConnection,
     chain_id: &str,
     phase: PhaseName,
 ) -> RunnerResult<()> {
-    let (PhaseName::Project | PhaseName::Verify, Some(prerequisite)) =
-        (phase, phase.prerequisite())
-    else {
+    if phase != PhaseName::Project {
         return Ok(());
-    };
+    }
     sqlx::query(
         "UPDATE chain_phase_state
-         SET last_error = $4 || COALESCE('; last attempt failed: ' || last_error, ''),
+         SET last_error = $2 || COALESCE('; last attempt failed: ' || last_error, ''),
              updated_at = now()
-         WHERE chain_id = $1 AND phase_name = $2 AND redo_in_progress
-           AND COALESCE(last_error NOT LIKE $5, true)
+         WHERE chain_id = $1 AND phase_name = 'project' AND redo_in_progress
+           AND COALESCE(last_error NOT LIKE $3, true)
            AND EXISTS (
-               SELECT 1 FROM chain_phase_state prerequisite
-               WHERE prerequisite.chain_id = $1 AND prerequisite.phase_name = $3
-                 AND prerequisite.redo_in_progress AND prerequisite.last_error LIKE $5
+               SELECT 1 FROM chain_phase_state interpret
+               WHERE interpret.chain_id = $1 AND interpret.phase_name = 'interpret'
+                 AND interpret.redo_in_progress AND interpret.last_error LIKE $3
            )",
     )
     .bind(chain_id)
-    .bind(phase.as_str())
-    .bind(prerequisite.as_str())
     .bind(format!(
-        "{}an operator's redo stopped while {prerequisite} had a required redo",
+        "{}an operator's redo stopped while interpret had a required redo",
         crate::redo_stamp::REQUIRED_REDO_PREFIX
     ))
     .bind(crate::redo_stamp::required_redo_owner_pattern())

@@ -302,28 +302,36 @@ async fn scoped_interpret_redo_waits_for_the_stale_project_redo() -> Result<()> 
     let before = phase_row(scratch.pool(), chain_id, PhaseName::Project).await?;
     let runner = runner(&scratch, PhaseSet::loopback(), "scoped-interpret-runner")?;
 
-    let error = redo(&runner, chain_id, PhaseName::Interpret, 2, 4)
+    let blocked = redo(&runner, chain_id, PhaseName::Interpret, 2, 4)
         .await
         .expect_err("the stale Project redo finishes first");
-    assert_eq!(error.kind(), ErrorKind::InvalidTransition, "{error}");
-    let message = error.to_string();
     assert!(
-        message.contains("while phase project is running"),
-        "{message}"
+        blocked
+            .to_string()
+            .contains("while phase project is running"),
+        "{blocked}"
     );
-    assert!(
-        message.contains(&format!(
-            "its redo began under projection content hash {PRIOR_PROJECTION}, so finish that \
-             Project redo first"
-        )),
-        "{message}"
-    );
-    assert!(
-        message.contains(&format!(
-            "phase-runner redo --chain {chain_id} --phase project --from-block 0 --to-block 9"
-        )),
-        "{message}"
-    );
+    let normal = PhaseStore::new(scratch.pool().clone())
+        .start_phase(chain_id, PhaseName::Project, &RunMode::Normal)
+        .await
+        .expect_err("an interrupted Project redo refuses a normal start");
+    for error in [blocked, normal] {
+        assert_eq!(error.kind(), ErrorKind::InvalidTransition, "{error}");
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!(
+                "its redo began under projection content hash {PRIOR_PROJECTION}, so finish that \
+                 Project redo first"
+            )),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!(
+                "phase-runner redo --chain {chain_id} --phase project --from-block 0 --to-block 9"
+            )),
+            "{message}"
+        );
+    }
     assert_eq!(
         phase_row(scratch.pool(), chain_id, PhaseName::Project).await?,
         before
@@ -380,6 +388,13 @@ async fn a_stale_interpret_row_gets_no_project_redo_hint() -> Result<()> {
         "{message}"
     );
     assert!(!message.contains("phase-runner redo"), "{message}");
+
+    // A normal Project start names the Interpret redo, not the interrupted one.
+    let error = PhaseStore::new(scratch.pool().clone())
+        .start_phase(chain_id, PhaseName::Project, &RunMode::Normal)
+        .await
+        .expect_err("an interrupted Project redo refuses a normal start");
+    assert_interpreter_rotation_named(&error, PRIOR_INTERPRETER);
 
     // The command it does not name is refused, and the Interpret redo clears the way.
     let project = redo(&runner, chain_id, PhaseName::Project, 0, 9)

@@ -220,50 +220,64 @@ async fn a_redo_of_another_phase_settles_a_stopped_ingest_run_as_failed() -> Res
 }
 
 #[tokio::test]
-async fn an_operator_redo_behind_a_required_redo_becomes_required() -> Result<()> {
+async fn an_operator_project_redo_behind_a_required_interpret_redo_becomes_required() -> Result<()>
+{
     let scratch = Scratch::create("phase_state_recovery_blocked").await?;
     let pool = scratch.pool();
-    for (phase, prerequisite) in [
-        (PhaseName::Project, PhaseName::Interpret),
-        (PhaseName::Verify, PhaseName::Project),
+    let (interpret, project) = (PhaseName::Interpret, PhaseName::Project);
+    let reason = "required downstream redo: an operator's redo stopped while interpret had a \
+                  required redo";
+    for (chain, error, expected) in [
+        ("blocked-silent", Value::Null, reason.to_owned()),
+        (
+            "blocked-failed",
+            json!("rpc timeout"),
+            format!("{reason}; last attempt failed: rpc timeout"),
+        ),
     ] {
-        let reason = format!(
-            "required downstream redo: an operator's redo stopped while {prerequisite} had a \
-             required redo"
-        );
-        for (name, error, expected) in [
-            ("silent", Value::Null, reason.clone()),
-            (
-                "failed",
-                json!("rpc timeout"),
-                format!("{reason}; last attempt failed: rpc timeout"),
-            ),
-        ] {
-            let chain = format!("blocked-{phase}-{name}");
-            let rows = [
-                operator_redo(&chain, phase).set("last_error", error),
-                required_pending(&chain, prerequisite),
-            ];
-            seed(pool, &chain, &rows).await?;
-            let (before, after) = resolve(&scratch, &chain, phase).await?;
-            expect_state(&after, State::RequiredPending)?;
-            ensure!(after["last_error"] == json!(expected), "{chain}: {after}");
-            unchanged_except(&before, &after, writes::RECOVERY_REDO_OWNER)?;
-        }
-        // Without required work before it, the operator can rerun it.
-        for (name, before_it) in [
-            ("completed", completed("", prerequisite)),
-            ("operator", operator_redo("", prerequisite)),
-        ] {
-            let chain = format!("free-{phase}-{name}");
-            let rows = [
-                operator_redo(&chain, phase),
-                before_it.set("chain_id", json!(chain)),
-            ];
-            seed(pool, &chain, &rows).await?;
-            let (before, after) = resolve(&scratch, &chain, phase).await?;
-            expect_unchanged(&before, &after)?;
-        }
+        let rows = [
+            operator_redo(chain, project).set("last_error", error),
+            required_pending(chain, interpret),
+        ];
+        seed(pool, chain, &rows).await?;
+        let (before, after) = resolve(&scratch, chain, project).await?;
+        expect_state(&after, State::RequiredPending)?;
+        ensure!(after["last_error"] == json!(expected), "{chain}: {after}");
+        unchanged_except(&before, &after, writes::RECOVERY_REDO_OWNER)?;
+    }
+    // Without required work before it, the operator can rerun it.
+    for (chain, interpret_row) in [
+        ("free-completed", completed("free-completed", interpret)),
+        ("free-operator", operator_redo("free-operator", interpret)),
+    ] {
+        seed(pool, chain, &[operator_redo(chain, project), interpret_row]).await?;
+        let (before, after) = resolve(&scratch, chain, project).await?;
+        expect_unchanged(&before, &after)?;
+    }
+    scratch.cleanup().await
+}
+
+/// The runner would drop a recorded mismatch, or give the level of its own sources to blocks that
+/// the operator's redo compared with others.
+#[tokio::test]
+async fn an_operator_verify_redo_stays_the_operators() -> Result<()> {
+    let scratch = Scratch::create("phase_state_recovery_verify").await?;
+    let verify = PhaseName::Verify;
+    for (chain, error) in [
+        ("verify-interrupted", Value::Null),
+        (
+            "verify-mismatch",
+            json!("block 3 field raw_logs[0].data: ours=0x01, reference=0x02"),
+        ),
+    ] {
+        let rows = [
+            required_pending(chain, PhaseName::Interpret),
+            required_pending(chain, PhaseName::Project),
+            operator_redo(chain, verify).set("last_error", error),
+        ];
+        seed(scratch.pool(), chain, &rows).await?;
+        let (before, after) = resolve(&scratch, chain, verify).await?;
+        expect_unchanged(&before, &after)?;
     }
     scratch.cleanup().await
 }

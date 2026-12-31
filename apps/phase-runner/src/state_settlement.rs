@@ -28,7 +28,7 @@ impl PhaseStore {
             .collect()
     }
 
-    /// The other phases whose recorded `running` or `paused` row would refuse this start.
+    /// The other phases whose recorded `running` or `paused` row this start cannot run beside.
     pub(crate) async fn phases_blocking_start(
         &self,
         chain_id: &str,

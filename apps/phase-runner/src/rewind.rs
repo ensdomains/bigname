@@ -1,18 +1,15 @@
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::{
     database::RunnerDatabase,
     error::{RunnerError, RunnerResult},
     heads::{BlockMarker, HeadMarkers, publish_heads},
-    phase::{BlockRange, PhaseName, RunMode},
+    phase::PhaseName,
     phase_lock::PhaseLock,
-    redo_manifest_attestation::{has_marker_prefix, token_to_attest},
+    redo_rerun::{InterpretRerun, interpret_rerun, retained_range},
     redo_stamp::owns_required_redo,
     state::PhaseStatus,
-    transitions::{
-        PhaseStateRow, expected_content_hash, lock_chain_phase_state, redo_rerun_instruction,
-        row_for, stale_content_hash,
-    },
+    transitions::{PhaseStateRow, lock_chain_phase_state, redo_rerun_instruction, row_for},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -195,14 +192,22 @@ async fn require_recoverable_rewind(
     chain_id: &str,
     ancestor: i64,
 ) -> RunnerResult<()> {
-    let rows = load_phase_state(pool, chain_id).await?;
+    let failed = |error| {
+        RunnerError::database(
+            format!("failed to load the phases before rewinding chain {chain_id}"),
+            error,
+        )
+    };
+    let mut transaction = pool.begin().await.map_err(failed)?;
+    let rows = lock_chain_phase_state(&mut transaction, chain_id).await?;
     let ingest = row_for(&rows, PhaseName::Ingest)?;
     // Required Ingest work can recover its readable suffix through Live intake, whatever
     // Interpret and Project hold.
     if ingest.redo_in_progress && ingest.last_error.as_deref().is_some_and(owns_required_redo) {
         return Ok(());
     }
-    let mut reason = unrecoverable_interpret(pool, chain_id, &rows, ancestor).await?;
+    let mut reason = unrecoverable_interpret(&mut transaction, chain_id, &rows, ancestor).await?;
+    transaction.rollback().await.map_err(failed)?;
     if ingest.redo_in_progress {
         let range = retained_range(chain_id, ingest)?;
         let above = range.to > ancestor;
@@ -230,7 +235,7 @@ async fn require_recoverable_rewind(
 
 /// Why the rewind would leave Interpret work that nothing finishes, with the way out.
 async fn unrecoverable_interpret(
-    pool: &PgPool,
+    transaction: &mut Transaction<'_, Postgres>,
     chain_id: &str,
     rows: &[PhaseStateRow],
     ancestor: i64,
@@ -254,7 +259,7 @@ async fn unrecoverable_interpret(
         "let the runner complete Ingest, then "
     };
     let rerun = if interpret.redo_in_progress {
-        Some(interpret_rerun(pool, chain_id, rows, interpret).await?)
+        Some(interpret_rerun(transaction, chain_id, rows, interpret).await?)
     } else {
         None
     };
@@ -303,83 +308,6 @@ async fn unrecoverable_interpret(
          Project has completed; {first}let the runner complete Project, after any redo that it \
          asks for, stop it, then rewind{caution}"
     )))
-}
-
-async fn load_phase_state(pool: &PgPool, chain_id: &str) -> RunnerResult<Vec<PhaseStateRow>> {
-    let failed = |error| {
-        RunnerError::database(
-            format!("failed to load the phases before rewinding chain {chain_id}"),
-            error,
-        )
-    };
-    let mut transaction = pool.begin().await.map_err(failed)?;
-    let rows = lock_chain_phase_state(&mut transaction, chain_id).await?;
-    transaction.rollback().await.map_err(failed)?;
-    Ok(rows)
-}
-
-fn retained_range(chain_id: &str, row: &PhaseStateRow) -> RunnerResult<BlockRange> {
-    row.requested_redo_range().ok_or_else(|| {
-        RunnerError::data_integrity(format!(
-            "retained {} redo for chain {chain_id} is missing its range before rewind",
-            row.phase_name
-        ))
-    })
-}
-
-/// How the runner would take a rerun of the Interpret redo recorded on its row now. A manifest
-/// sync or another binary since the redo began can ask for more than the redo began with.
-enum InterpretRerun {
-    Command {
-        text: String,
-        attests: bool,
-        caution: &'static str,
-    },
-    Refused(String),
-}
-
-async fn interpret_rerun(
-    pool: &PgPool,
-    chain_id: &str,
-    rows: &[PhaseStateRow],
-    interpret: &PhaseStateRow,
-) -> RunnerResult<InterpretRerun> {
-    let range = retained_range(chain_id, interpret)?;
-    let redo_mode = interpret.redo_mode.as_deref();
-    let text = redo_rerun_instruction(chain_id, PhaseName::Interpret, redo_mode, Some(range));
-    if redo_mode == Some("recompute_flags") {
-        let mode = RunMode::RecomputeFlags(range);
-        let Some(stale) = stale_content_hash(rows, PhaseName::Interpret, &mode)? else {
-            return Ok(InterpretRerun::Command {
-                text,
-                attests: false,
-                caution: "",
-            });
-        };
-        return Ok(InterpretRerun::Refused(format!(
-            "this binary refuses to resume that flag recomputation, because phase {} records {}",
-            stale.recorded_phase,
-            stale.recorded.as_deref().unwrap_or("no content hash")
-        )));
-    }
-    let recorded = interpret.input_content_hash.as_deref();
-    let caution = if recorded.is_some_and(has_marker_prefix) {
-        "; the manifest authority changed, so review the watch-set coverage before attesting it; \
-         if that range is refused, the refusal names the full range to redo"
-    } else if recorded != Some(expected_content_hash(PhaseName::Interpret)) {
-        "; if that range is refused, the refusal names the full range to redo"
-    } else {
-        ""
-    };
-    let token = token_to_attest(pool, chain_id, recorded).await?;
-    Ok(InterpretRerun::Command {
-        attests: token.is_some(),
-        text: match token {
-            Some(token) => format!("{text} and --attest-watch-set-coverage {token}"),
-            None => text,
-        },
-        caution,
-    })
 }
 
 fn paired_marker(

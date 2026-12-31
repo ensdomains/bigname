@@ -1796,10 +1796,13 @@ Live phase.
 
 A process killed in Ingest, Interpret, Project or Verify leaves that row
 `running` too. After its range checks, an operator redo takes the lock of each
-such row that would refuse it. Rows that do not refuse it are left alone: a
-Verify redo runs beside a running Interpret or Project. A held lock refuses the
-redo with `LockHeld` and leaves the row unchanged. A free lock shows that the
-process has ended, and the row then decides:
+such row that it cannot run beside. An Interpret or Project redo can run beside
+Verify, so it leaves that row alone. A held lock refuses the redo with `LockHeld`
+and leaves the row unchanged. The command synchronizes the manifests first, which
+any held phase lock of the chain refuses, so this concerns only a lock taken
+since. A free lock shows that the process has ended, and the row then decides. An
+all-phase redo is refused beside any unfinished redo, so only the normal runs in
+this table concern it:
 
 | Row | What the redo does |
 | --- | --- |
@@ -1808,20 +1811,26 @@ process has ended, and the row then decides:
 | A required Ingest, Interpret or Verify redo that had begun | Returns it to pending, with its range and progress |
 | A required Project redo that had begun, while Interpret carries a required redo | The same |
 | An operator's Project redo while Interpret carries a required redo | Makes it a pending required redo |
-| An operator's Verify redo while Project carries a required redo | Makes it a pending required redo |
+| An operator's Verify redo | Leaves it, and runs |
 | Any other interrupted redo | Leaves it, and is refused with `InvalidTransition` and the command that finishes that redo, except as described below |
 
 A supervisor start applies the same table to every phase except in two rows.
 It resumes a normal Ingest run instead of settling it. It leaves any other
 interrupted redo, and a phase that this redo blocks is refused with the same
-command when it starts. It runs a required Project redo itself.
+command when it starts. It runs a required Project redo itself. At an operator's
+Verify redo it stops once Project has completed, and prints the command that
+finishes the redo.
 
 After a release that changes the [interpreter content
 hash](glossary.md#interpreter-content-hash), an interrupted Project redo or
 flag recomputation cannot be rerun until Interpret records the new hash. The
 refusal then names no command. The full-range Interpret redo that adopts the
-new hash supersedes the Project redo. An interrupted flag recomputation refuses
-that Interpret redo too, so finish it before such a release.
+new hash supersedes the Project redo, and a supervisor start that stops at the
+Project redo asks for it. An interrupted flag recomputation refuses that
+Interpret redo too, so finish it before such a release. Beside an
+interrupted Interpret redo the refusal names the full range, whatever the redo
+began with. When the release also changed the manifests it names the range on
+record. The runner may refuse that one, and then names the full range.
 
 An interrupted Interpret redo or flag recomputation needs a completed Ingest. A
 start with another source list records a completed Ingest as failed. Until the
@@ -1829,25 +1838,34 @@ next start has checked it again, a refusal beside that redo names no command
 either. A supervisor start with the right sources checks Ingest although the redo
 is unfinished, and then stops at the redo and prints its command.
 
-The two rows that change the owner end a standstill. A reorg stamps Interpret,
-Project and Verify together. The operator's redo cannot be rerun until the
-phase before it has been repaired, and its row would refuse that repair. As a
-required redo it blocks nothing, and the runner runs it in its turn without
-the operator. Its recorded range is kept.
+The row that changes the owner ends a standstill. A reorg stamps Interpret and
+Project together. The operator's Project redo cannot be rerun until Interpret
+has been repaired, and its row would refuse that repair. As a required redo it
+blocks nothing, and the runner runs it in its turn without the operator. Its
+recorded range is kept. A supervisor whose own discovery repair leaves Interpret
+the required redo stops at the Project redo instead, and asks for another start.
+
+An operator's Verify redo keeps its owner. A mismatch that it found stays
+recorded, and the runner cannot know which reference the operator compared with.
+It does not refuse an Ingest redo either, because the logs that Verify misses can
+be the ones that redo fetches. When an Ingest redo reaches blocks at or below the
+end of Verify's recorded extent, it widens the Verify redo over them as it begins
+and clears its progress. The Verify redo then compares all of its range again.
+
+An Ingest redo that the runner starts itself, for a contract it has discovered,
+takes no lock but its own. It can overtake a Verify redo that still runs. That
+redo then fails as it does after a reorg, and has to be rerun.
 
 A process that lost only its lock connection leaves the lock free as well. It
 can write until its next probe fails, as described for Live above.
 
 A redo still needs the phase before it to be completed, and a redo does not
-complete a stopped normal run. After a stop in Ingest, or in Interpret or
-Project below its target, a redo of the phase directly after it is refused with
-`prerequisite ... is not completed`. An all-phase redo is refused when it
-reaches that phase. Start a supervisor to complete the stopped phase first.
-
-One combination has no way out through a redo or a supervisor start. An
-operator's Verify redo and an operator's Project redo were both interrupted,
-and a required Ingest redo is pending. Ingest waits for Verify, Verify waits for
-Project, and Project waits for Ingest.
+complete a stopped normal run. After a stop in Ingest, or in Interpret below its
+target, a redo of the phase directly after it is refused with
+`prerequisite ... is not completed`. So is a Verify-only redo after any stop in
+Project, because it does not settle that row. An all-phase redo is refused when
+it reaches the phase after the stopped one. Start a supervisor to complete the
+stopped phase first.
 
 #### Project redo ranges
 
