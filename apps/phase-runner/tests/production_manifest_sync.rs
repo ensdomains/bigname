@@ -1139,7 +1139,7 @@ async fn a_manifest_change_refuses_a_verify_redo_with_a_reference() -> Result<()
     fs::remove_file(family.join("v3.toml"))?;
     let narrow =
         copy_deployment_profile_with_ens_v2_registries(&checked_in, without_approval_for_all)?;
-    let ingest_first = "--phase ingest --from-block 10893181 --to-block 12000000`";
+    let ingest_first = "let a supervisor start complete Ingest first";
     for (before, after, is_watched_after, next, next_beside_a_redo) in [
         (
             &checked_in,

@@ -5,9 +5,9 @@ use sqlx::{Postgres, Transaction};
 use crate::{
     error::{RunnerError, RunnerResult},
     phase::{BlockRange, PhaseName, RunMode},
+    redo_extent::stopped_at_a_stale_flag,
     redo_hash_adoption::full_hash_range,
     redo_manifest_attestation::{has_marker_prefix, token_to_attest},
-    redo_stale_flag,
     transitions::{
         PhaseStateRow, expected_content_hash, redo_rerun_instruction, stale_content_hash,
     },
@@ -34,10 +34,19 @@ pub(crate) async fn interpret_rerun(
     let redo_mode = interpret.redo_mode.as_deref();
     let command =
         |range| redo_rerun_instruction(chain_id, PhaseName::Interpret, redo_mode, Some(range));
-    let recomputation =
-        redo_stale_flag::recomputation(transaction, chain_id, rows, interpret, recorded_range);
-    if let Some(recomputation) = recomputation.await? {
-        return Ok(recomputation);
+    let recorded_hash = interpret.input_content_hash.as_deref();
+    let is_current = recorded_hash == Some(expected_content_hash(PhaseName::Interpret));
+    // Another content hash has to be adopted before flags can be recomputed.
+    if is_current && stopped_at_a_stale_flag(interpret) {
+        return Ok(InterpretRerun::Command {
+            text: format!(
+                "recompute label flags as docs/deployment.md § Stale label flags describes, \
+                 because that redo stopped at a stale one, and then {}",
+                command(recorded_range)
+            ),
+            attests: false,
+            caution: "",
+        });
     }
     if redo_mode == Some("recompute_flags") {
         let mode = RunMode::RecomputeFlags(recorded_range);
@@ -54,14 +63,13 @@ pub(crate) async fn interpret_rerun(
             stale.recorded.as_deref().unwrap_or("no content hash")
         )));
     }
-    let recorded_hash = interpret.input_content_hash.as_deref();
     let (range, caution) = if recorded_hash.is_some_and(has_marker_prefix) {
         (
             recorded_range,
             "; the manifest authority changed, so review the watch-set coverage before attesting \
              it; if that range is refused, the refusal names the full range to redo",
         )
-    } else if recorded_hash == Some(expected_content_hash(PhaseName::Interpret)) {
+    } else if is_current {
         (recorded_range, "")
     } else {
         // Only the full range adopts another content hash.

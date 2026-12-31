@@ -1833,21 +1833,21 @@ manifests it names the range on record. The runner may refuse that one, and then
 names the full range.
 
 An Interpret redo that stopped at a label with a stale flag would stop there
-again. The refusal then names the [flag
-recomputation](deployment.md#phase-runner-configuration) that has to come first.
-All chains share their labels, so that can be one on another chain, which
-observed the label last. Once the flag is current, the refusal names the
-Interpret redo again. While Project records a manifest change or another content
-hash, a recomputation on the same chain is refused too, and the refusal names no
-command.
+again. The refusal then asks to
+[recompute the flags](deployment.md#stale-label-flags) before the rerun.
 
 An interrupted Interpret redo or flag recomputation needs a completed Ingest. So
 does the Interpret redo that has to come before an interrupted Project redo.
-While Ingest has a required redo, the refusal names that one. A start with
-another source list records a completed Ingest as failed. Until the next start
-has checked it again, the refusal names no command and asks for a supervisor
-start. One with the right sources checks Ingest although the redo is unfinished,
-and then stops and prints what has to come next.
+While Ingest is not completed, the refusal names no command and asks for a
+supervisor start. One with the right sources does this although the redo is
+unfinished, and then stops and prints what has to come next:
+
+- It checks an Ingest again that a start with another source list recorded as
+  failed.
+- It runs a required Ingest redo by itself that a newly discovered contract asked
+  for.
+- It prints the command of a required Ingest redo that an operator has to run. If
+  a rewind took back blocks of its range, Live fetches them again first.
 
 The row that changes the owner ends a standstill. A reorg stamps Interpret and
 Project together. The operator's Project redo cannot be rerun until Interpret

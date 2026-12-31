@@ -6264,11 +6264,7 @@ async fn a_verify_redo_compares_a_contract_that_interpret_takes_back_meanwhile()
 
 #[tokio::test]
 async fn an_unfinished_interpret_redo_refuses_a_verify_redo_with_a_reference() -> Result<()> {
-    let stale_flag = format!(
-        "label hashes are already bound to different raw bytes or normalization state; \
-         conflicting batch rows [0={STALE_LABEL}]; {}",
-        bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON
-    );
+    let stale_flag = bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON;
     let taken_over = format!("required downstream redo active: {stale_flag}");
     for (mode, last_error, command) in [
         (
@@ -6276,12 +6272,13 @@ async fn an_unfinished_interpret_redo_refuses_a_verify_redo_with_a_reference() -
             None,
             "rerun `phase-runner redo --chain CHAIN --phase interpret RANGE`",
         ),
-        // A rerun would stop at the same label, so the flag recomputation comes first.
+        // A rerun would stop at the same label.
         (
             "redo",
-            Some(stale_flag.as_str()),
-            "run `phase-runner redo --chain CHAIN --phase recompute-flags RANGE`; that redo \
-             stopped at a stale label flag",
+            Some(stale_flag),
+            "recompute label flags as docs/deployment.md § Stale label flags describes, because \
+             that redo stopped at a stale one, and then rerun `phase-runner redo --chain CHAIN \
+             --phase interpret RANGE`",
         ),
         // The recomputation took over a redo that had not found all of its contracts again.
         (
@@ -6332,18 +6329,6 @@ async fn verify_redo_beside_an_interpret_redo(
     seed_ingest_cursor(pool, SEPOLIA, "drpc-intake", target).await?;
     seed_watch_manifest(pool, SEPOLIA).await?;
     seed_discovered_contract(pool, SEPOLIA).await?;
-    sqlx::query(
-        "INSERT INTO label_preimages (
-             labelhash, raw_label, decoded_label, normalizer_version, normalized_under_version,
-             normalization_error, source_kind, source_priority, provenance
-         )
-         VALUES ($1, 'alice', 'alice', 'stale-version', false, 'stale flag', 'test', 100,
-                 jsonb_build_object('chain_id', $2::text, 'block_number', 5))",
-    )
-    .bind(STALE_LABEL)
-    .bind(SEPOLIA)
-    .execute(pool)
-    .await?;
     seed_completed_spine_prerequisites(pool, SEPOLIA, target).await?;
     sqlx::query(
         "UPDATE chain_phase_state
@@ -6418,7 +6403,6 @@ async fn verify_redo_beside_an_interpret_redo(
 }
 
 const DISCOVERED_CONTRACT: &str = "0x00000000000000000000000000000000000000d1";
-const STALE_LABEL: &str = "0xa11ce";
 
 /// A contract that Interpret found on the chain in block 1, watched like the declared one.
 async fn seed_discovered_contract(pool: &sqlx::PgPool, chain_id: &str) -> Result<()> {

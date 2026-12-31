@@ -63,6 +63,19 @@ pub(crate) async fn require_recorded_extent(
     Ok(())
 }
 
+/// Whether the last failure on an Interpret redo's row is a stale label flag, at which a rerun would
+/// stop again. A required redo's row keeps its earlier failures too.
+pub(crate) fn stopped_at_a_stale_flag(interpret: &PhaseStateRow) -> bool {
+    let last_failure = interpret
+        .last_error
+        .as_deref()
+        .and_then(|error| error.rsplit("last attempt failed: ").next());
+    interpret.redo_mode.as_deref() == Some("redo")
+        && last_failure.is_some_and(|error| {
+            error.contains(bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON)
+        })
+}
+
 /// Whether this is a flag recomputation over an Interpret redo that stopped at a stale label flag.
 /// That redo asks for it, so the recomputation takes the redo over, and records it as required work
 /// when it completes.

@@ -739,7 +739,7 @@ async fn a_redo_blocked_by_a_project_redo_of_another_interpreter_asks_for_its_re
         .expect_err("the interrupted Project redo still blocks an Ingest redo")
         .to_string();
     assert!(
-        refused.contains("waits for a completed Ingest: let a supervisor start check Ingest"),
+        refused.contains("so let a supervisor start complete Ingest first"),
         "{refused}"
     );
     scratch.cleanup().await
@@ -829,7 +829,7 @@ async fn a_redo_beside_an_interpret_redo_that_waits_for_ingest_names_the_supervi
     assert!(
         error
             .to_string()
-            .contains("waits for a completed Ingest: let a supervisor start check Ingest first"),
+            .contains("waits for a completed Ingest, so let a supervisor start complete Ingest"),
         "{error}"
     );
     assert!(!error.to_string().contains("rerun"), "{error}");

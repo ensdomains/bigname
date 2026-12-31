@@ -23,7 +23,6 @@ uuid.workspace = true
 url.workspace = true
 
 bigname-content-hash.workspace = true
-bigname-domain.workspace = true
 bigname-ingest.workspace = true
 bigname-interpret.workspace = true
 bigname-lookup.workspace = true
@@ -42,6 +41,7 @@ alloy-primitives.workspace = true
 alloy-sol-types.workspace = true
 axum.workspace = true
 bigname-adapters.workspace = true
+bigname-domain.workspace = true
 # Turns on the fixture-log check in Interpret batches that tests run (crates/test-support/src/fixture_logs.rs).
 bigname-interpret = { workspace = true, features = ["test-support"] }
 bigname-test-support.workspace = true

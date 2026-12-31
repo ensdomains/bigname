@@ -207,26 +207,9 @@ fn require_completed_ingest_redo(
     {
         return Ok(());
     }
-    required_ingest_redo(rows, chain_id)?.map_or(Ok(()), Err)
-}
-
-/// What has to happen before an Interpret redo can start, or None beside a completed Ingest.
-pub(crate) fn ingest_first(rows: &[PhaseStateRow], chain_id: &str) -> RunnerResult<Option<String>> {
-    if let Some(required) = required_ingest_redo(rows, chain_id)? {
-        return Ok(Some(required.to_string()));
-    }
-    let ingest = row_for(rows, PhaseName::Ingest)?.status()?;
-    Ok((ingest != PhaseStatus::Completed)
-        .then(|| "let a supervisor start check Ingest first".to_owned()))
-}
-
-fn required_ingest_redo(
-    rows: &[PhaseStateRow],
-    chain_id: &str,
-) -> RunnerResult<Option<RunnerError>> {
     let ingest = row_for(rows, PhaseName::Ingest)?;
     if !is_required_downstream_redo(ingest) {
-        return Ok(None);
+        return Ok(());
     }
     let range = ingest
         .redo_from_block_number
@@ -237,7 +220,7 @@ fn required_ingest_redo(
             ))
         })
         .and_then(|(from, to)| BlockRange::new(from, to))?;
-    Ok(Some(required_ingest_redo_error(chain_id, range)))
+    Err(required_ingest_redo_error(chain_id, range))
 }
 
 pub(crate) fn required_ingest_redo_error(chain_id: &str, range: BlockRange) -> RunnerError {
@@ -350,6 +333,12 @@ pub(crate) async fn require_no_running_verify_redo(
     Ok(())
 }
 
+/// What an Interpret redo waits for beside an Ingest that is not completed. The start runs a
+/// required Ingest redo that the runner owns, fetches blocks again that a rewind took back, and
+/// checks a failed Ingest again. It prints the command of a redo that an operator has to run.
+pub(crate) const INGEST_FIRST: &str =
+    "let a supervisor start complete Ingest first, or print the command that does";
+
 /// The other phases' `running` or `paused` rows that this start cannot run beside.
 pub(crate) fn active_rows_blocking_start<'a>(
     rows: &'a [PhaseStateRow],
@@ -409,9 +398,11 @@ async fn way_out(
         stale = current(rows, PhaseName::Interpret)?;
     }
     if (phase == PhaseName::Interpret || stale.is_some())
-        && let Some(first) = ingest_first(rows, chain_id)?
+        && row_for(rows, PhaseName::Ingest)?.status()? != PhaseStatus::Completed
     {
-        return Ok(format!("; its redo waits for a completed Ingest: {first}"));
+        return Ok(format!(
+            "; its redo waits for a completed Ingest, so {INGEST_FIRST}"
+        ));
     }
     if let Some(stale) = stale {
         let refusal =

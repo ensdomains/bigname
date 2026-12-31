@@ -7,7 +7,8 @@ use crate::{
     error::{ErrorKind, RunnerError, RunnerResult},
     phase::{BlockRange, PhaseName, RunMode},
     redo_manifest_attestation::has_marker_prefix,
-    transitions::{PhaseStateRow, blocked_by, ingest_first, row_for, stale_content_hash},
+    state::PhaseStatus,
+    transitions::{INGEST_FIRST, PhaseStateRow, blocked_by, row_for, stale_content_hash},
 };
 
 pub(crate) async fn require_discovered_contracts(
@@ -38,12 +39,12 @@ pub(crate) async fn require_discovered_contracts(
     };
     let interpret = PhaseName::Interpret;
     // Interpret cannot adopt the change before the logs that it added to the watch plan are loaded.
-    let next = if let Some(first) = ingest_first(rows, chain_id)? {
-        first
-    } else {
+    let next = if row_for(rows, PhaseName::Ingest)?.status()? == PhaseStatus::Completed {
         crate::content_hash_refusal::refusal(transaction, rows, chain_id, interpret, marked)
             .await?
             .to_string()
+    } else {
+        INGEST_FIRST.to_owned()
     };
     Err(RunnerError::new(
         ErrorKind::InvalidTransition,
