@@ -173,10 +173,10 @@ dashboard panel.
 `phase_runner_chain_consecutive_retries{chain}` counts how many times in a row the runner has run
 the chain again after a retryable error outside a phase's own retry. It returns to `0` when the
 chain completes a [Live round](../glossary.md#live-round), which is one Live phase and the Interpret
-and Project work after it, and when the chain stops. A batch that completes earlier in an attempt does not reset it, because a
-chain that fails after Live completes such batches in every attempt. The `attempt` number in the
-log is a different count: it starts again when an attempt outlasts the longest backoff. The gauge
-is not on a dashboard panel.
+and Project work after it, and when the chain stops. A batch that completes earlier in an attempt
+does not reset it, because a chain that fails after Live completes such batches in every attempt.
+The `attempt` number in the log is a different count: it starts again when an attempt outlasts the
+longest backoff. The gauge is not on a dashboard panel.
 
 ## Ingest RPC traffic
 
