@@ -589,6 +589,82 @@ async fn rewind_leaves_a_required_redo_beside_a_failed_ingest_check_to_the_runne
     scratch.cleanup().await
 }
 
+/// The runner does not rerun a flag recomputation, although a required redo was stamped onto it.
+#[tokio::test]
+async fn rewind_names_a_stamped_recompute_beside_a_failed_ingest_check() -> Result<()> {
+    let (scratch, fixture, chain) = ready("rewind_failed_check_recompute").await?;
+    let configured = live_chain(&chain, &fixture.endpoint)?;
+    runner_with_interpret_phase(&scratch, "recompute", Arc::new(FailingInterpretPhase))?
+        .redo(
+            &configured,
+            RedoPhase::RecomputeFlags,
+            BlockRange::new(0, 1)?,
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("the fixture must leave the recomputation unfinished");
+    // A manifest change asks for blocks 2 and 3 again, and their Ingest redo stamps the
+    // recomputation.
+    let mut transaction = scratch.pool().begin().await?;
+    bigname_manifests::install_required_ingest(
+        &mut transaction,
+        &chain,
+        2,
+        bigname_manifests::RequiredIngestCause::ManifestWatchWidening,
+    )
+    .await?;
+    transaction.commit().await?;
+    leave_required_interpret_redo(&scratch, &configured, 2).await?;
+    let stamped = BlockRange::new(0, HEAD)?;
+    let runner =
+        runner_with_interpret_phase(&scratch, "killed", Arc::new(PanickingInterpretPhase))?;
+    let rerun_chain = configured.clone();
+    tokio::spawn(async move {
+        runner
+            .redo(
+                &rerun_chain,
+                RedoPhase::RecomputeFlags,
+                stamped,
+                CancellationToken::new(),
+            )
+            .await
+    })
+    .await
+    .expect_err("the fixture must die inside the rerun");
+    start_with_another_source(&scratch, &chain, &configured).await?;
+
+    let refused = rewind(&scratch, &chain, 1)
+        .await
+        .expect_err("the rewind must not leave the recomputation ending above the head")
+        .to_string();
+    assert!(
+        refused.contains(&format!(
+            "let the runner complete Ingest, then rerun `phase-runner redo --chain {chain} \
+             --phase recompute-flags --from-block 0 --to-block 3`"
+        )),
+        "{refused}"
+    );
+    let stopped = supervised_run_recovers(&scratch, &chain, &configured)
+        .await
+        .expect_err("the runner stops at the recomputation");
+    assert!(
+        format!("{stopped:#}").contains("--phase recompute-flags"),
+        "{stopped:#}"
+    );
+    loopback_runner(&scratch, "rewind-failed-check-recompute")?
+        .redo(
+            &configured,
+            RedoPhase::RecomputeFlags,
+            stamped,
+            CancellationToken::new(),
+        )
+        .await?;
+    rewind(&scratch, &chain, 1).await?;
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    fixture.server.abort();
+    scratch.cleanup().await
+}
+
 /// The runner checks Ingest again and stops at a redo that has to attest. Its error names the token
 /// and no range, so the refusal prints the whole command.
 #[tokio::test]

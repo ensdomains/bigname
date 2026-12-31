@@ -265,10 +265,12 @@ async fn unrecoverable_interpret(
         .is_some_and(|owner| owner.starts_with(REQUIRED_REDO_PREFIX));
     if let Some(rerun) = rerun.as_ref().filter(|_| !pending) {
         let range = retained_range(chain_id, interpret)?;
-        let required = interpret
-            .last_error
-            .as_deref()
-            .is_some_and(owns_required_redo);
+        // The operator reruns a flag recomputation, also one that a required redo was stamped onto.
+        let required = interpret.redo_mode.as_deref() == Some("redo")
+            && interpret
+                .last_error
+                .as_deref()
+                .is_some_and(owns_required_redo);
         return Ok(Some(format!(
             "interrupted interpret redo {}..{} would be left ending above the readable head{}",
             range.from,
