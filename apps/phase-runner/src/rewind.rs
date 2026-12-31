@@ -248,6 +248,11 @@ async fn unrecoverable_interpret(
     // An Interpret redo starts only beside a completed Ingest, which a start with other sources
     // marks as failed until the runner has checked it again.
     let ingest_completed = row_for(rows, PhaseName::Ingest)?.status()? == PhaseStatus::Completed;
+    let ingest_first = if ingest_completed {
+        ""
+    } else {
+        "let the runner complete Ingest, then "
+    };
     let rerun = if interpret.redo_in_progress {
         Some(interpret_rerun(pool, chain_id, rows, interpret).await?)
     } else {
@@ -260,18 +265,23 @@ async fn unrecoverable_interpret(
         .is_some_and(|owner| owner.starts_with(REQUIRED_REDO_PREFIX));
     if let Some(rerun) = rerun.as_ref().filter(|_| !pending) {
         let range = retained_range(chain_id, interpret)?;
-        let first = if ingest_completed {
-            ""
-        } else {
-            "let the runner complete Ingest, then "
-        };
+        let required = interpret
+            .last_error
+            .as_deref()
+            .is_some_and(owns_required_redo);
         return Ok(Some(format!(
             "interrupted interpret redo {}..{} would be left ending above the readable head{}",
             range.from,
             range.to,
             match rerun {
+                // A supervised run resumes its own redo once Ingest is completed. A rerun after
+                // that would derive the range twice.
+                InterpretRerun::Command { attests: false, .. } if required && !ingest_completed =>
+                    "; the runner finishes it itself, so let it complete Project, after any redo \
+                     that it asks for, stop it, then rewind"
+                        .to_owned(),
                 InterpretRerun::Command { text, caution, .. } =>
-                    format!("; {first}{text} to complete it before rewinding{caution}"),
+                    format!("; {ingest_first}{text} to complete it before rewinding{caution}"),
                 InterpretRerun::Refused(reason) => format!(", and {reason}"),
             }
         )));
@@ -290,7 +300,7 @@ async fn unrecoverable_interpret(
             text,
             attests: true,
             caution,
-        }) if ingest_completed => (format!("{text} first, then "), *caution),
+        }) => (format!("{ingest_first}{text} and then "), *caution),
         _ => (String::new(), ""),
     };
     Ok(Some(format!(

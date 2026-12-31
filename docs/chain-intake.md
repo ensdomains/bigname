@@ -813,6 +813,8 @@ redo starts only beside a completed Ingest, so these two come ahead of it:
   Alone, such a redo does not stop a rewind.
 - A completed Ingest that is recorded as failed, as after a start with another
   source list. Start the runner with the right one, and it checks Ingest again.
+  It then finishes a required Interpret redo itself, so the rewind names no
+  command for one unless it has to attest a token. It stops at an operator's redo.
 
 The rewind is accepted while a required Interpret redo is pending, unless Project
 keeps Live from starting in that way. It is accepted while a required Ingest redo

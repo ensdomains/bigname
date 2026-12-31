@@ -1761,10 +1761,10 @@ checkpoint lets that redo resume without restarting the completed prefix, unless
 a manifest change or another binary makes it start over.
 After it succeeds, retry the original rewind, which can name another step.
 Do not clear redo markers,
-edit cursors, or lower the range end to force it through. If rewind reports that
-Project has not completed, start the runner and let it complete Project. Finish
-any redo that the refusal or the runner asks for on the way. Then stop the runner
-and retry.
+edit cursors, or lower the range end to force it through. If the refusal asks you
+to let the runner complete Ingest or Project, start the runner with the chain's
+configured sources. Finish any redo that the refusal or the runner asks for on
+the way. Then stop the runner and retry.
 Required Ingest work and a pending required Interpret redo otherwise keep their
 documented [Live recovery path](../chain-intake.md#redo-and-rewind) when rewind
 moves their end above the readable head.

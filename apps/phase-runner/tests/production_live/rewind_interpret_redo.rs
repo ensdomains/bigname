@@ -466,7 +466,7 @@ async fn rewind_names_an_audited_required_redo_ahead_of_project() -> Result<()> 
     assert!(
         refused.contains(
             "--from-block 0 --to-block 3` with the chain's configured sources as --source options \
-             and --attest-watch-set-coverage first-token first, then let the runner complete Project"
+             and --attest-watch-set-coverage first-token and then let the runner complete Project"
         ),
         "{refused}"
     );
@@ -484,8 +484,29 @@ async fn rewind_names_an_audited_required_redo_ahead_of_project() -> Result<()> 
     scratch.cleanup().await
 }
 
-/// A start with one source too many marks the completed Ingest as failed. An Interpret redo then
-/// waits for Ingest, and the runner checks Ingest again although that redo was cut off.
+/// A start with one source too many records the completed Ingest as failed, and an Interpret redo
+/// waits for a completed Ingest.
+async fn start_with_another_source(
+    scratch: &ScratchDatabase,
+    chain: &str,
+    configured: &ChainConfig,
+) -> Result<()> {
+    let mut sources = configured.sources.to_vec();
+    let mut second = sources[0].clone();
+    second.source_key = "second".to_owned();
+    sources.push(second);
+    let too_many = ChainConfig::new(chain, sources, configured.verify_before_live)?;
+    let stopped = supervised_run_recovers(scratch, chain, &too_many)
+        .await
+        .expect_err("a completed Ingest has no cursor for another source");
+    assert!(
+        format!("{stopped:#}").contains("has no matching cursor"),
+        "{stopped:#}"
+    );
+    Ok(())
+}
+
+/// The runner checks Ingest again although the operator's redo was cut off, and stops at that redo.
 #[tokio::test]
 async fn rewind_sends_a_failed_ingest_check_to_the_runner_first() -> Result<()> {
     let (scratch, fixture, chain) = ready("rewind_failed_ingest_check").await?;
@@ -504,19 +525,7 @@ async fn rewind_sends_a_failed_ingest_check_to_the_runner_first() -> Result<()> 
     })
     .await
     .expect_err("the fixture must die inside the redo");
-
-    let mut sources = configured.sources.to_vec();
-    let mut second = sources[0].clone();
-    second.source_key = "second".to_owned();
-    sources.push(second);
-    let too_many = ChainConfig::new(&chain, sources, configured.verify_before_live)?;
-    let stopped = supervised_run_recovers(&scratch, &chain, &too_many)
-        .await
-        .expect_err("a completed Ingest has no cursor for another source");
-    assert!(
-        format!("{stopped:#}").contains("has no matching cursor"),
-        "{stopped:#}"
-    );
+    start_with_another_source(&scratch, &chain, &configured).await?;
 
     let refused = rewind(&scratch, &chain, 1)
         .await
@@ -543,6 +552,85 @@ async fn rewind_sends_a_failed_ingest_check_to_the_runner_first() -> Result<()> 
         None,
     )
     .await?;
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    fixture.server.abort();
+    scratch.cleanup().await
+}
+
+/// After that check the runner finishes a redo that it runs itself. A rerun would derive the same
+/// blocks twice.
+#[tokio::test]
+async fn rewind_leaves_a_required_redo_beside_a_failed_ingest_check_to_the_runner() -> Result<()> {
+    let (scratch, fixture, chain) = ready("rewind_failed_check_required").await?;
+    let configured = live_chain(&chain, &fixture.endpoint)?;
+    interrupt_required_redo(
+        &scratch,
+        &chain,
+        &configured,
+        Arc::new(PanickingInterpretPhase),
+    )
+    .await?
+    .expect_err("the fixture must die inside the required redo");
+    start_with_another_source(&scratch, &chain, &configured).await?;
+
+    let refused = rewind(&scratch, &chain, 1)
+        .await
+        .expect_err("the rewind must not leave the Interpret redo ending above the head")
+        .to_string();
+    assert!(!refused.contains("rerun"), "{refused}");
+    assert!(
+        refused.contains("the runner finishes it itself, so let it complete Project"),
+        "{refused}"
+    );
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    rewind(&scratch, &chain, 1).await?;
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    fixture.server.abort();
+    scratch.cleanup().await
+}
+
+/// The runner checks Ingest again and stops at a redo that has to attest. Its error names the token
+/// and no range, so the refusal prints the whole command.
+#[tokio::test]
+async fn rewind_names_an_audited_required_redo_beside_a_failed_ingest_check() -> Result<()> {
+    let token = "first-token";
+    let (scratch, fixture, chain, configured) =
+        project_stopped_at("rewind_failed_check_audited", "idle", None, false).await?;
+    record_marker(&scratch, &chain, token).await?;
+    leave_required_interpret_redo(&scratch, &configured, 0).await?;
+    let interpret = RedoPhase::Phase(PhaseName::Interpret);
+    let range = BlockRange::new(0, HEAD)?;
+    runner_with_interpret_phase(&scratch, "audited", Arc::new(FailingInterpretPhase))?
+        .with_watch_set_coverage_attestation(&chain, token)
+        .redo(&configured, interpret, range, CancellationToken::new())
+        .await
+        .expect_err("the fixture must fail the required redo");
+    start_with_another_source(&scratch, &chain, &configured).await?;
+
+    let refused = rewind(&scratch, &chain, 1)
+        .await
+        .expect_err("the rewind must not leave blocks that Live cannot fetch again")
+        .to_string();
+    for named in [
+        format!(
+            "let the runner complete Ingest, then rerun `phase-runner redo --chain {chain} \
+             --phase interpret --from-block 0 --to-block 3`"
+        ),
+        "--attest-watch-set-coverage first-token and then let the runner complete Project"
+            .to_owned(),
+    ] {
+        assert!(refused.contains(&named), "{named}: {refused}");
+    }
+    let stopped = supervised_run_recovers(&scratch, &chain, &configured)
+        .await
+        .expect_err("the runner stops at the redo that has to attest");
+    assert!(format!("{stopped:#}").contains(token), "{stopped:#}");
+    loopback_runner(&scratch, "rewind-failed-check-audited")?
+        .with_watch_set_coverage_attestation(&chain, token)
+        .redo(&configured, interpret, range, CancellationToken::new())
+        .await?;
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    rewind(&scratch, &chain, 1).await?;
     supervised_run_recovers(&scratch, &chain, &configured).await?;
     fixture.server.abort();
     scratch.cleanup().await
@@ -597,7 +685,7 @@ async fn rewind_names_an_interrupted_ingest_redo_first() -> Result<()> {
             ingest,
         ),
         (
-            "--attest-watch-set-coverage first-token first, then let the runner complete Project",
+            "--attest-watch-set-coverage first-token and then let the runner complete Project",
             interpret,
         ),
     ] {
