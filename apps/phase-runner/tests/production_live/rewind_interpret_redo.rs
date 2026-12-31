@@ -484,6 +484,143 @@ async fn rewind_names_an_audited_required_redo_ahead_of_project() -> Result<()> 
     scratch.cleanup().await
 }
 
+/// A start with one source too many marks the completed Ingest as failed. An Interpret redo then
+/// waits for Ingest, and the runner checks Ingest again although that redo was cut off.
+#[tokio::test]
+async fn rewind_sends_a_failed_ingest_check_to_the_runner_first() -> Result<()> {
+    let (scratch, fixture, chain) = ready("rewind_failed_ingest_check").await?;
+    let configured = live_chain(&chain, &fixture.endpoint)?;
+    let redo = (
+        RedoPhase::Phase(PhaseName::Interpret),
+        BlockRange::new(1, HEAD)?,
+    );
+    let runner =
+        runner_with_interpret_phase(&scratch, "killed", Arc::new(PanickingInterpretPhase))?;
+    let redo_chain = configured.clone();
+    tokio::spawn(async move {
+        runner
+            .redo(&redo_chain, redo.0, redo.1, CancellationToken::new())
+            .await
+    })
+    .await
+    .expect_err("the fixture must die inside the redo");
+
+    let mut sources = configured.sources.to_vec();
+    let mut second = sources[0].clone();
+    second.source_key = "second".to_owned();
+    sources.push(second);
+    let too_many = ChainConfig::new(&chain, sources, configured.verify_before_live)?;
+    let stopped = supervised_run_recovers(&scratch, &chain, &too_many)
+        .await
+        .expect_err("a completed Ingest has no cursor for another source");
+    assert!(
+        format!("{stopped:#}").contains("has no matching cursor"),
+        "{stopped:#}"
+    );
+
+    let refused = rewind(&scratch, &chain, 1)
+        .await
+        .expect_err("the rewind must not leave the Interpret redo ending above the head")
+        .to_string();
+    assert!(
+        refused.contains("let the runner complete Ingest, then rerun `phase-runner redo"),
+        "{refused}"
+    );
+    let stopped = supervised_run_recovers(&scratch, &chain, &configured)
+        .await
+        .expect_err("the runner stops at the operator's redo");
+    assert!(
+        format!("{stopped:#}").contains("an explicit redo was interrupted"),
+        "{stopped:#}"
+    );
+    refused_until_finished(
+        &scratch,
+        &chain,
+        &configured,
+        1,
+        redo,
+        "head; rerun `phase-runner redo",
+        None,
+    )
+    .await?;
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    fixture.server.abort();
+    scratch.cleanup().await
+}
+
+struct FailingIngestPhase;
+
+impl Phase for FailingIngestPhase {
+    fn name(&self) -> PhaseName {
+        PhaseName::Ingest
+    }
+
+    fn run_batch(&self, _context: PhaseContext) -> PhaseFuture<'_> {
+        Box::pin(async { Err(RunnerError::data_integrity("forced Ingest redo failure")) })
+    }
+}
+
+/// Nothing starts beside an unfinished operator Ingest redo, also one that ends at the ancestor.
+#[tokio::test]
+async fn rewind_names_an_interrupted_ingest_redo_first() -> Result<()> {
+    let token = "first-token";
+    let (scratch, fixture, chain, configured) =
+        project_stopped_at("rewind_ingest_first", "idle", None, false).await?;
+    record_marker(&scratch, &chain, token).await?;
+    let ingest = (RedoPhase::Phase(PhaseName::Ingest), BlockRange::new(0, 1)?);
+    let phases = PhaseSet::with_ingest_interpret_project_and_live(
+        Arc::new(FailingIngestPhase),
+        Arc::new(LoopbackPhase::new(PhaseName::Interpret)),
+        Arc::new(LoopbackPhase::new(PhaseName::Project)),
+        Arc::new(LoopbackPhase::new(PhaseName::Verify)),
+        Arc::new(LoopbackPhase::new(PhaseName::Live)),
+    )?;
+    PhaseRunner::new(
+        scratch.runner(),
+        phases,
+        CapacityGuard::system(CapacityConfig::default()),
+        "rewind-interrupted-ingest",
+        fast_timing(),
+    )?
+    .redo(&configured, ingest.0, ingest.1, CancellationToken::new())
+    .await
+    .expect_err("the fixture must leave the Ingest redo unfinished");
+
+    // The Ingest redo asks for Interpret's over the same blocks, which the marker widens.
+    let interpret = (
+        RedoPhase::Phase(PhaseName::Interpret),
+        BlockRange::new(0, HEAD)?,
+    );
+    for (named, redo) in [
+        (
+            "interrupted ingest redo 0..1 has to finish before the other work",
+            ingest,
+        ),
+        (
+            "--attest-watch-set-coverage first-token first, then let the runner complete Project",
+            interpret,
+        ),
+    ] {
+        let refused = rewind(&scratch, &chain, 1)
+            .await
+            .expect_err("the rewind must not leave blocks that Live cannot fetch again")
+            .to_string();
+        assert!(refused.contains(named), "{refused}");
+        let mut runner = loopback_runner(&scratch, "rewind-ingest-first")?;
+        if redo == interpret {
+            runner = runner.with_watch_set_coverage_attestation(&chain, token);
+        }
+        runner
+            .redo(&configured, redo.0, redo.1, CancellationToken::new())
+            .await?;
+    }
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    rewind(&scratch, &chain, 1).await?;
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    fixture.server.abort();
+    scratch.cleanup().await
+}
+
 #[tokio::test]
 async fn rewind_is_accepted_beside_a_project_that_lets_live_start() -> Result<()> {
     for (label, status, current, pending_interpret_redo) in [

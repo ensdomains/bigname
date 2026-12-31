@@ -197,39 +197,59 @@ async fn require_recoverable_rewind(
 ) -> RunnerResult<()> {
     let rows = load_phase_state(pool, chain_id).await?;
     let ingest = row_for(&rows, PhaseName::Ingest)?;
-    let interpret = row_for(&rows, PhaseName::Interpret)?;
-    let project = row_for(&rows, PhaseName::Project)?;
-    let refused = |reason: String| {
-        Err(RunnerError::data_integrity(format!(
-            "cannot rewind chain {chain_id} to ancestor block {ancestor}: {reason}"
-        )))
-    };
+    // Required Ingest work can recover its readable suffix through Live intake, whatever
+    // Interpret and Project hold.
+    if ingest.redo_in_progress && ingest.last_error.as_deref().is_some_and(owns_required_redo) {
+        return Ok(());
+    }
+    let mut reason = unrecoverable_interpret(pool, chain_id, &rows, ancestor).await?;
     if ingest.redo_in_progress {
-        // Required Ingest work can recover its readable suffix through Live intake, whatever
-        // Interpret and Project hold.
-        if ingest.last_error.as_deref().is_some_and(owns_required_redo) {
-            return Ok(());
-        }
         let range = retained_range(chain_id, ingest)?;
-        if range.to > ancestor {
-            let command = redo_rerun_instruction(chain_id, PhaseName::Ingest, None, Some(range));
-            return refused(format!(
-                "interrupted ingest redo {}..{} would be left ending above the readable head; \
-                 {command} to complete it before rewinding",
-                range.from, range.to
+        let above = range.to > ancestor;
+        // No other redo and no supervised run gets past an unfinished operator Ingest redo.
+        if above || reason.is_some() {
+            reason = Some(format!(
+                "interrupted ingest redo {}..{} {}; {} to complete it before rewinding",
+                range.from,
+                range.to,
+                if above {
+                    "would be left ending above the readable head"
+                } else {
+                    "has to finish before the other work that this rewind waits for"
+                },
+                redo_rerun_instruction(chain_id, PhaseName::Ingest, None, Some(range))
             ));
         }
     }
+    reason.map_or(Ok(()), |reason| {
+        Err(RunnerError::data_integrity(format!(
+            "cannot rewind chain {chain_id} to ancestor block {ancestor}: {reason}"
+        )))
+    })
+}
+
+/// Why the rewind would leave Interpret work that nothing finishes, with the way out.
+async fn unrecoverable_interpret(
+    pool: &PgPool,
+    chain_id: &str,
+    rows: &[PhaseStateRow],
+    ancestor: i64,
+) -> RunnerResult<Option<String>> {
+    let interpret = row_for(rows, PhaseName::Interpret)?;
+    let project = row_for(rows, PhaseName::Project)?;
     // The rewind stamp widens an Interpret redo through Interpret's recorded head.
     if interpret
         .redo_to_block_number
         .max(interpret.current_block_number)
         <= Some(ancestor)
     {
-        return Ok(());
+        return Ok(None);
     }
+    // An Interpret redo starts only beside a completed Ingest, which a start with other sources
+    // marks as failed until the runner has checked it again.
+    let ingest_completed = row_for(rows, PhaseName::Ingest)?.status()? == PhaseStatus::Completed;
     let rerun = if interpret.redo_in_progress {
-        Some(interpret_rerun(pool, chain_id, &rows, interpret).await?)
+        Some(interpret_rerun(pool, chain_id, rows, interpret).await?)
     } else {
         None
     };
@@ -240,39 +260,44 @@ async fn require_recoverable_rewind(
         .is_some_and(|owner| owner.starts_with(REQUIRED_REDO_PREFIX));
     if let Some(rerun) = rerun.as_ref().filter(|_| !pending) {
         let range = retained_range(chain_id, interpret)?;
-        return refused(format!(
+        let first = if ingest_completed {
+            ""
+        } else {
+            "let the runner complete Ingest, then "
+        };
+        return Ok(Some(format!(
             "interrupted interpret redo {}..{} would be left ending above the readable head{}",
             range.from,
             range.to,
             match rerun {
                 InterpretRerun::Command { text, caution, .. } =>
-                    format!("; {text} to complete it before rewinding{caution}"),
+                    format!("; {first}{text} to complete it before rewinding{caution}"),
                 InterpretRerun::Refused(reason) => format!(", and {reason}"),
             }
-        ));
+        )));
     }
     // Live starts beside a completed Project or one with a pending required redo, and the rewind
     // records that redo only on a Project that has reached the rewound blocks.
-    if project.status()? != PhaseStatus::Completed
-        && !project.redo_in_progress
-        && project.current_block_number <= Some(ancestor)
+    if project.status()? == PhaseStatus::Completed
+        || project.redo_in_progress
+        || project.current_block_number > Some(ancestor)
     {
-        let (first, caution) = match &rerun {
-            // The runner runs the pending redo itself, but it attests nothing.
-            Some(InterpretRerun::Command {
-                text,
-                attests: true,
-                caution,
-            }) => (format!("{text} first, then "), *caution),
-            _ => (String::new(), ""),
-        };
-        return refused(format!(
-            "Interpret has read past it, and Live cannot fetch the blocks above it again before \
-             Project has completed; {first}let the runner complete Project, after any redo that it \
-             asks for, stop it, then rewind{caution}"
-        ));
+        return Ok(None);
     }
-    Ok(())
+    let (first, caution) = match &rerun {
+        // The runner runs the pending redo itself, but it attests nothing.
+        Some(InterpretRerun::Command {
+            text,
+            attests: true,
+            caution,
+        }) if ingest_completed => (format!("{text} first, then "), *caution),
+        _ => (String::new(), ""),
+    };
+    Ok(Some(format!(
+        "Interpret has read past it, and Live cannot fetch the blocks above it again before \
+         Project has completed; {first}let the runner complete Project, after any redo that it \
+         asks for, stop it, then rewind{caution}"
+    )))
 }
 
 async fn load_phase_state(pool: &PgPool, chain_id: &str) -> RunnerResult<Vec<PhaseStateRow>> {

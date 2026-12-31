@@ -67,7 +67,9 @@ live-handoff block numbers and hashes, and Verify rows that still hold equal
 current and target block numbers and hashes plus a retained verification level,
 may be restored without replay. On the next start, the runner repeats the checks
 for the retained completion and records the phase `completed` without replaying
-its completed range. Rows without that structural proof resume their ordinary
+its completed range. An interrupted redo of another phase does not keep it from
+checking Ingest, because an Interpret redo in turn waits for a completed Ingest.
+Rows without that structural proof resume their ordinary
 phase work; error text alone never authorizes restoration. A stamped Verify row is not eligible for this shortcut.
 At startup, the runner also probes the advisory locks for Interpret, Project,
 and Verify. A `running` or `paused` row with no explicit redo is resolved only
@@ -803,6 +805,14 @@ as before Project's first run. Let the runner complete Project first. It can sto
 before that and ask for a redo, as after a manifest change. Finish that redo, and
 start the runner again. When the required Interpret redo already on record has to
 attest a token, the rewind prints its command ahead of that.
+
+After one step the rewind can be refused again and name another. An Interpret
+redo starts only beside a completed Ingest, so these two come ahead of it:
+
+- An unfinished operator Ingest redo, also one that ends at or below the ancestor.
+  Alone, such a redo does not stop a rewind.
+- A completed Ingest that is recorded as failed, as after a start with another
+  source list. Start the runner with the right one, and it checks Ingest again.
 
 The rewind is accepted while a required Interpret redo is pending, unless Project
 keeps Live from starting in that way. It is accepted while a required Ingest redo

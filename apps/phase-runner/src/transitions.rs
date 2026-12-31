@@ -298,6 +298,7 @@ fn require_compatible_active_phase(
                 row,
             )
             && !recompute_can_queue_behind_project_redo(phase, other, mode, row)
+            && !crate::completed_phase_recovery::rechecks_ingest(rows, phase, mode)
             && superseded.is_none_or(|superseded| superseded.phase_name != row.phase_name)
         {
             return Err(RunnerError::new(

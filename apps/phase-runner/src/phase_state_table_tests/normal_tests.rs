@@ -117,6 +117,30 @@ async fn start_phase_moves_each_from_state() -> Result<()> {
     );
     expect_unchanged(&before, &read(pool, chain, ingest).await?)?;
 
+    // Also beside an interrupted Interpret redo, which waits for a completed Ingest in turn.
+    let chain = "start-retained-beside-redo";
+    let interrupted = operator_redo(chain, PhaseName::Interpret);
+    seed(
+        pool,
+        chain,
+        &[retained_completion(chain, ingest), interrupted],
+    )
+    .await?;
+    let before = read(pool, chain, ingest).await?;
+    ensure!(
+        store.start_phase(chain, ingest, &normal).await? == StartDisposition::RecoveringCompleted
+    );
+    expect_unchanged(&before, &read(pool, chain, ingest).await?)?;
+
+    // An Ingest that stopped before its end has blocks to load, so that redo keeps it waiting.
+    let chain = "start-failed-beside-redo";
+    let interrupted = operator_redo(chain, PhaseName::Interpret);
+    seed(pool, chain, &[failed(chain, ingest), interrupted]).await?;
+    let before = read(pool, chain, ingest).await?;
+    let error = refusal(store.start_phase(chain, ingest, &normal).await, chain)?;
+    ensure!(error.kind() == ErrorKind::InvalidTransition, "{error}");
+    expect_unchanged(&before, &read(pool, chain, ingest).await?)?;
+
     // A redo marker refuses a normal start (`transitions.rs:166`).
     let chain = "start-operator-redo";
     seed(pool, chain, &[operator_redo(chain, ingest)]).await?;

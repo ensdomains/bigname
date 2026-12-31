@@ -1757,8 +1757,10 @@ refusal, using the same configured sources and deployment profile, and the
 `--attest-watch-set-coverage` token when the refusal names one. If the refusal
 says that the manifest authority changed, review the watch plan again before
 attesting ([redo and rewind](../chain-intake.md#redo-and-rewind)). A retained
-checkpoint lets that redo resume without restarting the completed prefix.
-After it succeeds, retry the original rewind. Do not clear redo markers,
+checkpoint lets that redo resume without restarting the completed prefix, unless
+a manifest change or another binary makes it start over.
+After it succeeds, retry the original rewind, which can name another step.
+Do not clear redo markers,
 edit cursors, or lower the range end to force it through. If rewind reports that
 Project has not completed, start the runner and let it complete Project. Finish
 any redo that the refusal or the runner asks for on the way. Then stop the runner
