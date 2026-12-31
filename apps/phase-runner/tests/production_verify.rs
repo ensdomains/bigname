@@ -4606,7 +4606,7 @@ impl VerificationReferenceProvider for FixtureReferences {
     fn fetch<'a>(
         &'a self,
         source: &'a VerificationSource,
-        _filter: WatchFilter,
+        filter: WatchFilter,
         from_block: i64,
         to_block: i64,
     ) -> VerificationReferenceFuture<'a> {
@@ -4627,6 +4627,7 @@ impl VerificationReferenceProvider for FixtureReferences {
                 .into_iter()
                 .flatten()
                 .filter(|log| (from_block..=to_block).contains(&log.block_number))
+                .filter(|log| filter.includes_log(&log.address, &log.topics, log.block_number))
                 .cloned()
                 .collect();
             if state.calls.len() == 1 {
@@ -5990,8 +5991,10 @@ fn transaction_hash(chain_id: &str) -> String {
 }
 
 fn chain_from_hash(hash: &str) -> &str {
-    hash.strip_suffix("-block-2")
-        .expect("fixture block hash must end in its block number")
+    let (chain, _number) = hash
+        .rsplit_once("-block-")
+        .expect("fixture block hash must end in its block number");
+    chain
 }
 
 fn transfer_topic0() -> String {
@@ -6244,4 +6247,199 @@ async fn a_verify_redo_started_without_the_reference_is_compared_from_its_first_
     assert_eq!(retained.as_deref(), Some("quick_synced"));
     drop(runner);
     scratch.cleanup().await
+}
+
+#[tokio::test]
+async fn a_verify_redo_compares_a_contract_that_interpret_takes_back_meanwhile() -> Result<()> {
+    // The redo has read what it watches, so its second batch still finds the difference.
+    let beside = verify_redo_beside_an_interpret_redo(Some(2)).await?;
+    let kind = beside.error.kind();
+    assert_eq!(kind, ErrorKind::VerificationMismatch, "{}", beside.error);
+    assert_eq!(beside.compared[0], (0, FIRST_VERIFY_BATCH_END));
+    let second = (FIRST_VERIFY_BATCH_END + 1, MULTI_BATCH_VERIFY_TARGET);
+    assert!(beside.compared[1..].iter().all(|batch| *batch == second));
+    assert!(beside.unfinished);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unfinished_interpret_redo_refuses_a_verify_redo_with_a_reference() -> Result<()> {
+    let command = format!(
+        "while phase interpret is running; its redo is unfinished, so if no process is running it, \
+         finish it first: rerun `phase-runner redo --chain {SEPOLIA} --phase interpret \
+         --from-block 0 --to-block {MULTI_BATCH_VERIFY_TARGET}`"
+    );
+    // It is refused at its start, or by the retry when the Interpret redo begins a moment later.
+    for (before_batch, unfinished) in [(None, false), (Some(1), true)] {
+        let beside = verify_redo_beside_an_interpret_redo(before_batch).await?;
+        let error = &beside.error;
+        assert_eq!(error.kind(), ErrorKind::InvalidTransition, "{error}");
+        assert!(error.to_string().contains(&command), "{error}");
+        assert!(beside.compared.is_empty(), "{:?}", beside.compared);
+        assert_eq!(beside.unfinished, unfinished);
+    }
+    Ok(())
+}
+
+struct BesideInterpretRedo {
+    error: RunnerError,
+    compared: Vec<(i64, i64)>,
+    /// Whether the Verify redo is left unfinished.
+    unfinished: bool,
+}
+
+/// Runs a Verify redo of two batches. The reference has a log of a discovered contract in the
+/// second one that is not stored. An Interpret redo of the same blocks takes the contract back. It
+/// begins before the given batch, or else before the Verify redo.
+async fn verify_redo_beside_an_interpret_redo(
+    before_batch: Option<usize>,
+) -> Result<BesideInterpretRedo> {
+    let scratch = ScratchDatabase::create("production_verify_redo_beside_interpret").await?;
+    let pool = scratch.pool();
+    let target = MULTI_BATCH_VERIFY_TARGET;
+    seed_sparse_verify_boundaries(pool).await?;
+    seed_ingest_cursor(pool, SEPOLIA, "drpc-intake", target).await?;
+    seed_watch_manifest(pool, SEPOLIA).await?;
+    seed_discovered_contract(pool, SEPOLIA).await?;
+    seed_completed_spine_prerequisites(pool, SEPOLIA, target).await?;
+    sqlx::query(
+        "UPDATE chain_phase_state
+         SET phase_status = 'completed', verification_level = 'quick_synced',
+             current_block_number = $2, current_block_hash = $3,
+             target_block_number = $2, target_block_hash = $3,
+             started_at = now(), finished_at = now()
+         WHERE chain_id = $1 AND phase_name = 'verify'",
+    )
+    .bind(SEPOLIA)
+    .bind(target)
+    .bind(block_hash(SEPOLIA, target))
+    .execute(pool)
+    .await?;
+    let reference = Arc::new(FixtureReferences::new([VerificationLog {
+        block_hash: block_hash(SEPOLIA, target),
+        block_number: target,
+        address: DISCOVERED_CONTRACT.to_owned(),
+        ..reference_log(SEPOLIA, 1)
+    }]));
+    let batches = Arc::new(AtomicUsize::new(0));
+    let runner = verifier_runner(&scratch, reference.clone(), Arc::new(CompleteLivePhase))
+        .await?
+        .with_before_phase_context({
+            let pool = pool.clone();
+            move |phase| {
+                let (pool, batches) = (pool.clone(), Arc::clone(&batches));
+                async move {
+                    if phase == PhaseName::Verify
+                        && Some(batches.fetch_add(1, Ordering::SeqCst) + 1) == before_batch
+                    {
+                        begin_interpret_redo(&pool, SEPOLIA)
+                            .await
+                            .expect("the Interpret redo begins");
+                    }
+                }
+            }
+        });
+    if before_batch.is_none() {
+        begin_interpret_redo(pool, SEPOLIA).await?;
+    }
+    let error = runner
+        .redo(
+            &sepolia_independent_chain()?,
+            RedoPhase::Phase(PhaseName::Verify),
+            BlockRange::new(0, target)?,
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("the redo must not confirm a history that misses a log");
+    let (level, unfinished): (String, bool) = sqlx::query_as(
+        "SELECT verification_level, redo_in_progress FROM chain_phase_state
+         WHERE chain_id = $1 AND phase_name = 'verify'",
+    )
+    .bind(SEPOLIA)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(level, "quick_synced");
+    let compared = reference
+        .calls()
+        .iter()
+        .map(|call| (call.from, call.to))
+        .collect();
+    drop(runner);
+    scratch.cleanup().await?;
+    Ok(BesideInterpretRedo {
+        error,
+        compared,
+        unfinished,
+    })
+}
+
+const DISCOVERED_CONTRACT: &str = "0x00000000000000000000000000000000000000d1";
+
+/// A contract that Interpret found on the chain in block 1, watched like the declared one.
+async fn seed_discovered_contract(pool: &sqlx::PgPool, chain_id: &str) -> Result<()> {
+    let contract_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO contract_instances (
+             contract_instance_id, chain_id, contract_kind, provenance
+         )
+         VALUES ($1, $2, 'contract', '{}'::jsonb)",
+    )
+    .bind(contract_id)
+    .bind(chain_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO contract_instance_addresses (
+             contract_instance_id, chain_id, address,
+             active_from_block_number, source_manifest_id, provenance
+         )
+         SELECT $1, $2, $3, 1, manifest_id, '{}'::jsonb
+         FROM manifest_versions WHERE chain_id = $2",
+    )
+    .bind(contract_id)
+    .bind(chain_id)
+    .bind(DISCOVERED_CONTRACT)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO discovery_edges (
+             chain_id, edge_kind, from_contract_instance_id, to_contract_instance_id,
+             discovery_source, admission_basis, source_manifest_id,
+             active_from_block_number, active_from_block_hash, canonicality_state
+         )
+         SELECT $2, 'registry_announcement', $1, $1, 'test', 'test', manifest_id, 1, $3, 'finalized'
+         FROM manifest_versions WHERE chain_id = $2",
+    )
+    .bind(contract_id)
+    .bind(chain_id)
+    .bind(block_hash(chain_id, 1))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// What the start of an Interpret redo and its first batch leave: the redo is on record, and the
+/// contracts discovered in its range are taken back until it reaches their blocks again.
+async fn begin_interpret_redo(pool: &sqlx::PgPool, chain_id: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE chain_phase_state
+         SET phase_status = 'running', redo_in_progress = true, redo_mode = 'redo',
+             redo_previous_phase_status = 'completed', redo_previous_started_at = started_at,
+             redo_previous_finished_at = finished_at, finished_at = NULL,
+             redo_attempt_generation = redo_attempt_generation + 1,
+             redo_from_block_number = 0, redo_to_block_number = current_block_number
+         WHERE chain_id = $1 AND phase_name = 'interpret'",
+    )
+    .bind(chain_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "UPDATE discovery_edges
+         SET canonicality_state = 'orphaned', deactivated_at = now()
+         WHERE chain_id = $1",
+    )
+    .bind(chain_id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }

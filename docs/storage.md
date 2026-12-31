@@ -1853,11 +1853,20 @@ checkpoint only in the process that compared the blocks up to it, and only while
 the contracts and events watched over its range are the same. Otherwise it starts
 over from its first block. A redo without a reference compares nothing and
 reports `quick_synced` at most, so it always resumes there.
-An interrupted one does not refuse an Ingest redo either, because the logs that
-Verify misses can be the ones that redo fetches. When an Ingest redo reaches
-blocks at or below the end of Verify's recorded extent, it widens the Verify redo
-over them as it begins and clears its progress. The Verify redo then compares all
-of its range again.
+
+One attempt of a Verify redo with a reference reads the watched contracts and
+events once and compares all of its batches with that reading. An Interpret redo
+starts by taking back the contracts that it discovered in its range and finds
+them again block by block. An unfinished one that starts at or below the end of
+Verify's range therefore refuses such a Verify redo, and the refusal says how to
+finish it. When the Interpret redo begins just before the attempt reads the list,
+the attempt fails and its retry gets that refusal.
+
+An interrupted Verify redo refuses no Ingest redo, because the logs that Verify
+misses can be the ones that redo fetches. When an Ingest redo reaches blocks at or
+below the end of Verify's recorded extent, it widens the Verify redo over them as
+it begins and clears its progress. The Verify redo then compares all of its range
+again.
 
 A running Verify redo refuses an operator's Ingest redo with `LockHeld`. The
 Ingest redo tries Verify's lock again in the transaction that records it, so a

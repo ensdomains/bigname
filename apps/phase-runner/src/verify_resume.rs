@@ -1,13 +1,16 @@
 //! Where Verify goes on after a stop, and what a resumed run may claim.
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
+
+use bigname_ingest::WatchFilter;
 
 use crate::{
     error::{RunnerError, RunnerResult},
     heads::BlockMarker,
     phase::{PhaseContext, VerificationLevel},
+    verify_store::VerificationStore,
 };
 
 /// What this process has compared for each chain's redo. The row records how far a redo came, but
@@ -18,18 +21,39 @@ pub(super) struct Compared<Watched>(Mutex<BTreeMap<String, Evidence<Watched>>>);
 struct Evidence<Watched> {
     generation: i64,
     through: i64,
-    watched: Watched,
+    watched: Arc<Watched>,
 }
 
-impl<Watched: PartialEq> Compared<Watched> {
-    /// The checkpoint a run resumes at. `watched` is what a redo with a reference compares over its
-    /// range. Such a redo has a checkpoint only while this process compared every block up to it
-    /// for the same. Each begin raises the generation by one, so a greater step shows that another
-    /// process had the redo in between.
+impl Compared<WatchFilter> {
+    /// The contracts and events that a redo with a reference compares over its range. All batches
+    /// of an attempt compare the same ones, whatever changes beside it.
+    pub(super) async fn watched(
+        &self,
+        context: &PhaseContext,
+        store: &VerificationStore,
+    ) -> RunnerResult<Option<Arc<WatchFilter>>> {
+        if let Some(watched) = self.watched_by_attempt(context) {
+            return Ok(Some(watched));
+        }
+        Ok(store.watched_by_redo(context).await?.map(Arc::new))
+    }
+}
+
+impl<Watched: Eq> Compared<Watched> {
+    fn watched_by_attempt(&self, context: &PhaseContext) -> Option<Arc<Watched>> {
+        let attempt = context.redo_attempt?;
+        let chains = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let compared = chains.get(&context.chain_id)?;
+        (compared.generation == attempt.generation).then(|| Arc::clone(&compared.watched))
+    }
+
+    /// The checkpoint a run resumes at. A redo with a reference has one only while this process
+    /// compared every block up to it, and watched the same. Each begin raises the generation by
+    /// one, so a greater step shows that another process had the redo in between.
     pub(super) fn checkpoint<'a>(
         &self,
         context: &'a PhaseContext,
-        watched: Option<&Watched>,
+        watched: Option<&Arc<Watched>>,
     ) -> Option<&'a BlockMarker> {
         let current = context.resume.current.as_ref()?;
         let Some((attempt, watched)) = context.redo_attempt.zip(watched) else {
@@ -48,7 +72,12 @@ impl<Watched: PartialEq> Compared<Watched> {
         Some(current)
     }
 
-    pub(super) fn record(&self, context: &PhaseContext, through: i64, watched: Option<Watched>) {
+    pub(super) fn record(
+        &self,
+        context: &PhaseContext,
+        through: i64,
+        watched: Option<Arc<Watched>>,
+    ) {
         if let Some((attempt, watched)) = context.redo_attempt.zip(watched) {
             let evidence = Evidence {
                 generation: attempt.generation,

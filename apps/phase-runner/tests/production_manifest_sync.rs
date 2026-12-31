@@ -734,6 +734,22 @@ fn loopback_runner(scratch: &ScratchDatabase, instance_id: &str) -> Result<Phase
     )?)
 }
 
+/// A Verify redo starts over when the watch plan of its range changes, so an unchanged plan has to
+/// load equal. New statistics can make PostgreSQL return the rows a query leaves unordered in
+/// another order, and a contract can be declared under two roles.
+#[tokio::test]
+async fn an_unchanged_watch_plan_loads_equal_under_new_statistics() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_manifest_watch_plan_order").await?;
+    let repository = load_repository(checked_in_sepolia_root())?;
+    sync_schema_v2_repository(scratch.pool(), &repository).await?;
+    let load = || load_persisted_watch_filter(scratch.pool(), "ethereum-sepolia", 0, 20_000_000);
+
+    let before = load().await?;
+    sqlx::query("ANALYZE").execute(scratch.pool()).await?;
+    assert_eq!(load().await?, before);
+    scratch.cleanup().await
+}
+
 #[tokio::test]
 async fn checked_in_sepolia_resolvers_sync_fresh_with_exact_addresses_and_family_watches()
 -> Result<()> {

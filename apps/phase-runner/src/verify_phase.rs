@@ -134,7 +134,9 @@ impl Phase for VerifyPhase {
         Box::pin(async move {
             let verification = verification_plan(&context.chain_id, &context.sources)?;
             let watched = match &verification {
-                VerificationPlan::Compared(_) => self.store.watched_by_redo(&context).await?,
+                VerificationPlan::Compared(_) => {
+                    self.compared.watched(&context, &self.store).await?
+                }
                 VerificationPlan::ProviderTrusted { .. } => None,
             };
             let checkpoint = self.compared.checkpoint(&context, watched.as_ref());
@@ -170,7 +172,7 @@ impl Phase for VerifyPhase {
                 VerificationPlan::Compared(source) => {
                     let stored = self
                         .store
-                        .load_batch(&context.chain_id, plan.from, plan.to)
+                        .load_batch(&context.chain_id, plan.from, plan.to, watched.as_deref())
                         .await?;
                     let reference = reference_retry::fetch_matching(
                         self.reference.as_ref(),

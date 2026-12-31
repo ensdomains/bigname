@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::{
     BatchOutcome, BatchRequest, IngestError, Result,
-    manifest::{WatchFilter, load_persisted_watch_filter, load_watch_filter},
+    manifest::{WatchFilter, load_persisted_watch_filter},
     plan::validate_request,
 };
 
@@ -94,17 +94,10 @@ impl RedoWindowLoader for PreparedRedoWindowLoader {
         to: i64,
     ) -> RedoLoadFuture<'a> {
         Box::pin(async move {
-            let mut filter = self.filter.clipped(from, to);
-            if filter.has_queries() {
-                // Only persisted intervals are reused. Retained creation announcements and
-                // announcements fetched inside this window still take their ordinary path.
-                filter
-                    .supplement_creation_announcements(&engine.pool, chain_id, from, to)
-                    .await?;
-            } else {
-                // Preserve the window loader's empty-admission validation and diagnostics.
-                filter = load_watch_filter(&engine.pool, chain_id, from, to).await?;
-            }
+            let filter = self
+                .filter
+                .for_window(&engine.pool, chain_id, from, to)
+                .await?;
             // Redo must fetch this window itself, without reusing prefetched logs across forks.
             engine
                 .load_filtered_window(chain_id, source, all_sources, (from, to), None, &filter)

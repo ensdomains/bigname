@@ -26,31 +26,75 @@ impl VerificationStore {
         Self { database }
     }
 
-    /// The contracts and events watched over the range of the context's redo, if it is one.
+    /// The contracts and events watched over the range of the context's redo, if it is one. An
+    /// Interpret redo can run beside Verify, and starts by taking back the contracts it discovered
+    /// in its range. Read before it has found them again, the list would be too short.
     pub(crate) async fn watched_by_redo(
         &self,
         context: &PhaseContext,
-    ) -> RunnerResult<Option<bigname_ingest::WatchFilter>> {
+    ) -> RunnerResult<Option<WatchFilter>> {
         let Some(range) = context.mode.range() else {
             return Ok(None);
         };
-        let (pool, chain_id) = (self.database.pool(), &context.chain_id);
-        bigname_ingest::load_persisted_watch_filter(pool, chain_id, range.from, range.to)
-            .await
-            .map(Some)
-            .map_err(map_ingest_error)
+        let (pool, chain_id) = (self.database.pool(), context.chain_id.as_str());
+        loop {
+            let interpret_attempt = self.settled_interpret(chain_id, range.to).await?;
+            let watched =
+                bigname_ingest::load_persisted_watch_filter(pool, chain_id, range.from, range.to)
+                    .await
+                    .map_err(map_ingest_error)?;
+            if self.settled_interpret(chain_id, range.to).await? == interpret_attempt {
+                return Ok(Some(watched));
+            }
+        }
     }
 
+    /// Interpret's redo attempt generation, while no unfinished Interpret redo starts at or below
+    /// `to_block`.
+    async fn settled_interpret(&self, chain_id: &str, to_block: i64) -> RunnerResult<i64> {
+        let (generation, unfinished): (i64, bool) = sqlx::query_as(
+            "SELECT redo_attempt_generation,
+                    COALESCE(redo_mode = 'redo' AND redo_from_block_number <= $2, false)
+             FROM chain_phase_state
+             WHERE chain_id = $1 AND phase_name = 'interpret'",
+        )
+        .bind(chain_id)
+        .bind(to_block)
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(|error| {
+            RunnerError::database(
+                format!("failed to read the Interpret redo of chain {chain_id} for verification"),
+                error,
+            )
+        })?;
+        if unfinished {
+            return Err(RunnerError::transient(format!(
+                "chain {chain_id} has an unfinished Interpret redo that starts at or below block \
+                 {to_block}, so the contracts to verify up to there are not all known"
+            )));
+        }
+        Ok(generation)
+    }
+
+    /// The stored logs of one batch. `watched` is the list of the redo it belongs to.
     pub(crate) async fn load_batch(
         &self,
         chain_id: &str,
         from_block: i64,
         to_block: i64,
+        watched: Option<&WatchFilter>,
     ) -> RunnerResult<StoredVerificationBatch> {
         let pool = self.database.pool();
-        let filter = bigname_ingest::load_watch_filter(pool, chain_id, from_block, to_block)
-            .await
-            .map_err(map_ingest_error)?;
+        let filter = match watched {
+            Some(watched) => {
+                watched
+                    .for_window(pool, chain_id, from_block, to_block)
+                    .await
+            }
+            None => bigname_ingest::load_watch_filter(pool, chain_id, from_block, to_block).await,
+        }
+        .map_err(map_ingest_error)?;
         let end = self.finalized_marker(chain_id, to_block).await?;
 
         let mut by_identity = BTreeMap::new();
