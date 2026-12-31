@@ -2852,13 +2852,13 @@ Rules:
   connect-phase timeout or other transport failure is a whole-request
   `500 internal_error`. When the Universal Resolver batches its gateway queries
   locally (`x-batch-gateway:true`), each inner request follows its own URL list
-  the same way. A status or decode failure of an inner request goes back to the
-  contract as a failed batch entry, and the callback's revert answers
-  `failure_reason=resolver_call_reverted` in band instead. A timeout, a connect,
-  DNS or TLS failure or a connection closed early that an inner request ends on
-  is not a batch entry. It fails the record with
-  `failure_reason=ccip_read_failed` before the callback, even when the other
-  inner requests answered. An `OffchainLookup` from any sender but the
+  the same way. When none of its URLs answers, the failures decide. A timeout, a
+  connect, DNS or TLS failure or a connection closed early on any URL tried
+  fails the record with `failure_reason=ccip_read_failed` before the callback,
+  even when the other inner requests answered. Status and decode failures alone
+  go back to the contract as a failed batch entry, and the callback's revert
+  answers `failure_reason=resolver_call_reverted` in band instead. An
+  `OffchainLookup` from any sender but the
   called contract and a callback still reverting with `OffchainLookup` after
   four steps fail the record in band with `failure_reason=ccip_read_failed` on
   either path. A gateway URL whose host is a literal address, or resolves to any
