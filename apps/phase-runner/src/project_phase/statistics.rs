@@ -12,15 +12,20 @@ use sqlx::PgPool;
 
 use crate::phase::BeforeBatch;
 
-/// Six of the Interpret tables a rebuild reads, then the Project tables the API's permission reads
-/// join.
-const TABLES: [&str; 13] = [
+/// The Interpret tables a rebuild reads, without those that stay small, then the Project tables
+/// the API's permission reads join.
+const TABLES: [&str; 18] = [
     "normalized_events",
     "name_surfaces",
     "surface_bindings",
+    "resources",
+    "token_lineages",
+    "label_preimages",
     "chain_lineage",
     "discovery_edges",
+    "contract_instances",
     "contract_instance_addresses",
+    "migration_discovery_associations",
     "project_grant",
     "project_account_approval",
     "project_ens_v2_entry_owner",

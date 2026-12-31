@@ -4369,19 +4369,18 @@ joins from default guesses. A rebuild can then scan a whole index of
 The phase runner now runs `ANALYZE` on a table that has no statistics before
 Project's batch starts. It looks at these tables:
 
-- six of the Interpret tables a rebuild reads: `normalized_events`,
-  `name_surfaces`, `surface_bindings`, `chain_lineage`, `discovery_edges` and
-  `contract_instance_addresses`;
+- the Interpret tables a rebuild reads: `normalized_events`, `name_surfaces`,
+  `surface_bindings`, `resources`, `token_lineages`, `label_preimages`,
+  `chain_lineage`, `discovery_edges`, `contract_instances`,
+  `contract_instance_addresses` and `migration_discovery_associations`;
 - the Project tables the API's permission reads join: `project_grant`,
   `project_account_approval`, `project_ens_v2_entry_owner`,
   `project_ens_v2_registry_parent`, `project_registry_binding_observation`,
   `project_binding_candidate` and `project_lifecycle_key_state`.
 
-A rebuild also reads tables that are not on the list, among them `resources`,
-`token_lineages`, `label_preimages`, `manifest_versions` and
-`migration_discovery_associations`. The runner does not analyze those, and no
-warning names them. If a statement on one of them is slow, check its statistics
-by hand.
+Interpret tables that stay small, such as `chain_heads` and
+`manifest_versions`, are not on the list. A rebuild analyzes the Project tables
+it writes itself.
 
 It looks before the first Project batch of each chain in a process, and before
 each batch that starts a rebuild or a redo. A table counts as having no

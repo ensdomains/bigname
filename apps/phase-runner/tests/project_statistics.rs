@@ -22,13 +22,18 @@ use tracing::instrument::WithSubscriber;
 const CHAIN: &str = "ethereum-sepolia";
 const HEAD: i64 = 50;
 /// The Interpret tables the runner analyzes.
-const INPUTS: [&str; 6] = [
+const INPUTS: [&str; 11] = [
     "normalized_events",
     "name_surfaces",
     "surface_bindings",
+    "resources",
+    "token_lineages",
+    "label_preimages",
     "chain_lineage",
     "discovery_edges",
+    "contract_instances",
     "contract_instance_addresses",
+    "migration_discovery_associations",
 ];
 const ANALYZED: &str = "project analyzed a table that had no planner statistics";
 const NOT_ANALYZED: &str = "project could not give a table planner statistics";
@@ -51,7 +56,8 @@ async fn seeded(prefix: &str, names: u32) -> Result<ScratchDatabase> {
         .strip_suffix("ANALYZE;\n")
         .context("the seed ends with an ANALYZE of the whole database")?;
     sqlx::raw_sql(seed).execute(scratch.pool()).await?;
-    // Contracts the seed's names never reach, so that every input table holds rows.
+    // Contracts, labels and a migration that the seed's names never reach, so that every input
+    // table holds rows.
     sqlx::raw_sql(&format!(
         "INSERT INTO contract_instances (contract_instance_id, chain_id, contract_kind)
          SELECT md5('contract' || i)::uuid, '{CHAIN}', 'contract' FROM generate_series(1, 20) i;
@@ -65,7 +71,22 @@ async fn seeded(prefix: &str, names: u32) -> Result<ScratchDatabase> {
          SELECT '{CHAIN}', 'proxy_implementation', md5('contract' || i)::uuid,
                 md5('contract' || i + 1)::uuid, 'Upgraded', 'fixture', 1,
                 '0x' || lpad('1', 64, '0'), 'canonical'
-         FROM generate_series(1, 19) i;"
+         FROM generate_series(1, 19) i;
+         INSERT INTO label_preimages (labelhash, raw_label, decoded_label, normalizer_version,
+             normalized_under_version, source_kind, source_priority)
+         SELECT '0x' || lpad(to_hex(i), 64, '0'), convert_to('label' || i, 'UTF8'), 'label' || i,
+                'fixture', true, 'fixture', 0
+         FROM generate_series(1, 20) i;
+         INSERT INTO migration_discovery_associations (logical_edge_identity,
+             migration_correlation_id, correlation_kind, registry_contract_instance_id,
+             registry_address, source_manifest_id, evidence_refs, chain_id, block_number,
+             block_hash, transaction_hash, transaction_index, log_index, canonicality_state,
+             consumer_visibility, interpreter_content_hash)
+         SELECT 'edge', 'migration', 'migration_registry_creation', md5('contract1')::uuid,
+                '0x' || lpad(to_hex(4097), 40, '0'), manifest_id, '[]', '{CHAIN}', 1,
+                '0x' || lpad('1', 64, '0'), '0x' || lpad('1', 64, '0'), 0, 0, 'canonical',
+                'candidate', 'fixture'
+         FROM manifest_versions WHERE chain_id = '{CHAIN}' LIMIT 1;"
     ))
     .execute(scratch.pool())
     .await?;
@@ -155,6 +176,18 @@ async fn index_entries_read(scratch: &ScratchDatabase) -> Result<i64> {
     .await?)
 }
 
+/// The tables of more than two pages that were read so far and have no statistics.
+async fn read_without_statistics(scratch: &ScratchDatabase) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT relname::text FROM pg_stat_user_tables
+         WHERE seq_scan + coalesce(idx_scan, 0) > 0 AND pg_relation_size(relid) > 2 * 8192
+           AND NOT EXISTS (SELECT 1 FROM pg_statistic WHERE starelid = relid)
+         ORDER BY relname",
+    )
+    .fetch_all(scratch.legacy_pool())
+    .await?)
+}
+
 #[tokio::test]
 async fn a_rebuild_over_tables_never_analyzed_reads_no_more_than_over_analyzed_ones() -> Result<()>
 {
@@ -166,6 +199,8 @@ async fn a_rebuild_over_tables_never_analyzed_reads_no_more_than_over_analyzed_o
         }
         batch(&project(scratch.pool()), context(HEAD, None)?).await?;
         read.push(index_entries_read(&scratch).await?);
+        let missing = read_without_statistics(&scratch).await?;
+        ensure!(missing.is_empty(), "read without statistics: {missing:?}");
         scratch.cleanup().await?;
     }
     let [analyzed, never] = read[..] else {
@@ -194,9 +229,13 @@ async fn a_rebuild_analyzes_the_input_tables_that_have_no_statistics() -> Result
     .bind(INPUTS.map(str::to_owned).to_vec())
     .fetch_one(scratch.pool())
     .await?;
-    ensure!(last_analyzed == 6, "{last_analyzed} of 6 analyzed");
+    let inputs = INPUTS.len();
     ensure!(
-        log.matches(ANALYZED).count() == 5 && !log.contains("table=\"name_surfaces\""),
+        last_analyzed == inputs as i64,
+        "{last_analyzed} of {inputs} analyzed"
+    );
+    ensure!(
+        log.matches(ANALYZED).count() == inputs - 1 && !log.contains("table=\"name_surfaces\""),
         "a table with statistics is left alone: {log}"
     );
     scratch.cleanup().await
@@ -216,7 +255,7 @@ async fn a_restored_table_with_a_row_count_and_no_statistics_is_analyzed() -> Re
     .fetch_one(scratch.pool())
     .await?;
     ensure!(rows > 0.0, "the index build stored the row count: {rows}");
-    ensure!(without_statistics(scratch.pool(), &INPUTS).await?.len() == 6);
+    ensure!(without_statistics(scratch.pool(), &INPUTS).await? == INPUTS);
     batch(&project(scratch.pool()), context(HEAD, None)?).await?;
     let missing = without_statistics(scratch.pool(), &INPUTS).await?;
     ensure!(missing.is_empty(), "no statistics: {missing:?}");
@@ -263,7 +302,7 @@ async fn a_table_locked_against_analyze_does_not_fail_the_rebuild() -> Result<()
         .await?;
     let log = batch(&project(scratch.pool()), context(HEAD, None)?).await?;
     ensure!(log.contains(NOT_ANALYZED), "{log}");
-    ensure!(log.matches(ANALYZED).count() == 5, "{log}");
+    ensure!(log.matches(ANALYZED).count() == INPUTS.len() - 1, "{log}");
     ensure!(without_statistics(scratch.pool(), &INPUTS).await? == ["normalized_events"]);
     lock.rollback().await?;
     scratch.cleanup().await
@@ -276,7 +315,7 @@ async fn an_empty_table_is_not_analyzed() -> Result<()> {
         .execute(scratch.pool())
         .await?;
     let log = batch(&project(scratch.pool()), context(HEAD, None)?).await?;
-    ensure!(log.matches(ANALYZED).count() == 5, "{log}");
+    ensure!(log.matches(ANALYZED).count() == INPUTS.len() - 1, "{log}");
     ensure!(!log.contains("discovery_edges"), "{log}");
     scratch.cleanup().await
 }
