@@ -48,11 +48,11 @@ fn child_node() -> B256 {
 /// emits `ParentUpdated`. The fixture leaves out the role grant's `EACRolesChanged`. The holder
 /// here stands in for the deployer. With `ParentUpdated` before `SubregistryUpdated` the rows
 /// here pass too, so no reader of that pair depends on its order.
-/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deploy/01_ETHRegistry.ts:L39-L53 @ ens_v2_mainnet_20261002@b1f97b91)
-/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deploy/01_ETHRegistry.ts:L71-L81 @ ens_v2_mainnet_20261002@b1f97b91)
-/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L501-L510 @ ens_v2_mainnet_20261002@b1f97b91)
-/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/erc1155/ERC1155Singleton.sol:L325-L331 @ ens_v2_mainnet_20261002@b1f97b91)
-/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L175-L182 @ ens_v2_mainnet_20261002@b1f97b91)
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deploy/01_ETHRegistry.ts:L49-L63 @ ens_v2_mainnet_20261002@4f47cbcc)
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deploy/01_ETHRegistry.ts:L81-L91 @ ens_v2_mainnet_20261002@4f47cbcc)
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L501-L510 @ ens_v2_mainnet_20261002@4f47cbcc)
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/erc1155/ERC1155Singleton.sol:L325-L331 @ ens_v2_mainnet_20261002@4f47cbcc)
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L175-L182 @ ens_v2_mainnet_20261002@4f47cbcc)
 fn root_eth() -> Result<super::v2_mainnet_admission::Logs> {
     let holder: Address = ROOT_HOLDER.parse()?;
     Ok(vec![

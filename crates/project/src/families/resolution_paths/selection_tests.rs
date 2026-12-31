@@ -1636,7 +1636,7 @@ async fn a_global_change_selects_every_eth_name() -> Result<()> {
 // The fallback is the mirror resolver a manifest declares, so a classification change of the
 // mainnet deployment's mirror selects every `.eth` name, and one of an undeclared address
 // selects none.
-// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ENSV1Resolver.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
+// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ENSV1Resolver.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
 #[tokio::test]
 async fn a_declared_mirror_change_selects_every_eth_name() -> Result<()> {
     const MAINNET_MIRROR: &str = "0x394d8eb4a4fdf599384deab25f31d111d755c398";

@@ -139,8 +139,8 @@ pub(super) fn text() -> Result<Logs> {
 
 /// Premigration's `batchRegister` reserves the label with no owner and the ENSV1Resolver as its
 /// resolver: `LabelReserved`, then `ResolverUpdated`.
-/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registrar/BatchRegistrar.sol:L61-L71 @ ens_v2_mainnet_20261002@b1f97b91)
-/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L498-L513 @ ens_v2_mainnet_20261002@b1f97b91)
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registrar/BatchRegistrar.sol:L61-L71 @ ens_v2_mainnet_20261002@4f47cbcc)
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L498-L513 @ ens_v2_mainnet_20261002@4f47cbcc)
 pub(super) fn reservation() -> Result<Logs> {
     let token = U256::from_be_bytes(keccak256(label().as_bytes()).0) >> 32 << 32;
     let sender: Address = BATCH_REGISTRAR.parse()?;

@@ -13,7 +13,7 @@ const SEPOLIA: &str = "ethereum-sepolia";
 const MAINNET: &str = "ethereum-mainnet";
 const SEPOLIA_EPOCH: &str = "ens_v2_sepolia_20261207";
 const MAINNET_EPOCH: &str = "ens_v2_mainnet_20261002";
-// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/VerifiableFactory.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
+// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/VerifiableFactory.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
 const MAINNET_FACTORY: &str = "0x77510ba162dfea3d8989e3f0928a691b345730d2";
 // (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/WrapperRegistryImpl.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
 const MAINNET_WRAPPER: &str = "0xe86a4ef4d7a210aaa1d6a9594fc7add7cd2cf888";
@@ -24,11 +24,11 @@ const MAINNET_USER: &str = "0xfaa23592aca10a6d8875b18ea86954e8eb6d8d72";
 const OLD_WRAPPER: &str = "0xcf3edb3f5501de63b57254d910b6782ee370039b";
 // (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet-redeploy-20261026/UserRegistryImpl.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
 const OLD_USER: &str = "0x75ff9adbcfce2469b097ac68f6ae650eae1351bb";
-// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ETHRegistry.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
+// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ETHRegistry.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
 const MAINNET_ETH: &str = "0xf60aba43e1f7f3dab1186ff03b561401c9df85e2";
-// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/RootRegistry.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
+// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/RootRegistry.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
 const MAINNET_ROOT: &str = "0x2553c09be6447beffdb86fa622ad41fb8f77a91e";
-// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ENSV1Resolver.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
+// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ENSV1Resolver.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
 const MAINNET_MIRROR: &str = "0x394d8eb4a4fdf599384deab25f31d111d755c398";
 const SEPOLIA_FACTORY: &str = "0x85dd30ad2f0ab38a1e30512ca086f2b64c37ec2e";
 const SEPOLIA_WRAPPER: &str = "0x5e3f47539c2f3792a8ebf71e420f957ddf07f5dc";

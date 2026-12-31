@@ -25,7 +25,7 @@ const SEPOLIA: Deployment = Deployment {
     registry: "0x8883ad83d864b980e4e59616064435a3e4e13da0",
 };
 
-// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ETHRegistry.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
+// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ETHRegistry.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
 const MAINNET: Deployment = Deployment {
     chain: "ethereum-mainnet",
     label: "ens_v2_mainnet_20261002",

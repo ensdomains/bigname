@@ -126,7 +126,7 @@ fn decimal_token(word: &str) -> Result<String> {
 // mainnet registries and the 2026-12-07 Sepolia registries have the same order.
 // (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/access-control/EnhancedAccessControl.sol:L280-L287 @ ens_v2_sepolia_20261207@2d1a5f27)
 // (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L587-L599 @ ens_v2_sepolia_20261207@2d1a5f27)
-// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/access-control/EnhancedAccessControl.sol:L280-L287 @ ens_v2_mainnet_20261002@b1f97b91)
+// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/access-control/EnhancedAccessControl.sol:L280-L287 @ ens_v2_mainnet_20261002@4f47cbcc)
 // (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L580-L590 @ ens_v2_mainnet_20261002@4f47cbcc)
 const TOKEN_IDS_SQL: &str = "/* storage:history.token_ids */
     SELECT target.normalized_event_id, token.token_id
