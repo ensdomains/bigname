@@ -69,7 +69,7 @@ async fn a_failed_flush_is_logged_and_waits_a_minute() -> Result {
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let _guard = crate::log_capture::capture_logs(subscriber);
     let schedule = Schedule::default();
     schedule.record(CHAIN, RunMode::Redo, 3);
 
