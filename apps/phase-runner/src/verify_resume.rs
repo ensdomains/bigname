@@ -10,40 +10,55 @@ use crate::{
     phase::{PhaseContext, VerificationLevel},
 };
 
-/// What this process has compared for each chain's redo: the attempt generation and the last block.
-/// The row records how far a redo came, but not what its blocks were compared with.
+/// What this process has compared for each chain's redo. The row records how far a redo came, but
+/// not what its blocks were compared with.
 #[derive(Default)]
-pub(super) struct Compared(Mutex<BTreeMap<String, (i64, i64)>>);
+pub(super) struct Compared<Watched>(Mutex<BTreeMap<String, Evidence<Watched>>>);
 
-impl Compared {
-    /// The checkpoint a run resumes at. A redo that compares with a reference has one only while
-    /// this process compared every block up to it. Each begin raises the generation by one, so a
-    /// greater step shows that another process had the redo in between.
+struct Evidence<Watched> {
+    generation: i64,
+    through: i64,
+    watched: Watched,
+}
+
+impl<Watched: PartialEq> Compared<Watched> {
+    /// The checkpoint a run resumes at. `watched` is what a redo with a reference compares over its
+    /// range. Such a redo has a checkpoint only while this process compared every block up to it
+    /// for the same. Each begin raises the generation by one, so a greater step shows that another
+    /// process had the redo in between.
     pub(super) fn checkpoint<'a>(
         &self,
         context: &'a PhaseContext,
-        compares: bool,
+        watched: Option<&Watched>,
     ) -> Option<&'a BlockMarker> {
         let current = context.resume.current.as_ref()?;
-        let Some(attempt) = context.redo_attempt.filter(|_| compares) else {
+        let Some((attempt, watched)) = context.redo_attempt.zip(watched) else {
             return Some(current);
         };
         let mut chains = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (generation, through) = chains.get_mut(&context.chain_id)?;
-        let own_attempts = *generation..=*generation + 1;
-        if !own_attempts.contains(&attempt.generation) || current.number > *through {
+        let compared = chains.get_mut(&context.chain_id)?;
+        let own_attempts = compared.generation..=compared.generation + 1;
+        if !own_attempts.contains(&attempt.generation)
+            || current.number > compared.through
+            || compared.watched != *watched
+        {
             return None;
         }
-        *generation = attempt.generation;
+        compared.generation = attempt.generation;
         Some(current)
     }
 
-    pub(super) fn record(&self, context: &PhaseContext, through: i64) {
-        if let Some(attempt) = context.redo_attempt {
+    pub(super) fn record(&self, context: &PhaseContext, through: i64, watched: Option<Watched>) {
+        if let Some((attempt, watched)) = context.redo_attempt.zip(watched) {
+            let evidence = Evidence {
+                generation: attempt.generation,
+                through,
+                watched,
+            };
             self.0
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(context.chain_id.clone(), (attempt.generation, through));
+                .insert(context.chain_id.clone(), evidence);
         }
     }
 }

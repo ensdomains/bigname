@@ -7,7 +7,7 @@ use crate::{
     database::VerificationDatabase,
     error::{ErrorKind, RunnerError, RunnerResult},
     heads::BlockMarker,
-    phase::{BlockRange, VerificationLevel},
+    phase::{BlockRange, PhaseContext, VerificationLevel},
 };
 
 pub(crate) struct StoredVerificationBatch {
@@ -24,6 +24,21 @@ pub(crate) struct VerificationStore {
 impl VerificationStore {
     pub(crate) fn new(database: VerificationDatabase) -> Self {
         Self { database }
+    }
+
+    /// The contracts and events watched over the range of the context's redo, if it is one.
+    pub(crate) async fn watched_by_redo(
+        &self,
+        context: &PhaseContext,
+    ) -> RunnerResult<Option<bigname_ingest::WatchFilter>> {
+        let Some(range) = context.mode.range() else {
+            return Ok(None);
+        };
+        let (pool, chain_id) = (self.database.pool(), &context.chain_id);
+        bigname_ingest::load_persisted_watch_filter(pool, chain_id, range.from, range.to)
+            .await
+            .map(Some)
+            .map_err(map_ingest_error)
     }
 
     pub(crate) async fn load_batch(

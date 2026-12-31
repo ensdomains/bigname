@@ -3156,10 +3156,42 @@ async fn verify_redo_rechecks_the_requested_range_and_persists_its_level() -> Re
 // that ends between the two leaves the same row for the next run of the command.
 #[tokio::test]
 async fn verify_redo_is_completed_after_a_failure_that_follows_its_last_batch() -> Result<()> {
+    // This process compared the range itself, so its retry compares only the last block again.
+    assert_eq!(
+        compared_when_completion_fails_once(false).await?,
+        [(2, 3), (3, 3)]
+    );
+    // By the time of the retry, a manifest sync has another event watched over the range.
+    assert_eq!(
+        compared_when_completion_fails_once(true).await?,
+        [(2, 3), (2, 3)]
+    );
+    Ok(())
+}
+
+async fn compared_when_completion_fails_once(watches_more: bool) -> Result<Vec<(i64, i64)>> {
     let scratch = ScratchDatabase::create("production_verify_redo_last_batch").await?;
     seed_chain(scratch.pool(), BASE, 5, 5, 5, 1).await?;
     let reference = Arc::new(FixtureReferences::new([reference_log(BASE, 1)]));
-    let runner = verifier_runner(&scratch, reference.clone(), Arc::new(CompleteLivePhase)).await?;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let runner = verifier_runner(&scratch, reference.clone(), Arc::new(CompleteLivePhase))
+        .await?
+        .with_before_phase_context({
+            let (pool, attempts) = (scratch.pool().clone(), Arc::clone(&attempts));
+            move |phase| {
+                let (pool, attempts) = (pool.clone(), Arc::clone(&attempts));
+                async move {
+                    if phase == PhaseName::Verify
+                        && attempts.fetch_add(1, Ordering::SeqCst) == 1
+                        && watches_more
+                    {
+                        watch_another_event(&pool, BASE)
+                            .await
+                            .expect("the manifest takes another event");
+                    }
+                }
+            }
+        });
     let chain = base_chain(true)?;
     runner.run_chain(&chain, CancellationToken::new()).await?;
     // A sequence keeps its value when the failed write rolls back.
@@ -3181,6 +3213,7 @@ async fn verify_redo_is_completed_after_a_failure_that_follows_its_last_batch() 
     .execute(scratch.pool())
     .await?;
     reference.clear_calls();
+    attempts.store(0, Ordering::SeqCst);
 
     runner
         .redo(
@@ -3196,13 +3229,11 @@ async fn verify_redo_is_completed_after_a_failure_that_follows_its_last_batch() 
             .fetch_one(scratch.pool())
             .await?;
     assert_eq!(completions, 2);
-    // This process compared the range itself, so only the last block is compared again.
-    let ranges: Vec<_> = reference
+    let ranges = reference
         .calls()
         .iter()
         .map(|call| (call.from, call.to))
         .collect();
-    assert_eq!(ranges, [(2, 3), (3, 3)]);
     let state: (String, bool, i64) = sqlx::query_as(
         "SELECT phase_status, redo_in_progress, current_block_number
          FROM chain_phase_state WHERE chain_id = $1 AND phase_name = 'verify'",
@@ -3213,7 +3244,28 @@ async fn verify_redo_is_completed_after_a_failure_that_follows_its_last_batch() 
     assert_eq!(state, ("completed".to_owned(), false, 5));
 
     drop(runner);
-    scratch.cleanup().await
+    scratch.cleanup().await?;
+    Ok(ranges)
+}
+
+async fn watch_another_event(pool: &sqlx::PgPool, chain_id: &str) -> Result<()> {
+    let approval = json!([{
+        "name": "Approval",
+        "fragment": "event Approval(address indexed owner,address indexed spender,uint256 value)",
+        "emitter_roles": [],
+        "normalized_events": []
+    }]);
+    sqlx::query(
+        "UPDATE manifest_versions
+         SET manifest_payload = jsonb_set(
+             manifest_payload, '{abi,events}', manifest_payload->'abi'->'events' || $2)
+         WHERE chain_id = $1",
+    )
+    .bind(chain_id)
+    .bind(approval)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// The rewind leaves Project work of its own. A runner that finished the redo with it would accept

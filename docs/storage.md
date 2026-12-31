@@ -1849,9 +1849,10 @@ the required redo stops at the Project redo instead, and asks for another start.
 An operator's Verify redo keeps its owner. A mismatch that it found stays
 recorded, and the runner cannot know which reference the operator compared with.
 For the same reason a Verify redo that compares with a reference resumes at its
-checkpoint only in the process that compared the blocks up to it. Any other
-process starts it over from its first block. A redo without a reference compares
-nothing and reports `quick_synced` at most, so it always resumes there.
+checkpoint only in the process that compared the blocks up to it, and only while
+the contracts and events watched over its range are the same. Otherwise it starts
+over from its first block. A redo without a reference compares nothing and
+reports `quick_synced` at most, so it always resumes there.
 An interrupted one does not refuse an Ingest redo either, because the logs that
 Verify misses can be the ones that redo fetches. When an Ingest redo reaches
 blocks at or below the end of Verify's recorded extent, it widens the Verify redo

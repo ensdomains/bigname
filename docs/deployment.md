@@ -3042,9 +3042,10 @@ What changes for an operator:
   finished with its own command. The command failed with `verification cursor ...
   is above target ...` before.
 - A Verify redo that compares with a reference starts over from its first block
-  when another process reruns it. Before, it went on at its checkpoint. A redo of
-  the whole extent then got the level of the new reference, whatever the first
-  process had compared with. A long redo that is stopped now loses its progress.
+  when another process reruns it, or when its range has another watch plan by
+  then. Before, it went on at its checkpoint. A redo of the whole extent then got
+  the level of the new reference, whatever the first process had compared with. A
+  long redo that is stopped now loses its progress.
 - A rewind no longer waits for a required Interpret redo whose process was
   killed. The next supervisor start returns that redo to pending.
 

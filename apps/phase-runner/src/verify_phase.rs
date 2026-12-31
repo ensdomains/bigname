@@ -87,7 +87,7 @@ impl VerificationSource {
 pub struct VerifyPhase {
     store: VerificationStore,
     reference: Arc<dyn VerificationReferenceProvider>,
-    compared: resume::Compared,
+    compared: resume::Compared<WatchFilter>,
 }
 
 impl VerifyPhase {
@@ -133,8 +133,11 @@ impl Phase for VerifyPhase {
     fn run_batch(&self, context: PhaseContext) -> PhaseFuture<'_> {
         Box::pin(async move {
             let verification = verification_plan(&context.chain_id, &context.sources)?;
-            let compares = matches!(verification, VerificationPlan::Compared(_));
-            let checkpoint = self.compared.checkpoint(&context, compares);
+            let watched = match &verification {
+                VerificationPlan::Compared(_) => self.store.watched_by_redo(&context).await?,
+                VerificationPlan::ProviderTrusted { .. } => None,
+            };
+            let checkpoint = self.compared.checkpoint(&context, watched.as_ref());
             let cross_check_through = verification.cross_check_through();
             let plan =
                 BatchPlan::new(&context, checkpoint, cross_check_through, &self.store).await?;
@@ -188,7 +191,7 @@ impl Phase for VerifyPhase {
                         reference_rpc_request_count = reference.rpc_request_count,
                         "stored history verification batch matched its reference"
                     );
-                    self.compared.record(&context, plan.to);
+                    self.compared.record(&context, plan.to, watched);
                     stored.end
                 }
             };
