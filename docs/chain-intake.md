@@ -83,8 +83,14 @@ until it is free. A lock held once the chain runs still stops it. A
 `--phase ingest` redo started while a required Ingest redo is pending runs the
 same settlement first. A supervisor killed before a deploy that widens the
 watch plan therefore leaves no `running` row outside a redo that blocks that
-redo, and a lock still held refuses it. A redo the supervisor interrupted keeps
-its state and is not settled. The state update uses the same database
+redo, and a lock still held refuses it. A required Interpret or
+Verify redo the supervisor had begun returns to pending with its range and
+progress, so it blocks no other phase. Any other operator redo settles only the
+rows that would refuse it. An operator's own interrupted redo is not settled. A
+redo it blocks is refused with the command that finishes it, unless that command
+would be refused.
+[Rows left by a process that ended](storage.md#rows-left-by-a-process-that-ended)
+lists each case. The state update uses the same database
 connection that holds the lock. If that connection is lost, the runner runs
 that chain again and reads the durable phase state again. This covers the case
 where the client cannot tell whether PostgreSQL committed the update before the
@@ -772,8 +778,6 @@ command could finish it:
 - An operator Interpret redo or flag recomputation. A rewind widens it through
   Interpret's recorded head, so that head counts as its end. A recomputation
   that itself ends below the ancestor is therefore refused too.
-- A required Interpret redo whose runner was killed while running it. Live
-  refuses to start beside it.
 
 The refusal leaves heads, lineage, cursors, and redo state unchanged and reports
 the ancestor, retained range, and redo command. Complete that redo with the
@@ -781,10 +785,14 @@ configured sources before retrying the rewind. It resumes from its retained
 checkpoint, unless a manifest change or another binary makes it start over. This
 check does not depend on whether a checkpoint has already been saved or on the
 phase's lifecycle status. It does not repair state stranded by an earlier rewind.
-It does not cover an unfinished operator Project redo. A required one that a
-process left begun or paused does not keep Live from starting after the rewind. A
-Verify redo needs no check. It ends at or below a finalized block, and a rewind
-below the safe block is refused.
+
+An unfinished Project redo needs no check. Project never stands above Interpret,
+so a rewind below the end of its redo also records a required Interpret redo.
+With that the runner
+[takes the Project redo over](storage.md#rows-left-by-a-process-that-ended). The
+next supervised run fetches the rewound blocks again through Live and then runs
+both. A Verify redo needs no check either. It ends at or below a finalized
+block, and a rewind below the safe block is refused.
 
 For an Interpret redo the refusal says what the runner asks of that redo now:
 
@@ -815,15 +823,15 @@ redo starts only beside a completed Ingest, so these two come ahead of it:
   Alone, such a redo does not stop a rewind.
 - A completed Ingest that is recorded as failed, as after a start with another
   source list. Start the runner with the right one, and it checks Ingest again.
-  It then finishes a required Interpret redo itself, so the rewind names no
-  command for one unless it has to attest a token. It stops at an operator's redo
-  and at a flag recomputation, also at one that carries a required redo.
+  It then stops at the Interpret redo that the rewind names.
 
-The rewind is accepted while a required Interpret redo is pending, unless Project
-keeps Live from starting in that way, or the redo is recorded on a flag
-recomputation that the runner refuses to resume. It is accepted while a required
-Ingest redo is in progress, whatever Interpret and Project hold. Live intake
-brings the ends of both back.
+The rewind is accepted beside a required Interpret redo, unless Project keeps
+Live from starting in that way, or the redo is recorded on a flag recomputation
+that the runner refuses to resume. That includes a redo whose process was killed:
+the next supervisor start
+[returns it to pending](storage.md#rows-left-by-a-process-that-ended). The rewind
+is accepted while a required Ingest redo is in progress, whatever Interpret and
+Project hold. Live intake brings the ends of both back.
 
 The rewind does not write raw facts or normalized events. An uncompleted
 required Ingest redo remains stamped if its end moves above the readable head.

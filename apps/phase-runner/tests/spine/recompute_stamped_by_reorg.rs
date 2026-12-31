@@ -278,7 +278,7 @@ async fn assert_replaced_blocks_are_derived_again(
     // pending. Each does so once without the other.
     let operator_repairs =
         beside == Beside::KilledRequiredProjectRedo && publish == Publish::AfterProgress;
-    if beside != Beside::OperatorProjectRedo && !operator_repairs {
+    if !operator_repairs {
         let refused = run_supervisor_once(&scratch, chain_id)
             .await
             .expect_err("a supervisor start waits for the recomputation");
@@ -306,17 +306,6 @@ async fn assert_replaced_blocks_are_derived_again(
             CancellationToken::new(),
         )
         .await?;
-    }
-    if beside == Beside::OperatorProjectRedo {
-        // As after any reorg: Interpret's repair waits for the operator's Project redo.
-        let refused = run_supervisor_once(&scratch, chain_id)
-            .await
-            .expect_err("the recorded Project redo blocks the start");
-        assert!(
-            refused.to_string().contains("while phase project is"),
-            "{row}: {refused}"
-        );
-        return scratch.cleanup().await;
     }
     run_supervisor_once(&scratch, chain_id).await?;
     assert_healed(&scratch, chain_id, row).await?;
@@ -491,9 +480,9 @@ async fn a_rewind_over_an_interrupted_recompute_is_filled_by_live() -> Result<()
 }
 
 /// A Live phase that fetches the competing fork and publishes it.
-struct LivePublishingFork {
-    pool: sqlx::PgPool,
-    chain_id: String,
+pub(super) struct LivePublishingFork {
+    pub(super) pool: sqlx::PgPool,
+    pub(super) chain_id: String,
 }
 
 impl Phase for LivePublishingFork {

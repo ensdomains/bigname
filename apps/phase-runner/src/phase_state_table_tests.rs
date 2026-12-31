@@ -422,7 +422,7 @@ pub(crate) mod writes {
         "finished_at",
         "settled_while_unconfigured",
     ];
-    pub(crate) const RECOVERY_INGEST: &[&str] = &["last_error"];
+    pub(crate) const RECOVERY_REDO_OWNER: &[&str] = &["last_error"];
     pub(crate) const RECOVERY: &[&str] = &["phase_status", "last_error", "finished_at"];
     pub(crate) const REDO_BEGIN: &[&str] = &[
         "phase_status",

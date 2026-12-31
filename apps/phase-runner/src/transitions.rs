@@ -278,18 +278,41 @@ fn require_compatible_active_phase(
     phase: PhaseName,
     mode: &RunMode,
 ) -> RunnerResult<()> {
+    let blocking = active_rows_blocking_start(rows, phase, mode)?;
+    let Some(row) = blocking.first() else {
+        return Ok(());
+    };
+    let stale = crate::content_hash_refusal::stale_project_redo_instruction(chain_id, rows, row);
+    let instruction = if stale.is_empty() {
+        unfinished_redo_instruction(chain_id, rows, row)?
+    } else {
+        stale
+    };
+    Err(RunnerError::new(
+        ErrorKind::InvalidTransition,
+        format!(
+            "cannot start phase {phase} for chain {chain_id} while phase {} is {}{instruction}",
+            row.phase_name, row.phase_status
+        ),
+    ))
+}
+
+/// The other phases' `running` or `paused` rows that refuse this start.
+pub(crate) fn active_rows_blocking_start<'a>(
+    rows: &'a [PhaseStateRow],
+    phase: PhaseName,
+    mode: &RunMode,
+) -> RunnerResult<Vec<&'a PhaseStateRow>> {
     let required_ingest_recovery = matches!(phase, PhaseName::Ingest | PhaseName::Live)
         && is_required_downstream_redo(row_for(rows, PhaseName::Ingest)?);
     // An Interpret redo starting an interpreter content-hash rotation supersedes a Project redo of
     // another projection content hash.
     let superseded = crate::redo_supersede::superseded_project_redo(rows, phase, mode)?;
+    let mut blocking = Vec::new();
     for row in rows {
         let other: PhaseName = row.phase_name.parse()?;
-        if other == phase {
-            continue;
-        }
-        let status = row.status()?;
-        if matches!(status, PhaseStatus::Running | PhaseStatus::Paused)
+        if other != phase
+            && matches!(row.status()?, PhaseStatus::Running | PhaseStatus::Paused)
             && !verify_live_work_pair(phase, other)
             && !is_pending_required_downstream_redo(row)
             && !required_ingest_recovery_can_precede_interrupted_derived(
@@ -301,19 +324,45 @@ fn require_compatible_active_phase(
             && !crate::completed_phase_recovery::rechecks_ingest(rows, phase, mode)
             && superseded.is_none_or(|superseded| superseded.phase_name != row.phase_name)
         {
-            return Err(RunnerError::new(
-                ErrorKind::InvalidTransition,
-                format!(
-                    "cannot start phase {phase} for chain {chain_id} while phase {other} is \
-                     {status}{}",
-                    crate::content_hash_refusal::stale_project_redo_instruction(
-                        chain_id, rows, row
-                    )
-                ),
-            ));
+            blocking.push(row);
         }
     }
-    Ok(())
+    Ok(blocking)
+}
+
+/// The row does not say whether a process still runs its redo, so neither does this. It names no
+/// command that would be refused: after a rotation the Interpret redo comes first, and an Interpret
+/// redo needs a completed Ingest.
+fn unfinished_redo_instruction(
+    chain_id: &str,
+    rows: &[PhaseStateRow],
+    row: &PhaseStateRow,
+) -> RunnerResult<String> {
+    let Some(range) = row.requested_redo_range().filter(|_| row.redo_in_progress) else {
+        return Ok(String::new());
+    };
+    let phase = row.phase_name.parse()?;
+    if phase == PhaseName::Interpret
+        && row_for(rows, PhaseName::Ingest)?.status()? != PhaseStatus::Completed
+    {
+        return Ok(
+            "; its redo is unfinished and waits for a completed Ingest, so let a supervisor start \
+             check Ingest first"
+                .to_owned(),
+        );
+    }
+    let mode = if row.redo_mode.as_deref() == Some("recompute_flags") {
+        RunMode::RecomputeFlags(range)
+    } else {
+        RunMode::Redo(range)
+    };
+    if stale_content_hash(rows, phase, &mode)?.is_some() {
+        return Ok(String::new());
+    }
+    Ok(format!(
+        "; its redo is unfinished, so if no process is running it, finish it first: {}",
+        redo_rerun_instruction(chain_id, phase, row.redo_mode.as_deref(), Some(range))
+    ))
 }
 
 fn required_ingest_recovery_can_precede_interrupted_derived(

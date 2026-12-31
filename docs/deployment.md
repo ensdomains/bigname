@@ -1320,8 +1320,7 @@ recompute completes. To recover:
 3. The completed recompute records a required Interpret redo over that whole
    range and lists it under `stamped_redo_ranges`.
 4. The next supervisor start runs that redo and the Project redo after it. An
-   operator can also run it with `--phase interpret`. An operator's Project redo
-   that was interrupted beside the recompute blocks both. A required one does not.
+   operator can also run it with `--phase interpret`.
 
 An Interpret redo stops at a label whose flag is stale, and its error asks for
 `recompute-flags`. A bounded recompute can leave such a flag: it skips a label
@@ -1899,8 +1898,8 @@ takes its own lock (`PhaseRunner::run_phase`, `apps/phase-runner/src/runner.rs`)
 let a Verify-only redo run beside a supervised runner that is running Live. A
 redo of Ingest, Interpret, Project, flag recomputation or all phases is refused
 with `LockHeld` while a runner holds the Live lock and the `live` row reads
-`running` or `paused`. It is refused with `InvalidTransition` while another
-writer phase is recorded as running. Either
+`running` or `paused`. It is refused the same way while a process runs another
+phase that it cannot run beside, such as Verify for an Ingest redo. Either
 stop the supervised runner before an explicit redo, or budget `7` more for its
 duration.
 
@@ -2994,6 +2993,40 @@ from the same image settles the row, but the stop that follows leaves it
 caught up with the chain head is inside a Live attempt nearly all the time, so
 repeating the start and stop may never leave the row `completed`. The remedy
 is to run the redo from this build.
+
+### Redo after a process was killed in another phase
+
+The build that lets an operator redo settle an Ingest, Interpret, Project or
+Verify phase left `running` (TYR-275, see
+[rows left by a process that ended](storage.md#rows-left-by-a-process-that-ended))
+edits no file the [interpreter content hash](glossary.md#interpreter-content-hash)
+covers and adds no schema-migration, so it needs no redo and no historical
+ingest fetch.
+
+Before it, a redo of any other phase was refused with `cannot start phase ...
+while phase ... is running` until a supervisor had started again. A Project
+redo that a reorg had stamped before its process was killed stopped the chain
+until a build with another interpreter content hash was deployed: no supervisor
+start and no redo got past it. A rewind below the end of an unfinished Project
+redo stopped it in the same way.
+
+What changes for an operator:
+
+- The redo runs, and the stopped row reads `failed`, or `completed` when
+  Interpret or Project had saved its last checkpoint.
+- A redo of the phase directly after one that now reads `failed` is still
+  refused, because that phase is not completed. An all-phase redo is refused
+  when it reaches that phase. Start a supervisor first. This does not apply to
+  a stop in Verify.
+- A redo beside a process that is still running the other phase now fails with
+  `LockHeld`. It failed with `InvalidTransition` before.
+- A redo blocked by another phase's interrupted redo names the command that
+  finishes that redo. It names none while Interpret records another interpreter
+  content hash and that command would be refused.
+- After a reorg or a rewind, the supervisor finishes an interrupted operator
+  Project or Verify redo itself when the phase before it also has to be repaired.
+- A rewind no longer waits for a required Interpret redo whose process was
+  killed. The next supervisor start returns that redo to pending.
 
 ### History record attribution indexes
 

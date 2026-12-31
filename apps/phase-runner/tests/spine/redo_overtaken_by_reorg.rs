@@ -12,9 +12,9 @@
 //! | 4 | Row 2 with Live settled by the redo itself after a killed supervisor | Completion refused, repair kept | `a_fork_published_after_a_redo_settled_live_keeps_the_repair` |
 //! | 5 | Project redo, fork published after its last progress write, Interpret stamped by the same publication up to the top of the Project redo's range | Redo completes, the next supervisor start redoes every phase on the new fork | `a_project_redo_overtaken_at_completion_completes_when_interpret_is_stamped` |
 //! | 5b | Row 5 with Project's cursor above Interpret's, so Interpret is not stamped | Completion refused, repair kept, command names the requested range | `a_project_redo_overtaken_at_completion_is_refused_when_interpret_is_not_stamped` |
-//! | 5c | Project redo, fork published during its batch | Unchanged: progress write refused, then neither Project nor Interpret can start | `a_project_redo_overtaken_during_its_batch_is_left_blocked` |
-//! | 5d | Row 5 with Project's cursor one block above Interpret's, so Interpret's stamp ends one block below the top of the Project redo's range | Completion refused, repair kept, error says no command applies. Unchanged after that: the Project rerun waits for the Interpret repair and a supervisor start is refused | `a_project_redo_overtaken_one_block_above_the_interpret_repair_is_refused` |
-//! | 5e | Row 5d, then a second fork that replaces only the block above Interpret's cursor and stamps Project alone | Completion refused, repair kept, error says no command applies | `a_project_redo_stamped_above_an_older_interpret_repair_keeps_the_repair` |
+//! | 5c | Project redo, fork published during its batch | Progress write refused, the Project rerun waits for Interpret, an Interpret redo runs both repairs | `a_project_redo_overtaken_during_its_batch_is_repaired_by_an_interpret_redo` |
+//! | 5d | Row 5 with Project's cursor one block above Interpret's, so Interpret's stamp ends one block below the top of the Project redo's range | Completion refused, repair kept, error names the next supervisor start. The Project rerun waits for the Interpret repair, the next supervisor start redoes every phase on the new fork | `a_project_redo_overtaken_one_block_above_the_interpret_repair_is_refused` |
+//! | 5e | Row 5d, then a second fork that replaces only the block above Interpret's cursor and stamps Project alone | Completion refused, repair kept, error names the next supervisor start | `a_project_redo_stamped_above_an_older_interpret_repair_keeps_the_repair` |
 //! | 5f | Row 5d with the Project redo a required one, run by the operator | Completion refused with the rerun command, the redo returns to a pending required redo, the next supervisor start redoes every phase on the new fork | `a_required_project_redo_overtaken_above_the_interpret_repair_heals_on_supervisor_start` |
 //! | 6 | Verify-only redo beside a supervisor running Live, fork published after its last progress write | Completion refused, repair kept, rerun completes after the Interpret and Project repairs | `a_verify_redo_beside_live_overtaken_at_completion_keeps_the_repair` |
 //! | 7 | All-phase redo overtaken in Interpret | Refused, one first command in both instructions | `an_all_phase_redo_overtaken_in_interpret_names_one_first_command` |
@@ -396,8 +396,8 @@ async fn assert_overtaken(
     assert_repair_kept(scratch, chain_id, phase).await
 }
 
-/// As `assert_overtaken`, for an operator Project redo that no command can rerun
-/// because Interpret carries a required redo.
+/// As `assert_overtaken`, for an operator Project redo that waits for a required
+/// redo on Interpret.
 async fn assert_overtaken_behind_interpret(
     scratch: &ScratchDatabase,
     chain_id: &str,
@@ -410,9 +410,9 @@ async fn assert_overtaken_behind_interpret(
             "redo for chain {chain_id} phase project was overtaken before it completed: a reorg \
              recovery or another required redo was recorded on it after its last progress write; \
              the redo stays in progress and nothing was restored; interpret has a required redo \
-             pending, so this project redo 0..={TIP} cannot be rerun until interpret completes, \
-             and no phase-runner command reaches that from this state \
-             (docs/storage.md#table-ownership)"
+             pending, so this project redo 0..={TIP} cannot be rerun until interpret completes; \
+             the next supervisor start runs both repairs \
+             (docs/storage.md#rows-left-by-a-process-that-ended)"
         )
     );
     assert_repair_kept(scratch, chain_id, PhaseName::Project).await
@@ -618,8 +618,8 @@ async fn a_project_redo_overtaken_one_block_above_the_interpret_repair_is_refuse
     );
     assert_overtaken_behind_interpret(&scratch, chain_id, &error).await?;
 
-    // Unchanged for a refused Project redo: it waits for the Interpret repair, and
-    // a supervisor start is refused while the Project redo is recorded as running.
+    // The Project redo waits for the Interpret repair. A supervisor start takes the
+    // Project redo over and runs both.
     let rerun = redo_publishing(
         &scratch,
         chain_id,
@@ -635,13 +635,21 @@ async fn a_project_redo_overtaken_one_block_above_the_interpret_repair_is_refuse
             .contains("prerequisite interpret is not completed"),
         "{rerun}"
     );
-    let start = run_supervisor_once(&scratch, chain_id)
-        .await
-        .expect_err("the supervisor start is refused beside the recorded Project redo");
-    assert!(
-        start.to_string().contains("while phase project is running"),
-        "{start}"
-    );
+    run_supervisor_once(&scratch, chain_id).await?;
+    for phase in [PhaseName::Interpret, PhaseName::Project, PhaseName::Verify] {
+        assert_eq!(
+            PhaseStore::new(scratch.pool().clone())
+                .status(chain_id, phase)
+                .await?,
+            PhaseStatus::Completed,
+            "{phase}"
+        );
+        assert_eq!(
+            current_hash(&scratch, chain_id, phase).await?,
+            Some(fork_hash(chain_id, TIP)),
+            "{phase}"
+        );
+    }
     scratch.cleanup().await
 }
 
@@ -775,11 +783,9 @@ async fn a_required_project_redo_overtaken_above_the_interpret_repair_heals_on_s
     scratch.cleanup().await
 }
 
-/// Unchanged behaviour, recorded here so a change to it is noticed. A fork
-/// published during the Project redo's batch is refused at the progress write.
-/// Neither the Project rerun nor the Interpret repair can then start.
 #[tokio::test]
-async fn a_project_redo_overtaken_during_its_batch_is_left_blocked() -> Result<()> {
+async fn a_project_redo_overtaken_during_its_batch_is_repaired_by_an_interpret_redo() -> Result<()>
+{
     let chain_id = "redo-overtaken-project-batch";
     let scratch = chain_settled_by_supervisor_start(chain_id).await?;
     let project = RedoPhase::Phase(PhaseName::Project);
@@ -814,15 +820,14 @@ async fn a_project_redo_overtaken_during_its_batch_is_left_blocked() -> Result<(
             .contains("prerequisite interpret is not completed"),
         "{rerun}"
     );
-    let interpret = interpret_redo(&scratch, chain_id, Publish::Never)
-        .await
-        .expect_err("Interpret is refused while the Project redo is recorded as running");
-    assert!(
-        interpret
-            .to_string()
-            .contains("while phase project is running"),
-        "{interpret}"
-    );
+    interpret_redo(&scratch, chain_id, Publish::Never).await?;
+    for phase in [PhaseName::Interpret, PhaseName::Project] {
+        assert_eq!(
+            current_hash(&scratch, chain_id, phase).await?,
+            Some(fork_hash(chain_id, TIP)),
+            "{phase}"
+        );
+    }
     scratch.cleanup().await
 }
 

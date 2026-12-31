@@ -339,10 +339,10 @@ async fn recompute_that_cannot_resume(label: &str, stamped: bool) -> Result<()> 
     scratch.cleanup().await
 }
 
-/// A killed runner leaves the required redo marked active, and Live refuses to start beside it.
-#[tokio::test]
-async fn rewind_waits_for_a_required_interpret_redo_its_runner_was_killed_in() -> Result<()> {
-    let (scratch, fixture, chain) = ready("rewind_killed_required_interpret").await?;
+/// A killed runner leaves the required redo marked active. The next supervisor start hands it back
+/// before Live starts, so the rewind does not wait for it.
+async fn killed_required_redo_recovers(label: &str, failed_ingest_check: bool) -> Result<()> {
+    let (scratch, fixture, chain) = ready(label).await?;
     let configured = live_chain(&chain, &fixture.endpoint)?;
     interrupt_required_redo(
         &scratch,
@@ -352,23 +352,26 @@ async fn rewind_waits_for_a_required_interpret_redo_its_runner_was_killed_in() -
     )
     .await?
     .expect_err("the fixture must die inside the required redo");
+    if failed_ingest_check {
+        start_with_another_source(&scratch, &chain, &configured).await?;
+    }
 
-    refused_until_finished(
-        &scratch,
-        &chain,
-        &configured,
-        1,
-        (
-            RedoPhase::Phase(PhaseName::Interpret),
-            BlockRange::new(HEAD, HEAD)?,
-        ),
-        "--phase interpret --from-block 3 --to-block 3",
-        None,
-    )
-    .await?;
+    rewind(&scratch, &chain, 1).await?;
     supervised_run_recovers(&scratch, &chain, &configured).await?;
     fixture.server.abort();
     scratch.cleanup().await
+}
+
+#[tokio::test]
+async fn a_required_interpret_redo_its_runner_was_killed_in_recovers_from_a_rewind() -> Result<()> {
+    killed_required_redo_recovers("rewind_killed_required_interpret", false).await
+}
+
+/// The runner checks Ingest again before it reaches the redo.
+#[tokio::test]
+async fn a_killed_required_redo_beside_a_failed_ingest_check_recovers_from_a_rewind() -> Result<()>
+{
+    killed_required_redo_recovers("rewind_failed_check_required", true).await
 }
 
 #[tokio::test]
@@ -613,41 +616,11 @@ async fn rewind_sends_a_failed_ingest_check_to_the_runner_first() -> Result<()> 
     scratch.cleanup().await
 }
 
-/// After that check the runner finishes a redo that it runs itself. A rerun would derive the same
-/// blocks twice.
+/// The runner fills the blocks of a stamped flag recomputation, then stops: its rerun is the
+/// operator's.
 #[tokio::test]
-async fn rewind_leaves_a_required_redo_beside_a_failed_ingest_check_to_the_runner() -> Result<()> {
-    let (scratch, fixture, chain) = ready("rewind_failed_check_required").await?;
-    let configured = live_chain(&chain, &fixture.endpoint)?;
-    interrupt_required_redo(
-        &scratch,
-        &chain,
-        &configured,
-        Arc::new(PanickingInterpretPhase),
-    )
-    .await?
-    .expect_err("the fixture must die inside the required redo");
-    start_with_another_source(&scratch, &chain, &configured).await?;
-
-    let refused = rewind(&scratch, &chain, 1)
-        .await
-        .expect_err("the rewind must not leave the Interpret redo ending above the head")
-        .to_string();
-    assert!(!refused.contains("rerun"), "{refused}");
-    assert!(
-        refused.contains("the runner finishes it itself, so let it complete Project"),
-        "{refused}"
-    );
-    supervised_run_recovers(&scratch, &chain, &configured).await?;
-    rewind(&scratch, &chain, 1).await?;
-    supervised_run_recovers(&scratch, &chain, &configured).await?;
-    fixture.server.abort();
-    scratch.cleanup().await
-}
-
-/// The runner does not rerun a flag recomputation, although a required redo was stamped onto it.
-#[tokio::test]
-async fn rewind_names_a_stamped_recompute_beside_a_failed_ingest_check() -> Result<()> {
+async fn a_killed_stamped_recompute_beside_a_failed_ingest_check_recovers_from_a_rewind()
+-> Result<()> {
     let (scratch, fixture, chain) = ready("rewind_failed_check_recompute").await?;
     let configured = live_chain(&chain, &fixture.endpoint)?;
     runner_with_interpret_phase(&scratch, "recompute", Arc::new(FailingInterpretPhase))?
@@ -664,22 +637,12 @@ async fn rewind_names_a_stamped_recompute_beside_a_failed_ingest_check() -> Resu
     kill_in_interpret(&scratch, &configured, (RedoPhase::RecomputeFlags, stamped)).await?;
     start_with_another_source(&scratch, &chain, &configured).await?;
 
-    let refused = rewind(&scratch, &chain, 1)
-        .await
-        .expect_err("the rewind must not leave the recomputation ending above the head")
-        .to_string();
-    assert!(
-        refused.contains(&format!(
-            "let the runner complete Ingest, then rerun `phase-runner redo --chain {chain} \
-             --phase recompute-flags --from-block 0 --to-block 3`"
-        )),
-        "{refused}"
-    );
+    rewind(&scratch, &chain, 1).await?;
     let stopped = supervised_run_recovers(&scratch, &chain, &configured)
         .await
         .expect_err("the runner stops at the recomputation");
     assert!(
-        format!("{stopped:#}").contains("--phase recompute-flags"),
+        format!("{stopped:#}").contains("--phase recompute-flags --from-block 0 --to-block 3"),
         "{stopped:#}"
     );
     loopback_runner(&scratch, "rewind-failed-check-recompute")?
@@ -690,7 +653,6 @@ async fn rewind_names_a_stamped_recompute_beside_a_failed_ingest_check() -> Resu
             CancellationToken::new(),
         )
         .await?;
-    rewind(&scratch, &chain, 1).await?;
     supervised_run_recovers(&scratch, &chain, &configured).await?;
     fixture.server.abort();
     scratch.cleanup().await

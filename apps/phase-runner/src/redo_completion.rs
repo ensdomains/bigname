@@ -257,8 +257,8 @@ fn overtaken_error(
         return RunnerError::data_integrity(format!(
             "redo for chain {chain_id} phase {phase} was overtaken before it completed: \
              {OVERTAKEN}; interpret has a required redo pending, so this {phase} redo {}..={} \
-             cannot be rerun until interpret completes, and no phase-runner command reaches \
-             that from this state (docs/storage.md#table-ownership)",
+             cannot be rerun until interpret completes; the next supervisor start runs both \
+             repairs (docs/storage.md#rows-left-by-a-process-that-ended)",
             range.from, range.to
         ));
     }

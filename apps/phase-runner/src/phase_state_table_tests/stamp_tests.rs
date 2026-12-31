@@ -266,7 +266,7 @@ async fn a_recompute_reports_only_the_redos_it_stamped() -> Result<()> {
         transaction.commit().await?;
         let after = read(pool, chain, PhaseName::Project).await?;
         expect_state(&after, state)?;
-        unchanged_except(&before, &after, writes::RECOVERY_INGEST)?;
+        unchanged_except(&before, &after, writes::RECOVERY_REDO_OWNER)?;
     }
     scratch.cleanup().await
 }

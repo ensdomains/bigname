@@ -5,6 +5,8 @@ mod support;
 mod recompute_stamped_by_reorg;
 #[path = "spine/redo_overtaken_by_reorg.rs"]
 mod redo_overtaken_by_reorg;
+#[path = "spine/redo_stopped_finite_phase.rs"]
+mod redo_stopped_finite_phase;
 #[path = "spine/redo_stopped_recovery.rs"]
 mod redo_stopped_recovery;
 #[path = "spine/stamped_running_row.rs"]
@@ -4676,7 +4678,7 @@ async fn different_writer_phases_cannot_overlap_on_one_chain() -> Result<()> {
         )
         .await
         .expect_err("different writer phases must not overlap");
-    assert_eq!(error.kind(), ErrorKind::InvalidTransition);
+    assert_eq!(error.kind(), ErrorKind::LockHeld, "{error}");
 
     release.notify_one();
     first_task.await??;

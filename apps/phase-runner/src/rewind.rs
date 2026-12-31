@@ -7,7 +7,7 @@ use crate::{
     phase::{BlockRange, PhaseName, RunMode},
     phase_lock::PhaseLock,
     redo_manifest_attestation::{has_marker_prefix, token_to_attest},
-    redo_stamp::{REQUIRED_REDO_PREFIX, owns_required_redo},
+    redo_stamp::owns_required_redo,
     state::PhaseStatus,
     transitions::{
         PhaseStateRow, expected_content_hash, lock_chain_phase_state, redo_rerun_instruction,
@@ -258,34 +258,23 @@ async fn unrecoverable_interpret(
     } else {
         None
     };
-    // For a required Interpret redo, Live starts only while it is pending.
-    let pending = interpret
+    // Live starts beside a required Interpret redo. A supervisor start first returns one that was
+    // begun to pending.
+    let required = interpret
         .last_error
         .as_deref()
-        .is_some_and(|owner| owner.starts_with(REQUIRED_REDO_PREFIX));
-    // Nothing finishes a recomputation that this binary refuses to resume, pending or not.
+        .is_some_and(owns_required_redo);
+    // Nothing finishes a recomputation that this binary refuses to resume, required or not.
     if let Some(rerun) = rerun
         .as_ref()
-        .filter(|rerun| !pending || matches!(rerun, InterpretRerun::Refused(_)))
+        .filter(|rerun| !required || matches!(rerun, InterpretRerun::Refused(_)))
     {
         let range = retained_range(chain_id, interpret)?;
-        // The operator reruns a flag recomputation, also one that a required redo was stamped onto.
-        let required = interpret.redo_mode.as_deref() == Some("redo")
-            && interpret
-                .last_error
-                .as_deref()
-                .is_some_and(owns_required_redo);
         return Ok(Some(format!(
             "interrupted interpret redo {}..{} would be left ending above the readable head{}",
             range.from,
             range.to,
             match rerun {
-                // A supervised run resumes its own redo once Ingest is completed. A rerun after
-                // that would derive the range twice.
-                InterpretRerun::Command { attests: false, .. } if required && !ingest_completed =>
-                    "; the runner finishes it itself, so let it complete Project, after any redo \
-                     that it asks for, stop it, then rewind"
-                        .to_owned(),
                 InterpretRerun::Command { text, caution, .. } =>
                     format!("; {ingest_first}{text} to complete it before rewinding{caution}"),
                 InterpretRerun::Refused(reason) => format!(", and {reason}"),
@@ -301,7 +290,7 @@ async fn unrecoverable_interpret(
         return Ok(None);
     }
     let (first, caution) = match &rerun {
-        // The runner runs the pending redo itself, but it attests nothing.
+        // The runner runs the required redo itself, but it attests nothing.
         Some(InterpretRerun::Command {
             text,
             attests: true,
