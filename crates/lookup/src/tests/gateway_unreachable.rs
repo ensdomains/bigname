@@ -190,6 +190,37 @@ async fn batch_with_one_unreachable_inner_gateway_fails_in_band() -> AnyResult<(
     Ok(())
 }
 
+/// An unreachable URL ends the query wherever it stands in the inner request's list. A status
+/// failure alone goes back to the contract as a failed batch entry.
+#[tokio::test]
+async fn unreachable_url_outweighs_a_status_failure_of_the_same_inner_request() -> AnyResult<()> {
+    let (status_url, gateway) = spawn_raw_gateway(
+        "http",
+        "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n",
+        false,
+    )
+    .await?;
+    let closed_url = closed_port_url().await?;
+    let sender = Address::from_str(UNIVERSAL_RESOLVER)?;
+    for (urls, goes_back) in [
+        (vec![closed_url.clone(), status_url.clone()], false),
+        (vec![status_url.clone(), closed_url], false),
+        (vec![status_url], true),
+    ] {
+        let lookup = OffchainLookup {
+            sender: UNIVERSAL_RESOLVER.to_owned(),
+            urls: vec!["x-batch-gateway:true".to_owned()],
+            call_data: encode_batch_query_for_test(vec![(sender, urls.clone(), vec![0x00])]),
+            callback_function: [0x01, 0x02, 0x03, 0x04],
+            extra_data: vec![0xab],
+        };
+        let fetched = fetch_gateway_for_test(&lookup).await;
+        assert_eq!(fetched.is_ok(), goes_back, "{urls:?}: {fetched:?}");
+    }
+    gateway.abort();
+    Ok(())
+}
+
 #[tokio::test]
 async fn unreachable_gateway_leaves_the_other_records_answered() -> AnyResult<()> {
     let effective_resolver = "0x3000000000000000000000000000000000000003";
