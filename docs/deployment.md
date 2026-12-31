@@ -1321,7 +1321,16 @@ recompute completes. To recover:
    range and lists it under `stamped_redo_ranges`.
 4. The next supervisor start runs that redo and the Project redo after it. An
    operator can also run it with `--phase interpret`. An operator's Project redo
-   that was interrupted beside the recompute blocks both.
+   that was interrupted beside the recompute blocks both. A required one does not.
+
+An Interpret redo stops at a label whose flag is stale, and its error asks for
+`recompute-flags`. A bounded recompute can leave such a flag: it skips a label
+that only an earlier block showed, and a replaced block can show it again. Run
+`recompute-flags` over a range that covers the stopped redo and the earlier
+block, or over the full retained range. The recompute takes the redo over, and
+its completion records a required Interpret redo over its own range. It is
+refused beside any other unfinished Interpret redo, and while Interpret or
+Project records a manifest change or another content hash.
 
 The Interpret redo replays from the first block of the recorded range to
 Interpret's cursor. After a recompute over the full retained range that is a

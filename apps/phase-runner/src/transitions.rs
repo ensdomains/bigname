@@ -363,15 +363,15 @@ fn require_prerequisite(
     let Some(prerequisite) = phase.prerequisite() else {
         return Ok(());
     };
-    let status = row_for(rows, prerequisite)?.status()?;
+    let row = row_for(rows, prerequisite)?;
+    // A stop during a capacity wait leaves the row of a pending redo paused.
     if phase == PhaseName::Live
-        && ((status == PhaseStatus::Running
-            && is_pending_required_downstream_redo(row_for(rows, prerequisite)?))
+        && (is_pending_required_downstream_redo(row)
             || is_required_downstream_redo(row_for(rows, PhaseName::Ingest)?))
     {
         return Ok(());
     }
-    if status != PhaseStatus::Completed {
+    if row.status()? != PhaseStatus::Completed {
         return Err(RunnerError::new(
             ErrorKind::InvalidTransition,
             format!(

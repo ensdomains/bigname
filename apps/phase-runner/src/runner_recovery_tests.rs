@@ -1,5 +1,5 @@
 //! `docs/phase-state.md` § Transitions, start-up recovery: `resolve_stopped_phase`
-//! (`runner_recovery.rs:88, :114`), the settler that runs while the phase's advisory lock is held.
+//! (`runner_recovery.rs:87, :101`), the settler that runs while the phase's advisory lock is held.
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
@@ -26,6 +26,37 @@ async fn resolve(scratch: &Scratch, chain: &str, phase: PhaseName) -> Result<(Va
     super::resolve_stopped_phase(&mut connection, chain, phase).await?;
     drop(connection);
     Ok((before, read(scratch.pool(), chain, phase).await?))
+}
+
+#[tokio::test]
+async fn a_required_project_redo_stays_active_unless_interpret_owes_one() -> Result<()> {
+    let scratch = Scratch::create("phase_state_recovery_project").await?;
+    let pool = scratch.pool();
+    let interpret = PhaseName::Interpret;
+    for (chain, interpret_row, expected) in [
+        (
+            "project-active-completed",
+            completed("project-active-completed", interpret),
+            State::RequiredActive,
+        ),
+        (
+            "project-active-operator",
+            operator_redo("project-active-operator", interpret),
+            State::RequiredActive,
+        ),
+        (
+            "project-active-owed",
+            required_pending("project-active-owed", interpret),
+            State::RequiredPending,
+        ),
+    ] {
+        let rows = [interpret_row, required_active(chain, PhaseName::Project)];
+        seed(pool, chain, &rows).await?;
+        let (before, after) = resolve(&scratch, chain, PhaseName::Project).await?;
+        expect_state(&after, expected)?;
+        unchanged_except(&before, &after, writes::RECOVERY_INGEST)?;
+    }
+    scratch.cleanup().await
 }
 
 #[tokio::test]

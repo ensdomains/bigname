@@ -781,8 +781,10 @@ configured sources before retrying the rewind. It resumes from its retained
 checkpoint, unless a manifest change or another binary makes it start over. This
 check does not depend on whether a checkpoint has already been saved or on the
 phase's lifecycle status. It does not repair state stranded by an earlier rewind.
-It does not cover an unfinished Project redo. A Verify redo needs no check. It
-ends at or below a finalized block, and a rewind below the safe block is refused.
+It does not cover an unfinished operator Project redo. A required one that a
+process left begun or paused does not keep Live from starting after the rewind. A
+Verify redo needs no check. It ends at or below a finalized block, and a rewind
+below the safe block is refused.
 
 For an Interpret redo the refusal says what the runner asks of that redo now:
 

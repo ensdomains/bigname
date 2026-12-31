@@ -17,7 +17,9 @@ type AuditRow = (String, String, String, String, i64, i64, String, String);
 // No writer may change `started_at` while `redo_in_progress` remains true, including an
 // interpreter content hash rotation (docs/glossary.md#interpreter-content-hash) that
 // resets redo progress. If that changes, resume can skip the token gate and replay
-// telemetry; the raw-data coverage check still runs.
+// telemetry; the raw-data coverage check still runs. A flag recomputation that takes a
+// stopped redo over is the exception: the audited redo ends there, and the one that its
+// completion records covers the same blocks without the token.
 const PENDING_GENERATION_QUERY: &str = "SELECT audit.generation_token
      FROM manifest_authority_attestations audit
      JOIN chain_phase_state phase

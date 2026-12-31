@@ -1,4 +1,4 @@
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use crate::{
     error::{RunnerError, RunnerResult},
@@ -96,6 +96,37 @@ pub(crate) async fn required_range(
         )
     })?;
     row.map(|(from, to)| BlockRange::new(from, to)).transpose()
+}
+
+/// Returns a required redo that a process had begun to pending. The caller holds the phase's lock,
+/// so that process has ended. A Project one stays as it is unless Interpret has a required redo
+/// too: it would keep that redo from starting, and cannot run before it.
+pub(crate) async fn return_to_pending(
+    connection: &mut PgConnection,
+    chain_id: &str,
+    phase: PhaseName,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE chain_phase_state
+         SET last_error = $3 || substring(last_error FROM char_length($4) + 1),
+             updated_at = now()
+         WHERE chain_id = $1 AND phase_name = $2 AND redo_in_progress
+           AND last_error LIKE $5
+           AND (phase_name <> 'project' OR EXISTS (
+               SELECT 1 FROM chain_phase_state interpret
+               WHERE interpret.chain_id = $1 AND interpret.phase_name = 'interpret'
+                 AND interpret.redo_in_progress AND interpret.last_error LIKE $6
+           ))",
+    )
+    .bind(chain_id)
+    .bind(phase.as_str())
+    .bind(REQUIRED_REDO_PREFIX)
+    .bind(REQUIRED_REDO_ACTIVE_PREFIX)
+    .bind(format!("{REQUIRED_REDO_ACTIVE_PREFIX}%"))
+    .bind(required_redo_owner_pattern())
+    .execute(connection)
+    .await
+    .map(|_| ())
 }
 
 pub(crate) async fn stamp_orphaned_suffix(

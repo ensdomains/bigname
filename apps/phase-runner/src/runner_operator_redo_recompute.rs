@@ -5,7 +5,9 @@ use crate::{
     error::RunnerResult,
     phase::{BlockRange, PhaseName, RunMode},
     phase_lock::PhaseLock,
-    runner_support::{cancelled_redo_error, release_lock_racing_stop, resumable_recompute_marker},
+    runner_support::{
+        cancelled_redo_error, release_lock_racing_stop, require_interrupted_recompute_range,
+    },
 };
 
 use super::PhaseRunner;
@@ -27,7 +29,7 @@ impl PhaseRunner {
         // Keep Project out while Interpret updates normalization metadata and atomically
         // records any visibility transitions for ordinary Interpret and Project replay.
         let acquired = crate::shutdown::until_cancelled(&cancellation, async {
-            resumable_recompute_marker(&self.store, &chain.chain_id, range).await?;
+            require_interrupted_recompute_range(&self.store, &chain.chain_id, range).await?;
             let mut project_lock = PhaseLock::acquire(
                 self.database.connect_options(),
                 &chain.chain_id,

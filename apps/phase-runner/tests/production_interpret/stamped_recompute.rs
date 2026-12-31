@@ -105,3 +105,96 @@ async fn blocks_stamped_onto_an_interrupted_recompute_are_derived_again() -> Res
     assert_no_interpret_project_redo(pool, chain).await?;
     scratch.cleanup().await
 }
+
+/// A block that was loaded again can show a label whose flag is stale and whose first block a
+/// bounded recomputation left out. The Interpret redo of that block then asks for a recomputation,
+/// which has to take the redo over: neither can complete without the other.
+#[tokio::test]
+async fn a_recompute_takes_over_the_interpret_redo_that_a_stale_label_stopped() -> Result<()> {
+    for (kind, required) in [("required", true), ("operator", false)] {
+        let scratch =
+            ScratchDatabase::create(&format!("production_interpret_stale_label_{kind}")).await?;
+        let pool = scratch.pool();
+        let chain = format!("interpret-stale-label-{kind}");
+        let chain = chain.as_str();
+        seed_fixture(pool, chain, &[(1, "alice"), (2, "bob")]).await?;
+        run_engine(pool, chain, 0, 2, InterpretRunMode::Normal).await?;
+        initialize_completed_recompute_extent(pool, chain, 2).await?;
+        sqlx::query(
+            "UPDATE label_preimages
+             SET normalizer_version = 'stale-version', normalized_under_version = false,
+                 normalization_error = 'stale flag'
+             WHERE decoded_label = 'alice'",
+        )
+        .execute(pool)
+        .await?;
+        replace_registered_label(pool, chain, 2, "alice").await?;
+        let runner = recompute_runner(&scratch, chain, "stale-label-runner")?;
+        let configured = chain_config(chain)?;
+        let redo = |phase, from, to| {
+            runner.redo(
+                &configured,
+                phase,
+                BlockRange::new(from, to).expect("fixed range"),
+                CancellationToken::new(),
+            )
+        };
+        let interpret = RedoPhase::Phase(PhaseName::Interpret);
+        if required {
+            redo(RedoPhase::Phase(PhaseName::Ingest), 2, 2).await?;
+            let refused = redo(RedoPhase::RecomputeFlags, 0, 2)
+                .await
+                .expect_err("the runner's own redo has not stopped at a label");
+            assert!(
+                refused
+                    .to_string()
+                    .contains("--phase interpret --from-block 2 --to-block 2"),
+                "{kind}: {refused}"
+            );
+        }
+
+        let stopped = redo(interpret, 2, 2)
+            .await
+            .expect_err("the label of block 1 has a stale flag");
+        assert!(
+            stopped
+                .to_string()
+                .contains(bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON),
+            "{kind}: {stopped}"
+        );
+        let short = redo(RedoPhase::RecomputeFlags, 0, 1)
+            .await
+            .expect_err("a shorter recomputation would drop a part of the redo");
+        assert!(
+            short.to_string().contains("over a range that covers 2..=2"),
+            "{kind}: {short}"
+        );
+        redo(RedoPhase::RecomputeFlags, 1, 2).await?;
+        let marker: (Option<String>, Option<i64>, Option<i64>, bool) = sqlx::query_as(
+            "SELECT redo_mode, redo_from_block_number, redo_to_block_number,
+                    COALESCE(last_error LIKE 'required downstream redo: %', false)
+             FROM chain_phase_state WHERE chain_id = $1 AND phase_name = 'interpret'",
+        )
+        .bind(chain)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(
+            marker,
+            (Some("redo".to_owned()), Some(1), Some(2), true),
+            "{kind}: the completed recompute must record the redo again"
+        );
+
+        redo(interpret, 1, 2).await?;
+        assert_no_interpret_project_redo(pool, chain).await?;
+        let derived: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM normalized_events
+             WHERE chain_id = $1 AND block_number = 2 AND canonicality_state = 'canonical'",
+        )
+        .bind(chain)
+        .fetch_one(pool)
+        .await?;
+        assert!(derived > 0, "{kind}: block 2 has no derived event");
+        scratch.cleanup().await?;
+    }
+    Ok(())
+}

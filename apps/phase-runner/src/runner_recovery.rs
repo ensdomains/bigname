@@ -83,31 +83,18 @@ async fn resolve_stopped_phase(
     chain_id: &str,
     phase: PhaseName,
 ) -> RunnerResult<()> {
+    if matches!(phase, PhaseName::Ingest | PhaseName::Project) {
+        crate::redo_stamp::return_to_pending(lock_connection, chain_id, phase)
+            .await
+            .map_err(|error| {
+                RunnerError::lock_connection_lost(format!(
+                    "advisory-lock connection was lost while settling a stopped required {phase} \
+                     redo for chain {chain_id}; stopping this attempt so the next one rechecks \
+                     durable phase state: {error}"
+                ))
+            })?;
+    }
     if phase == PhaseName::Ingest {
-        sqlx::query(
-            "UPDATE chain_phase_state
-             SET last_error = $3 || substring(last_error FROM char_length($4) + 1),
-                 updated_at = now()
-             WHERE chain_id = $1 AND phase_name = $2 AND redo_in_progress
-               AND last_error LIKE $5",
-        )
-        .bind(chain_id)
-        .bind(phase.as_str())
-        .bind(crate::redo_stamp::REQUIRED_REDO_PREFIX)
-        .bind(crate::redo_stamp::REQUIRED_REDO_ACTIVE_PREFIX)
-        .bind(format!(
-            "{}%",
-            crate::redo_stamp::REQUIRED_REDO_ACTIVE_PREFIX
-        ))
-        .execute(lock_connection)
-        .await
-        .map_err(|error| {
-            RunnerError::lock_connection_lost(format!(
-                "advisory-lock connection was lost while settling a stopped required Ingest redo \
-                 for chain {chain_id}; stopping this attempt so the next one rechecks durable \
-                 phase state: {error}"
-            ))
-        })?;
         return Ok(());
     }
     sqlx::query(

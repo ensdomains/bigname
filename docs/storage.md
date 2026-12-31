@@ -1638,8 +1638,10 @@ runner holds that lock. Its `redo_from_block_number`, `redo_to_block_number`,
 `redo_current_block_number`, `redo_current_block_hash`, `redo_target_block_number`,
 `redo_target_block_hash`, `redo_source_boundary_markers`, and
 `redo_manifest_authority_fingerprint` remain unchanged for the exact-range retry.
-Pool-backed progress for a required Ingest redo also requires the active `last_error`
-prefix, so a delayed write from the abandoned attempt cannot change those fields.
+A required Project redo is changed back in the same way, but only while Interpret
+has a required redo too, which has to run first. Pool-backed progress for a
+required Ingest redo also requires the active `last_error` prefix, so a delayed
+write from the abandoned attempt cannot change those fields.
 A saved Interpret or Project final checkpoint is recorded as `completed`; an
 earlier checkpoint is recorded as `failed` so ordinary phase execution can
 resume it. A saved Verify final checkpoint stays `failed` until current

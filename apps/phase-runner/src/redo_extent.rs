@@ -2,8 +2,8 @@ use sqlx::{Postgres, Transaction};
 
 use crate::{
     error::{RunnerError, RunnerResult},
-    phase::{BlockRange, PhaseName},
-    transitions::PhaseStateRow,
+    phase::{BlockRange, PhaseName, RunMode},
+    transitions::{PhaseStateRow, redo_rerun_instruction},
 };
 
 pub(crate) async fn require_recorded_extent(
@@ -60,4 +60,44 @@ pub(crate) async fn require_recorded_extent(
         )));
     }
     Ok(())
+}
+
+/// Whether this is a flag recomputation over an Interpret redo that stopped at a stale label flag.
+/// That redo asks for it, so the recomputation takes the redo over, and records it as required work
+/// when it completes.
+pub(crate) fn recompute_takes_over(mode: &RunMode, previous: &PhaseStateRow) -> bool {
+    matches!(mode, RunMode::RecomputeFlags(_))
+        && previous.redo_mode.as_deref() == Some("redo")
+        && previous.last_error.as_deref().is_some_and(|error| {
+            error.contains(bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON)
+        })
+}
+
+pub(crate) fn require_interrupted_redo_coverage(
+    chain_id: &str,
+    phase: PhaseName,
+    redo_mode: &str,
+    previous: &PhaseStateRow,
+    takes_over: bool,
+    range: BlockRange,
+) -> RunnerResult<()> {
+    if !previous.redo_in_progress {
+        return Ok(());
+    }
+    let interrupted = previous.requested_redo_range();
+    let covered = interrupted
+        .is_some_and(|interrupted| range.from <= interrupted.from && range.to >= interrupted.to);
+    if covered && (takes_over || previous.redo_mode.as_deref() == Some(redo_mode)) {
+        return Ok(());
+    }
+    let instruction = match interrupted {
+        Some(BlockRange { from, to }) if takes_over => {
+            format!("run recompute-flags over a range that covers {from}..={to}")
+        }
+        _ => redo_rerun_instruction(chain_id, phase, previous.redo_mode.as_deref(), interrupted),
+    };
+    Err(RunnerError::data_integrity(format!(
+        "chain {chain_id} phase {phase} has an interrupted redo; {instruction} before starting a \
+         different redo"
+    )))
 }

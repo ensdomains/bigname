@@ -1,5 +1,5 @@
 //! `docs/phase-state.md` § Transitions, the required-redo stamps: `CREATE_STAMP` and
-//! `EXTEND_STAMP` (`redo_stamp.rs:16, :37`) and the hand copy in
+//! `EXTEND_STAMP` (`redo_stamp.rs:16, :44`) and the hand copy in
 //! `crates/manifests/src/lib/required_ingest.rs:95, :118`.
 use anyhow::{Result, ensure};
 use bigname_manifests::RequiredIngestCause;
@@ -34,6 +34,16 @@ async fn stamp(pool: &PgPool, chain: &str, phase: PhaseName, from: i64) -> Resul
     .await?;
     transaction.commit().await?;
     Ok(stamped)
+}
+
+fn summary(transition: Option<i64>) -> bigname_interpret::RecomputeSummary {
+    bigname_interpret::RecomputeSummary {
+        same_class_names: 0,
+        shadow_to_active_names: 0,
+        active_to_shadow_names: 0,
+        shadow_to_active_from_block: transition,
+        active_to_shadow_from_block: None,
+    }
 }
 
 async fn seeded(pool: &PgPool, chain: &str, row: Row) -> Result<Value> {
@@ -188,6 +198,75 @@ async fn create_stamp_saves_the_lifecycle_it_finds() -> Result<()> {
             .await?;
         ensure!(result.rows_affected() == 0, "{chain}");
         expect_unchanged(&before, &read(pool, chain, interpret).await?)?;
+    }
+    scratch.cleanup().await
+}
+
+/// A completed recomputation reports the redos it stamped, and none that it only finds recorded.
+#[tokio::test]
+async fn a_recompute_reports_only_the_redos_it_stamped() -> Result<()> {
+    let scratch = Scratch::create("phase_state_recompute_report").await?;
+    let pool = scratch.pool();
+    let requested = BlockRange { from: 95, to: 100 };
+    for (chain, transition, project_cursor, project_reported) in [
+        ("report-request-alone", None, 100, false),
+        ("report-transition", Some(98), 100, true),
+        ("report-transition-above-project", Some(98), 60, false),
+    ] {
+        let project = operator_redo(chain, PhaseName::Project)
+            .set("current_block_number", json!(project_cursor));
+        seed(
+            pool,
+            chain,
+            &[completed(chain, PhaseName::Interpret), project],
+        )
+        .await?;
+        let mut transaction = pool.begin().await?;
+        let reported = crate::redo_recompute::stamp_transitions_and_load_ranges(
+            &mut transaction,
+            chain,
+            Some(summary(transition)),
+            Some(requested),
+        )
+        .await?;
+        transaction.commit().await?;
+        let mut expected = vec![("interpret".to_owned(), requested.from, requested.to)];
+        if project_reported {
+            expected.push(("project".to_owned(), RANGE.from, 100));
+        }
+        ensure!(reported == expected, "{chain}: {reported:?}");
+    }
+
+    // A required Project redo that a process had begun would keep a stamped Interpret redo from
+    // starting. Without one it stays as it was.
+    for (chain, required, state) in [
+        (
+            "begun-project-stamped",
+            Some(requested),
+            State::RequiredPending,
+        ),
+        ("begun-project-unstamped", None, State::RequiredActive),
+    ] {
+        let project = required_active(chain, PhaseName::Project);
+        seed(
+            pool,
+            chain,
+            &[completed(chain, PhaseName::Interpret), project],
+        )
+        .await?;
+        let before = read(pool, chain, PhaseName::Project).await?;
+        let mut transaction = pool.begin().await?;
+        crate::redo_recompute::stamp_transitions_and_load_ranges(
+            &mut transaction,
+            chain,
+            Some(summary(None)),
+            required,
+        )
+        .await?;
+        transaction.commit().await?;
+        let after = read(pool, chain, PhaseName::Project).await?;
+        expect_state(&after, state)?;
+        unchanged_except(&before, &after, writes::RECOVERY_INGEST)?;
     }
     scratch.cleanup().await
 }
@@ -487,7 +566,7 @@ async fn the_project_stamp_after_an_interpret_redo_is_unclipped_and_extend_keeps
     unchanged_except(&before, &after, writes::CREATE_STAMP)?;
 
     // A later clipped stamp on that redo: the new end is clipped to 60, and the recorded end
-    // above the cursor stays (`redo_stamp.rs:222-228`).
+    // above the cursor stays (`redo_stamp.rs:270-276`).
     let before = after;
     ensure!(stamp(pool, chain, project, 20).await?);
     let after = read(pool, chain, project).await?;

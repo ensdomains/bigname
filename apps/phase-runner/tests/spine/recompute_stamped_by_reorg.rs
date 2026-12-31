@@ -2,8 +2,8 @@
 //! nothing again, so the replaced blocks need an Interpret redo once it has completed.
 //!
 //! Every row runs with the fork published during the recomputation's batch and after its last
-//! progress write, and each of those with and without an interrupted operator Project redo beside
-//! it. The fork replaces blocks 1 and 2.
+//! progress write, and each of those with and without an interrupted Project redo beside it, an
+//! operator's or a required one. The fork replaces blocks 1 and 2.
 //!
 //! | Recomputed range | First replaced block |
 //! | --- | --- |
@@ -139,6 +139,63 @@ async fn leave_operator_project_redo(scratch: &ScratchDatabase, chain_id: &str) 
     Ok(())
 }
 
+/// The Project redo that an Interpret redo asks for, left by a process that was killed in it or by
+/// an attempt that failed. The failure returns the redo to pending, the kill leaves it begun.
+async fn leave_required_project_redo(
+    scratch: &ScratchDatabase,
+    chain_id: &str,
+    killed: bool,
+) -> Result<()> {
+    let project = Arc::new(FunctionPhase {
+        name: PhaseName::Project,
+        handler: Arc::new(move |_| {
+            assert!(!killed, "killed in the required Project redo");
+            Err(RunnerError::data_integrity("project redo interrupted"))
+        }),
+    });
+    let phases = PhaseSet::new(PhaseName::ALL.map(|name| {
+        if name == PhaseName::Project {
+            Arc::clone(&project) as Arc<dyn Phase>
+        } else {
+            Arc::new(LoopbackPhase::new(name)) as Arc<dyn Phase>
+        }
+    }))?;
+    let runner = runner(
+        scratch.separate_runner().await?,
+        phases,
+        available_capacity(),
+        "stamped-recompute-required-project",
+    )?;
+    let redo_chain = chain(chain_id)?;
+    let range = BlockRange::new(0, TIP)?;
+    let ended = tokio::spawn(async move {
+        runner
+            .redo(
+                &redo_chain,
+                RedoPhase::Phase(PhaseName::Interpret),
+                range,
+                CancellationToken::new(),
+            )
+            .await
+    })
+    .await;
+    assert_eq!(ended.is_err(), killed, "{ended:?}");
+    // The server frees the lock of a dead process once it sees the closed connection.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0::bigint))")
+        .bind(format!("phase-runner:{chain_id}:project"))
+        .execute(scratch.pool())
+        .await?;
+    Ok(())
+}
+
+/// What an earlier run left on Project when the recomputation starts.
+#[derive(Clone, Copy, PartialEq)]
+enum Beside {
+    Nothing,
+    OperatorProjectRedo,
+    KilledRequiredProjectRedo,
+}
+
 type Marker = (Option<String>, Option<i64>, Option<i64>, bool);
 
 /// Interpret's redo marker: mode, first block, last block, owned by the runner.
@@ -171,13 +228,17 @@ async fn assert_replaced_blocks_are_derived_again(
     row: &str,
     range: BlockRange,
     publish: Publish,
-    beside_project_redo: bool,
+    beside: Beside,
 ) -> Result<()> {
     let chain_id = format!("recompute-stamped-{row}");
     let chain_id = chain_id.as_str();
     let scratch = chain_settled_by_supervisor_start(chain_id).await?;
-    if beside_project_redo {
-        leave_operator_project_redo(&scratch, chain_id).await?;
+    match beside {
+        Beside::Nothing => {}
+        Beside::OperatorProjectRedo => leave_operator_project_redo(&scratch, chain_id).await?,
+        Beside::KilledRequiredProjectRedo => {
+            leave_required_project_redo(&scratch, chain_id, true).await?;
+        }
     }
     let merged = BlockRange::new(range.from.min(1), TIP)?;
     let rerun = format!(
@@ -213,7 +274,11 @@ async fn assert_replaced_blocks_are_derived_again(
         ),
         "{row}: the stamp stays recorded on the recomputation"
     );
-    if !beside_project_redo {
+    // A supervisor start and the completed recomputation each return a killed Project redo to
+    // pending. Each does so once without the other.
+    let operator_repairs =
+        beside == Beside::KilledRequiredProjectRedo && publish == Publish::AfterProgress;
+    if beside != Beside::OperatorProjectRedo && !operator_repairs {
         let refused = run_supervisor_once(&scratch, chain_id)
             .await
             .expect_err("a supervisor start waits for the recomputation");
@@ -227,7 +292,22 @@ async fn assert_replaced_blocks_are_derived_again(
         "{row}: the completed recomputation leaves the redo of the replaced blocks"
     );
 
-    if beside_project_redo {
+    if operator_repairs {
+        runner(
+            scratch.runner(),
+            PhaseSet::loopback(),
+            available_capacity(),
+            "stamped-recompute-operator-repair",
+        )?
+        .redo(
+            &chain(chain_id)?,
+            RedoPhase::Phase(PhaseName::Interpret),
+            merged,
+            CancellationToken::new(),
+        )
+        .await?;
+    }
+    if beside == Beside::OperatorProjectRedo {
         // As after any reorg: Interpret's repair waits for the operator's Project redo.
         let refused = run_supervisor_once(&scratch, chain_id)
             .await
@@ -243,17 +323,13 @@ async fn assert_replaced_blocks_are_derived_again(
     scratch.cleanup().await
 }
 
-async fn assert_every_range(
-    ordering: &str,
-    publish: Publish,
-    beside_project_redo: bool,
-) -> Result<()> {
+async fn assert_every_range(ordering: &str, publish: Publish, beside: Beside) -> Result<()> {
     for (position, from, to) in [("below", TIP, TIP), ("inside", 0, TIP), ("above", 0, 0)] {
         assert_replaced_blocks_are_derived_again(
             &format!("{ordering}-{position}"),
             BlockRange::new(from, to)?,
             publish,
-            beside_project_redo,
+            beside,
         )
         .await?;
     }
@@ -262,40 +338,80 @@ async fn assert_every_range(
 
 #[tokio::test]
 async fn a_fork_during_a_recompute_batch_is_derived_again() -> Result<()> {
-    assert_every_range("batch", Publish::DuringBatch, false).await
+    assert_every_range("batch", Publish::DuringBatch, Beside::Nothing).await
 }
 
 #[tokio::test]
 async fn a_fork_after_the_last_recompute_progress_is_derived_again() -> Result<()> {
-    assert_every_range("progress", Publish::AfterProgress, false).await
+    assert_every_range("progress", Publish::AfterProgress, Beside::Nothing).await
 }
 
 #[tokio::test]
 async fn a_fork_during_a_recompute_batch_beside_a_project_redo_keeps_the_repair() -> Result<()> {
-    assert_every_range("batch-project", Publish::DuringBatch, true).await
+    assert_every_range(
+        "batch-project",
+        Publish::DuringBatch,
+        Beside::OperatorProjectRedo,
+    )
+    .await
 }
 
 #[tokio::test]
 async fn a_fork_after_the_last_recompute_progress_beside_a_project_redo_keeps_the_repair()
 -> Result<()> {
-    assert_every_range("progress-project", Publish::AfterProgress, true).await
+    assert_every_range(
+        "progress-project",
+        Publish::AfterProgress,
+        Beside::OperatorProjectRedo,
+    )
+    .await
+}
+
+/// The redo a killed process had begun would keep the Interpret redo from starting, and waits for
+/// it itself.
+#[tokio::test]
+async fn a_fork_during_a_recompute_beside_a_killed_required_project_redo_is_derived_again()
+-> Result<()> {
+    for (ordering, publish) in [
+        ("batch-killed", Publish::DuringBatch),
+        ("progress-killed", Publish::AfterProgress),
+    ] {
+        assert_every_range(ordering, publish, Beside::KilledRequiredProjectRedo).await?;
+    }
+    Ok(())
 }
 
 /// A rewind over a recomputation that a reorg has stamped leaves the merged range ending above the
 /// published head, where a rerun is refused. Only Live can fetch the missing block, so the stamp
-/// must let a supervisor start run it. Without a stamp the rewind itself is refused.
+/// must let a supervisor start run it. Without a stamp the rewind itself is refused. A stop during
+/// a capacity wait leaves a required Project redo beside it paused, and a kill leaves one begun.
 #[tokio::test]
 async fn a_rewind_over_an_interrupted_recompute_is_filled_by_live() -> Result<()> {
-    for (row, left_text) in [
-        ("stamped", "required downstream redo: an earlier reorg"),
+    let stamped = "required downstream redo: an earlier reorg";
+    for (row, left_text, project) in [
+        ("stamped", stamped, None),
         (
             "stamped-failed",
             "required downstream redo: an earlier reorg; last attempt failed: recompute interrupted",
+            None,
         ),
+        ("paused-project", stamped, Some((false, "paused"))),
+        ("killed-project", stamped, Some((true, "running"))),
     ] {
         let chain_id = format!("rewind-recompute-{row}");
         let chain_id = chain_id.as_str();
         let scratch = chain_settled_by_supervisor_start(chain_id).await?;
+        if let Some((killed, status)) = project {
+            leave_required_project_redo(&scratch, chain_id, killed).await?;
+            sqlx::query(
+                "UPDATE chain_phase_state SET phase_status = $2
+                 WHERE chain_id = $1 AND phase_name = 'project' AND redo_in_progress",
+            )
+            .bind(chain_id)
+            .bind(status)
+            .execute(scratch.pool())
+            .await?;
+        }
         let interpret = Arc::new(FunctionPhase {
             name: PhaseName::Interpret,
             handler: Arc::new(|_| Err(RunnerError::data_integrity("recompute interrupted"))),
