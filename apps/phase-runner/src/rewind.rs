@@ -4,27 +4,21 @@ use crate::{
     database::RunnerDatabase,
     error::{RunnerError, RunnerResult},
     heads::{BlockMarker, HeadMarkers, publish_heads},
-    phase::{BlockRange, PhaseName},
+    phase::{BlockRange, PhaseName, RunMode},
     phase_lock::PhaseLock,
-    redo_manifest_audit::pending_generation,
+    redo_manifest_attestation::{has_marker_prefix, token_to_attest},
     redo_stamp::{REQUIRED_REDO_PREFIX, owns_required_redo},
-    transitions::redo_rerun_instruction,
+    state::PhaseStatus,
+    transitions::{
+        PhaseStateRow, expected_content_hash, lock_chain_phase_state, redo_rerun_instruction,
+        row_for, stale_content_hash,
+    },
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RewindOutcome {
     pub previous: BlockMarker,
     pub ancestor: BlockMarker,
-}
-
-#[derive(sqlx::FromRow)]
-struct InterruptedRedoRow {
-    phase_name: String,
-    redo_mode: Option<String>,
-    redo_from_block_number: Option<i64>,
-    redo_to_block_number: Option<i64>,
-    end_after_rewind: Option<i64>,
-    last_error: Option<String>,
 }
 
 pub async fn rewind_to_ancestor(
@@ -180,7 +174,7 @@ async fn rewind_with_lock(
             safe.as_ref().expect("checked safe marker").number
         )));
     }
-    require_rewind_preserves_interrupted_redo(pool, chain_id, ancestor.number).await?;
+    require_recoverable_rewind(pool, chain_id, ancestor.number).await?;
     publish_heads(
         pool,
         chain_id,
@@ -194,113 +188,168 @@ async fn rewind_with_lock(
     Ok(RewindOutcome { previous, ancestor })
 }
 
-async fn require_rewind_preserves_interrupted_redo(
+/// Refuses a rewind that would leave a redo ending above the readable head with nothing to bring
+/// that end back. Only Live fetches rewound blocks again.
+async fn require_recoverable_rewind(
     pool: &PgPool,
     chain_id: &str,
     ancestor: i64,
 ) -> RunnerResult<()> {
-    // The rewind stamp widens an Interpret redo through Interpret's recorded head.
-    let rows: Vec<InterruptedRedoRow> = sqlx::query_as(
-        "SELECT phase_name, redo_mode, redo_from_block_number, redo_to_block_number,
-                CASE WHEN phase_name = 'interpret'
-                     THEN GREATEST(redo_to_block_number, current_block_number)
-                     ELSE redo_to_block_number END AS end_after_rewind,
-                last_error
-         FROM chain_phase_state
-         WHERE chain_id = $1 AND phase_name IN ('ingest', 'interpret') AND redo_in_progress
-         ORDER BY phase_name",
-    )
-    .bind(chain_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| {
-        RunnerError::database(
-            format!("failed to load retained redo before rewinding chain {chain_id}"),
-            error,
-        )
-    })?;
-    for row in rows {
-        let phase: PhaseName = row.phase_name.parse()?;
-        let owner = row.last_error.as_deref().unwrap_or_default();
+    let rows = load_phase_state(pool, chain_id).await?;
+    let ingest = row_for(&rows, PhaseName::Ingest)?;
+    let interpret = row_for(&rows, PhaseName::Interpret)?;
+    let project = row_for(&rows, PhaseName::Project)?;
+    let refused = |reason: String| {
+        Err(RunnerError::data_integrity(format!(
+            "cannot rewind chain {chain_id} to ancestor block {ancestor}: {reason}"
+        )))
+    };
+    if ingest.redo_in_progress {
         // Required Ingest work can recover its readable suffix through Live intake, whatever
-        // Interpret and Project hold. For a required Interpret redo, Live starts only while it is
-        // pending.
-        if phase == PhaseName::Ingest && owns_required_redo(owner) {
+        // Interpret and Project hold.
+        if ingest.last_error.as_deref().is_some_and(owns_required_redo) {
             return Ok(());
         }
-        if phase == PhaseName::Interpret && owner.starts_with(REQUIRED_REDO_PREFIX) {
-            continue;
-        }
-        let (Some(from), Some(to), Some(end_after_rewind)) = (
-            row.redo_from_block_number,
-            row.redo_to_block_number,
-            row.end_after_rewind,
-        ) else {
-            return Err(RunnerError::data_integrity(format!(
-                "retained {phase} redo for chain {chain_id} is missing its range before rewind"
-            )));
-        };
-        let range = BlockRange::new(from, to)?;
-        if end_after_rewind > ancestor {
-            let instruction =
-                redo_rerun_instruction(chain_id, phase, row.redo_mode.as_deref(), Some(range));
-            let token = if phase == PhaseName::Interpret {
-                pending_generation(pool, chain_id).await?
-            } else {
-                None
-            };
-            let attestation = token
-                .map(|token| format!(" and --attest-watch-set-coverage {token}"))
-                .unwrap_or_default();
-            return Err(RunnerError::data_integrity(format!(
-                "cannot rewind chain {chain_id} to ancestor block {ancestor}: interrupted {phase} \
-                 redo {from}..{to} would be left ending above the readable head; \
-                 {instruction}{attestation} to complete it before rewinding"
-            )));
+        let range = retained_range(chain_id, ingest)?;
+        if range.to > ancestor {
+            let command = redo_rerun_instruction(chain_id, PhaseName::Ingest, None, Some(range));
+            return refused(format!(
+                "interrupted ingest redo {}..{} would be left ending above the readable head; \
+                 {command} to complete it before rewinding",
+                range.from, range.to
+            ));
         }
     }
-    require_live_can_start_after_rewind(pool, chain_id, ancestor).await
-}
-
-/// The rewind leaves Interpret a required redo when it has read past the ancestor, and only Live
-/// fetches those blocks again. Live starts beside a completed Project or one with a pending
-/// required redo, and the rewind records that redo only on a Project that has reached the rewound
-/// blocks.
-async fn require_live_can_start_after_rewind(
-    pool: &PgPool,
-    chain_id: &str,
-    ancestor: i64,
-) -> RunnerResult<()> {
-    let stranded: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1
-             FROM chain_phase_state interpret
-             JOIN chain_phase_state project
-               ON project.chain_id = interpret.chain_id AND project.phase_name = 'project'
-             WHERE interpret.chain_id = $1 AND interpret.phase_name = 'interpret'
-               AND GREATEST(interpret.redo_to_block_number, interpret.current_block_number) > $2
-               AND project.phase_status <> 'completed' AND NOT project.redo_in_progress
-               AND COALESCE(project.current_block_number <= $2, true)
-         )",
-    )
-    .bind(chain_id)
-    .bind(ancestor)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| {
-        RunnerError::database(
-            format!("failed to load the Project state before rewinding chain {chain_id}"),
-            error,
-        )
-    })?;
-    if stranded {
-        return Err(RunnerError::data_integrity(format!(
-            "cannot rewind chain {chain_id} to ancestor block {ancestor}: Interpret has read past \
-             it, and Live cannot fetch the blocks above it again before Project has completed; \
-             let the runner complete Project, stop it, then rewind"
-        )));
+    // The rewind stamp widens an Interpret redo through Interpret's recorded head.
+    if interpret
+        .redo_to_block_number
+        .max(interpret.current_block_number)
+        <= Some(ancestor)
+    {
+        return Ok(());
+    }
+    let rerun = if interpret.redo_in_progress {
+        Some(interpret_rerun(pool, chain_id, &rows, interpret).await?)
+    } else {
+        None
+    };
+    // For a required Interpret redo, Live starts only while it is pending.
+    let pending = interpret
+        .last_error
+        .as_deref()
+        .is_some_and(|owner| owner.starts_with(REQUIRED_REDO_PREFIX));
+    if let Some(rerun) = rerun.as_ref().filter(|_| !pending) {
+        let range = retained_range(chain_id, interpret)?;
+        return refused(format!(
+            "interrupted interpret redo {}..{} would be left ending above the readable head{}",
+            range.from,
+            range.to,
+            match rerun {
+                InterpretRerun::Command { text, caution, .. } =>
+                    format!("; {text} to complete it before rewinding{caution}"),
+                InterpretRerun::Refused(reason) => format!(", and {reason}"),
+            }
+        ));
+    }
+    // Live starts beside a completed Project or one with a pending required redo, and the rewind
+    // records that redo only on a Project that has reached the rewound blocks.
+    if project.status()? != PhaseStatus::Completed
+        && !project.redo_in_progress
+        && project.current_block_number <= Some(ancestor)
+    {
+        let (first, caution) = match &rerun {
+            // The runner runs the pending redo itself, but it attests nothing.
+            Some(InterpretRerun::Command {
+                text,
+                attests: true,
+                caution,
+            }) => (format!("{text} first, then "), *caution),
+            _ => (String::new(), ""),
+        };
+        return refused(format!(
+            "Interpret has read past it, and Live cannot fetch the blocks above it again before \
+             Project has completed; {first}let the runner complete Project, after any redo that it \
+             asks for, stop it, then rewind{caution}"
+        ));
     }
     Ok(())
+}
+
+async fn load_phase_state(pool: &PgPool, chain_id: &str) -> RunnerResult<Vec<PhaseStateRow>> {
+    let failed = |error| {
+        RunnerError::database(
+            format!("failed to load the phases before rewinding chain {chain_id}"),
+            error,
+        )
+    };
+    let mut transaction = pool.begin().await.map_err(failed)?;
+    let rows = lock_chain_phase_state(&mut transaction, chain_id).await?;
+    transaction.rollback().await.map_err(failed)?;
+    Ok(rows)
+}
+
+fn retained_range(chain_id: &str, row: &PhaseStateRow) -> RunnerResult<BlockRange> {
+    row.requested_redo_range().ok_or_else(|| {
+        RunnerError::data_integrity(format!(
+            "retained {} redo for chain {chain_id} is missing its range before rewind",
+            row.phase_name
+        ))
+    })
+}
+
+/// How the runner would take a rerun of the Interpret redo recorded on its row now. A manifest
+/// sync or another binary since the redo began can ask for more than the redo began with.
+enum InterpretRerun {
+    Command {
+        text: String,
+        attests: bool,
+        caution: &'static str,
+    },
+    Refused(String),
+}
+
+async fn interpret_rerun(
+    pool: &PgPool,
+    chain_id: &str,
+    rows: &[PhaseStateRow],
+    interpret: &PhaseStateRow,
+) -> RunnerResult<InterpretRerun> {
+    let range = retained_range(chain_id, interpret)?;
+    let redo_mode = interpret.redo_mode.as_deref();
+    let text = redo_rerun_instruction(chain_id, PhaseName::Interpret, redo_mode, Some(range));
+    if redo_mode == Some("recompute_flags") {
+        let mode = RunMode::RecomputeFlags(range);
+        let Some(stale) = stale_content_hash(rows, PhaseName::Interpret, &mode)? else {
+            return Ok(InterpretRerun::Command {
+                text,
+                attests: false,
+                caution: "",
+            });
+        };
+        return Ok(InterpretRerun::Refused(format!(
+            "this binary refuses to resume that flag recomputation, because phase {} records {}",
+            stale.recorded_phase,
+            stale.recorded.as_deref().unwrap_or("no content hash")
+        )));
+    }
+    let recorded = interpret.input_content_hash.as_deref();
+    let caution = if recorded.is_some_and(has_marker_prefix) {
+        "; the manifest authority changed, so review the watch-set coverage before attesting it; \
+         if that range is refused, the refusal names the full range to redo"
+    } else if recorded != Some(expected_content_hash(PhaseName::Interpret)) {
+        "; if that range is refused, the refusal names the full range to redo"
+    } else {
+        ""
+    };
+    let token = token_to_attest(pool, chain_id, recorded).await?;
+    Ok(InterpretRerun::Command {
+        attests: token.is_some(),
+        text: match token {
+            Some(token) => format!("{text} and --attest-watch-set-coverage {token}"),
+            None => text,
+        },
+        caution,
+    })
 }
 
 fn paired_marker(

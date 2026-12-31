@@ -401,7 +401,7 @@ fn is_required_downstream_redo(row: &PhaseStateRow) -> bool {
 /// The first phase row this start needs at its expected content hash that records another, if
 /// any. An Interpret row is checked before a Project row, so a stale Project row is reported only
 /// while Interpret is current.
-fn stale_content_hash(
+pub(crate) fn stale_content_hash(
     rows: &[PhaseStateRow],
     phase: PhaseName,
     mode: &RunMode,

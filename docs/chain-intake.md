@@ -774,21 +774,35 @@ command could finish it:
   refuses to start beside it.
 
 The refusal leaves heads, lineage, cursors, and redo state unchanged and reports
-the ancestor, retained range, and redo command. The command names the
-invalidation token when the redo was begun with `--attest-watch-set-coverage`.
-Complete that redo with the configured sources before retrying the rewind; an
-interrupted one resumes from its retained checkpoint. This check does not depend
-on whether a checkpoint has already been saved or on the phase's lifecycle
-status. It does not repair state stranded by an earlier rewind. It does not cover
-an unfinished Project redo. A Verify redo needs no check. It ends at or below a
-finalized block, and a rewind below the safe block is refused.
+the ancestor, retained range, and redo command. Complete that redo with the
+configured sources before retrying the rewind. It resumes from its retained
+checkpoint, unless a manifest change or another binary makes it start over. This
+check does not depend on whether a checkpoint has already been saved or on the
+phase's lifecycle status. It does not repair state stranded by an earlier rewind.
+It does not cover an unfinished Project redo. A Verify redo needs no check. It
+ends at or below a finalized block, and a rewind below the safe block is refused.
+
+For an Interpret redo the refusal says what the runner asks of that redo now:
+
+- The command names the invalidation token when the redo has to attest one. That
+  is the token of a recorded manifest-authority marker, or else the one the redo
+  was begun with. A marker needs a review of the watch plan first, as above.
+- After a manifest change or a change of the interpreter content hash, the runner
+  can refuse the retained range as too short. It then names the full range.
+- After either change, or a change of the projection content hash, the runner
+  refuses to resume a flag recomputation. The rewind then names no command. No
+  redo and no supervised run of that binary gets past such a recomputation, with
+  or without a rewind.
 
 A rewind below a block that Interpret has read leaves Interpret a required redo,
 and only Live fetches the blocks of that redo again. Live starts after Project
 has completed, or beside a pending required Project redo. The rewind records such
 a redo only on a Project that has reached the rewound blocks. So the rewind is
 also refused while Project has not completed and stands at or below the ancestor,
-as before Project's first run. Let the runner complete Project first.
+as before Project's first run. Let the runner complete Project first. It can stop
+before that and ask for a redo, as after a manifest change. Finish that redo, and
+start the runner again. When the required Interpret redo already on record has to
+attest a token, the rewind prints its command ahead of that.
 
 The rewind is accepted while a required Interpret redo is pending, unless Project
 keeps Live from starting in that way. It is accepted while a required Ingest redo

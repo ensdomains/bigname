@@ -136,44 +136,74 @@ async fn rewind_waits_for_an_interrupted_operator_interpret_redo() -> Result<()>
     scratch.cleanup().await
 }
 
-/// Resuming an audited redo takes the invalidation token it was begun with.
-#[tokio::test]
-async fn rewind_waits_for_an_interrupted_audited_interpret_redo() -> Result<()> {
-    let (scratch, fixture, chain) = ready("rewind_audited_interpret_redo").await?;
-    let configured = live_chain(&chain, &fixture.endpoint)?;
-    let token = "rewind-audited-generation";
+/// What a manifest sync leaves on the phases that have derived something.
+async fn record_marker(scratch: &ScratchDatabase, chain: &str, token: &str) -> Result<()> {
     sqlx::query(
         "UPDATE chain_phase_state SET input_content_hash = $2
-         WHERE chain_id = $1 AND phase_name = 'interpret'",
+         WHERE chain_id = $1 AND phase_name IN ('interpret', 'project')
+           AND input_content_hash IS NOT NULL",
     )
-    .bind(&chain)
+    .bind(chain)
     .bind(manifest_authority_marker(token))
     .execute(scratch.pool())
     .await?;
-    let redo = (
-        RedoPhase::Phase(PhaseName::Interpret),
-        BlockRange::new(0, HEAD)?,
-    );
-    runner_with_interpret_phase(&scratch, "audited", Arc::new(FailingInterpretPhase))?
-        .with_watch_set_coverage_attestation(&chain, token)
-        .redo(&configured, redo.0, redo.1, CancellationToken::new())
-        .await
-        .expect_err("the fixture must leave the redo unfinished");
+    Ok(())
+}
 
-    refused_until_finished(
-        &scratch,
-        &chain,
-        &configured,
-        1,
-        redo,
-        "--phase interpret --from-block 0 --to-block 3` with the chain's configured sources as \
-         --source options and --attest-watch-set-coverage rewind-audited-generation",
-        Some(token),
-    )
-    .await?;
-    supervised_run_recovers(&scratch, &chain, &configured).await?;
-    fixture.server.abort();
-    scratch.cleanup().await
+/// The runner takes the token of a recorded marker, or else the one the redo was begun with.
+#[tokio::test]
+async fn rewind_names_the_token_that_an_interrupted_interpret_redo_needs() -> Result<()> {
+    for (label, begun_with, recorded_since) in [
+        ("rewind_audited", Some("first-token"), None),
+        (
+            "rewind_audited_twice",
+            Some("first-token"),
+            Some("later-token"),
+        ),
+        ("rewind_audited_since", None, Some("later-token")),
+    ] {
+        let (scratch, fixture, chain) = ready(label).await?;
+        let configured = live_chain(&chain, &fixture.endpoint)?;
+        let redo = (
+            RedoPhase::Phase(PhaseName::Interpret),
+            BlockRange::new(0, HEAD)?,
+        );
+        let mut runner =
+            runner_with_interpret_phase(&scratch, "audited", Arc::new(FailingInterpretPhase))?;
+        if let Some(token) = begun_with {
+            record_marker(&scratch, &chain, token).await?;
+            runner = runner.with_watch_set_coverage_attestation(&chain, token);
+        }
+        runner
+            .redo(&configured, redo.0, redo.1, CancellationToken::new())
+            .await
+            .expect_err("the fixture must leave the redo unfinished");
+        let mut caution = "";
+        if let Some(token) = recorded_since {
+            record_marker(&scratch, &chain, token).await?;
+            caution = "; the manifest authority changed, so review the watch-set coverage";
+        }
+
+        let token = recorded_since.or(begun_with).context("one is set")?;
+        refused_until_finished(
+            &scratch,
+            &chain,
+            &configured,
+            1,
+            redo,
+            &format!(
+                "--phase interpret --from-block 0 --to-block 3` with the chain's configured \
+                 sources as --source options and --attest-watch-set-coverage {token} to complete \
+                 it before rewinding{caution}"
+            ),
+            Some(token),
+        )
+        .await?;
+        supervised_run_recovers(&scratch, &chain, &configured).await?;
+        fixture.server.abort();
+        scratch.cleanup().await?;
+    }
+    Ok(())
 }
 
 /// The recomputation ends below the ancestor, but the rewind stamp would widen it through the
@@ -199,6 +229,47 @@ async fn rewind_waits_for_an_interrupted_recompute_below_the_ancestor() -> Resul
     )
     .await?;
     supervised_run_recovers(&scratch, &chain, &configured).await?;
+    fixture.server.abort();
+    scratch.cleanup().await
+}
+
+#[tokio::test]
+async fn rewind_names_no_command_for_a_recompute_that_cannot_resume() -> Result<()> {
+    let (scratch, fixture, chain) = ready("rewind_cut_off_recompute").await?;
+    let configured = live_chain(&chain, &fixture.endpoint)?;
+    let range = BlockRange::new(0, 1)?;
+    runner_with_interpret_phase(&scratch, "recompute", Arc::new(FailingInterpretPhase))?
+        .redo(
+            &configured,
+            RedoPhase::RecomputeFlags,
+            range,
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("the fixture must leave the recomputation unfinished");
+    record_marker(&scratch, &chain, "later-token").await?;
+    let before = rewind_snapshot(scratch.pool(), &chain).await?;
+
+    let refused = rewind(&scratch, &chain, 1)
+        .await
+        .expect_err("the rewind must not leave the recomputation ending above the head")
+        .to_string();
+    assert!(
+        refused.contains("refuses to resume that flag recomputation, because phase interpret"),
+        "{refused}"
+    );
+    assert!(!refused.contains("rerun"), "{refused}");
+    assert_eq!(rewind_snapshot(scratch.pool(), &chain).await?, before);
+    let resumed = loopback_runner(&scratch, "rewind-cut-off-recompute")?
+        .redo(
+            &configured,
+            RedoPhase::RecomputeFlags,
+            range,
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("the runner refuses it for the marker");
+    assert_eq!(resumed.kind(), ErrorKind::ContentHashMismatch);
     fixture.server.abort();
     scratch.cleanup().await
 }
@@ -269,7 +340,8 @@ async fn project_stopped_at(
          SET phase_status = $2, current_block_number = $3, current_block_hash = $4,
              last_error = CASE WHEN $2 = 'failed' THEN 'stopped before completion' END,
              started_at = CASE WHEN $2 <> 'idle' THEN started_at END,
-             finished_at = CASE WHEN $2 <> 'idle' THEN finished_at END
+             finished_at = CASE WHEN $2 <> 'idle' THEN finished_at END,
+             input_content_hash = CASE WHEN $2 <> 'idle' THEN input_content_hash END
          WHERE chain_id = $1 AND phase_name = 'project'",
     )
     .bind(&chain)
@@ -279,16 +351,25 @@ async fn project_stopped_at(
     .execute(scratch.pool())
     .await?;
     if pending_interpret_redo {
-        loopback_runner(&scratch, "rewind-pending-interpret")?
-            .redo(
-                &configured,
-                RedoPhase::Phase(PhaseName::Ingest),
-                BlockRange::new(2, HEAD)?,
-                CancellationToken::new(),
-            )
-            .await?;
+        leave_required_interpret_redo(&scratch, &configured, 2).await?;
     }
     Ok((scratch, fixture, chain, configured))
+}
+
+async fn leave_required_interpret_redo(
+    scratch: &ScratchDatabase,
+    configured: &ChainConfig,
+    from: i64,
+) -> Result<()> {
+    loopback_runner(scratch, "rewind-pending-interpret")?
+        .redo(
+            configured,
+            RedoPhase::Phase(PhaseName::Ingest),
+            BlockRange::new(from, HEAD)?,
+            CancellationToken::new(),
+        )
+        .await?;
+    Ok(())
 }
 
 /// For a required Ingest redo Live starts ahead of Project, so the blocks come back even before
@@ -360,6 +441,47 @@ async fn rewind_waits_for_a_project_that_would_keep_live_from_starting() -> Resu
         scratch.cleanup().await?;
     }
     Ok(())
+}
+
+/// The runner attests nothing, so it stops at such a required redo before it reaches Project.
+#[tokio::test]
+async fn rewind_names_an_audited_required_redo_ahead_of_project() -> Result<()> {
+    let token = "first-token";
+    let (scratch, fixture, chain, configured) =
+        project_stopped_at("rewind_audited_required", "idle", None, false).await?;
+    record_marker(&scratch, &chain, token).await?;
+    leave_required_interpret_redo(&scratch, &configured, 0).await?;
+    let interpret = RedoPhase::Phase(PhaseName::Interpret);
+    let range = BlockRange::new(0, HEAD)?;
+    runner_with_interpret_phase(&scratch, "audited", Arc::new(FailingInterpretPhase))?
+        .with_watch_set_coverage_attestation(&chain, token)
+        .redo(&configured, interpret, range, CancellationToken::new())
+        .await
+        .expect_err("the fixture must fail the required redo");
+
+    let refused = rewind(&scratch, &chain, 1)
+        .await
+        .expect_err("the rewind must not leave blocks that Live cannot fetch again")
+        .to_string();
+    assert!(
+        refused.contains(
+            "--from-block 0 --to-block 3` with the chain's configured sources as --source options \
+             and --attest-watch-set-coverage first-token first, then let the runner complete Project"
+        ),
+        "{refused}"
+    );
+    supervised_run_recovers(&scratch, &chain, &configured)
+        .await
+        .expect_err("the runner alone stops at the redo that has to be attested");
+    loopback_runner(&scratch, "rewind-audited-required")?
+        .with_watch_set_coverage_attestation(&chain, token)
+        .redo(&configured, interpret, range, CancellationToken::new())
+        .await?;
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    rewind(&scratch, &chain, 1).await?;
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    fixture.server.abort();
+    scratch.cleanup().await
 }
 
 #[tokio::test]
