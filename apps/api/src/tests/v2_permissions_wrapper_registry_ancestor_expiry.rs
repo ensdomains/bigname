@@ -97,7 +97,7 @@ fn of_registration(page: &Value, registration: Uuid) -> usize {
 /// The registry checks only the entry's own expiry before it honours the owner's, the
 /// operators' and the root holders' roles.
 /// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L352-L354 @ ens_v2_sepolia_20261207@2d1a5f27)
-/// (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L622-L636 @ ens_v2_sepolia_20261001@07e55a05)
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L634-L648 @ ens_v2_sepolia_20261207@2d1a5f27)
 #[tokio::test]
 async fn a_live_registration_keeps_its_permissions_when_an_ancestor_expires() -> Result<()> {
     let database = setup(&nested_logs()).await?;

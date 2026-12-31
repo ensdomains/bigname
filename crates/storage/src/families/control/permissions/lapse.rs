@@ -5,7 +5,7 @@
 //! entry's own expiry, whatever happens to the name above it, so a path-expiry release drops the
 //! rows of a resource only while its F16 entry is not a registered, unexpired one.
 //! (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L352-L354 @ ens_v2_sepolia_20261207@2d1a5f27)
-//! (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L657-L668 @ ens_v2_sepolia_20261001@07e55a05)
+//! (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L669-L680 @ ens_v2_sepolia_20261207@2d1a5f27)
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result};

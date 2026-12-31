@@ -238,7 +238,7 @@ lists all of their rows. An `address` read lists the direct rows and the rows of
 the token owner's operators. It lists a role held on the registry's root as a
 row of the root resource, never of the child. The name itself is released, so a
 `name` read selects no registration until the ancestor is renewed.
-(upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L657-L668 @ ens_v2_sepolia_20261001@07e55a05)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L669-L680 @ ens_v2_sepolia_20261207@2d1a5f27)
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L350-L352 @ ens_v2_sepolia_20261001@07e55a05)
 
 A read bound to one ENSv2 registration by `name` or `registration_id` also
