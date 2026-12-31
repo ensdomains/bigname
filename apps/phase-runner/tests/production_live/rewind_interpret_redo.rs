@@ -82,7 +82,8 @@ async fn interrupt_required_redo(
     interpret: Arc<dyn Phase>,
 ) -> Result<std::result::Result<phase_runner::error::RunnerResult<()>, tokio::task::JoinError>> {
     rewind(scratch, chain, 2).await?;
-    let engine = Arc::new(Engine::new(scratch.pool().clone()));
+    let database = scratch.separate_runner().await?;
+    let engine = Arc::new(Engine::new(database.pool().clone()));
     let phases = PhaseSet::with_ingest_interpret_project_and_live(
         Arc::new(IngestPhase::with_engine(Arc::clone(&engine))),
         interpret,
@@ -91,7 +92,7 @@ async fn interrupt_required_redo(
         Arc::new(LivePhase::with_engine(engine)),
     )?;
     let runner = PhaseRunner::new(
-        scratch.runner(),
+        database,
         phases,
         CapacityGuard::system(CapacityConfig::default()),
         "rewind-interrupted-required-redo",
@@ -106,6 +107,37 @@ async fn interrupt_required_redo(
         .execute(scratch.pool())
         .await?;
     Ok(ended)
+}
+
+/// Runs a redo in a process that dies in Interpret.
+async fn kill_in_interpret(
+    scratch: &ScratchDatabase,
+    configured: &ChainConfig,
+    (selection, range): (RedoPhase, BlockRange),
+) -> Result<()> {
+    let phases = PhaseSet::with_ingest_interpret_project_and_live(
+        Arc::new(LoopbackPhase::new(PhaseName::Ingest)),
+        Arc::new(PanickingInterpretPhase),
+        Arc::new(LoopbackPhase::new(PhaseName::Project)),
+        Arc::new(LoopbackPhase::new(PhaseName::Verify)),
+        Arc::new(LoopbackPhase::new(PhaseName::Live)),
+    )?;
+    let runner = PhaseRunner::new(
+        scratch.separate_runner().await?,
+        phases,
+        CapacityGuard::system(CapacityConfig::default()),
+        "killed",
+        fast_timing(),
+    )?;
+    let configured = configured.clone();
+    tokio::spawn(async move {
+        runner
+            .redo(&configured, selection, range, CancellationToken::new())
+            .await
+    })
+    .await
+    .expect_err("the fixture must die inside the redo");
+    Ok(())
 }
 
 #[tokio::test]
@@ -233,11 +265,40 @@ async fn rewind_waits_for_an_interrupted_recompute_below_the_ancestor() -> Resul
     scratch.cleanup().await
 }
 
+/// A manifest change asks for blocks 2 and 3 again, and their Ingest redo stamps a required redo
+/// onto the interrupted recomputation.
+async fn stamp_the_recompute(
+    scratch: &ScratchDatabase,
+    chain: &str,
+    configured: &ChainConfig,
+) -> Result<()> {
+    let mut transaction = scratch.pool().begin().await?;
+    bigname_manifests::install_required_ingest(
+        &mut transaction,
+        chain,
+        2,
+        bigname_manifests::RequiredIngestCause::ManifestWatchWidening,
+    )
+    .await?;
+    transaction.commit().await?;
+    leave_required_interpret_redo(scratch, configured, 2).await
+}
+
 #[tokio::test]
 async fn rewind_names_no_command_for_a_recompute_that_cannot_resume() -> Result<()> {
-    let (scratch, fixture, chain) = ready("rewind_cut_off_recompute").await?;
+    recompute_that_cannot_resume("rewind_cut_off_recompute", false).await
+}
+
+/// Its required redo is pending, but Live would only fill blocks for a redo that nothing finishes.
+#[tokio::test]
+async fn rewind_names_no_command_for_a_stamped_recompute_that_cannot_resume() -> Result<()> {
+    recompute_that_cannot_resume("rewind_cut_off_stamped_recompute", true).await
+}
+
+async fn recompute_that_cannot_resume(label: &str, stamped: bool) -> Result<()> {
+    let (scratch, fixture, chain) = ready(label).await?;
     let configured = live_chain(&chain, &fixture.endpoint)?;
-    let range = BlockRange::new(0, 1)?;
+    let mut range = BlockRange::new(0, 1)?;
     runner_with_interpret_phase(&scratch, "recompute", Arc::new(FailingInterpretPhase))?
         .redo(
             &configured,
@@ -247,6 +308,10 @@ async fn rewind_names_no_command_for_a_recompute_that_cannot_resume() -> Result<
         )
         .await
         .expect_err("the fixture must leave the recomputation unfinished");
+    if stamped {
+        stamp_the_recompute(&scratch, &chain, &configured).await?;
+        range = BlockRange::new(0, HEAD)?;
+    }
     record_marker(&scratch, &chain, "later-token").await?;
     let before = rewind_snapshot(scratch.pool(), &chain).await?;
 
@@ -515,16 +580,7 @@ async fn rewind_sends_a_failed_ingest_check_to_the_runner_first() -> Result<()> 
         RedoPhase::Phase(PhaseName::Interpret),
         BlockRange::new(1, HEAD)?,
     );
-    let runner =
-        runner_with_interpret_phase(&scratch, "killed", Arc::new(PanickingInterpretPhase))?;
-    let redo_chain = configured.clone();
-    tokio::spawn(async move {
-        runner
-            .redo(&redo_chain, redo.0, redo.1, CancellationToken::new())
-            .await
-    })
-    .await
-    .expect_err("the fixture must die inside the redo");
+    kill_in_interpret(&scratch, &configured, redo).await?;
     start_with_another_source(&scratch, &chain, &configured).await?;
 
     let refused = rewind(&scratch, &chain, 1)
@@ -583,6 +639,57 @@ async fn rewind_leaves_a_required_redo_beside_a_failed_ingest_check_to_the_runne
         "{refused}"
     );
     supervised_run_recovers(&scratch, &chain, &configured).await?;
+    rewind(&scratch, &chain, 1).await?;
+    supervised_run_recovers(&scratch, &chain, &configured).await?;
+    fixture.server.abort();
+    scratch.cleanup().await
+}
+
+/// The runner does not rerun a flag recomputation, although a required redo was stamped onto it.
+#[tokio::test]
+async fn rewind_names_a_stamped_recompute_beside_a_failed_ingest_check() -> Result<()> {
+    let (scratch, fixture, chain) = ready("rewind_failed_check_recompute").await?;
+    let configured = live_chain(&chain, &fixture.endpoint)?;
+    runner_with_interpret_phase(&scratch, "recompute", Arc::new(FailingInterpretPhase))?
+        .redo(
+            &configured,
+            RedoPhase::RecomputeFlags,
+            BlockRange::new(0, 1)?,
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("the fixture must leave the recomputation unfinished");
+    stamp_the_recompute(&scratch, &chain, &configured).await?;
+    let stamped = BlockRange::new(0, HEAD)?;
+    kill_in_interpret(&scratch, &configured, (RedoPhase::RecomputeFlags, stamped)).await?;
+    start_with_another_source(&scratch, &chain, &configured).await?;
+
+    let refused = rewind(&scratch, &chain, 1)
+        .await
+        .expect_err("the rewind must not leave the recomputation ending above the head")
+        .to_string();
+    assert!(
+        refused.contains(&format!(
+            "let the runner complete Ingest, then rerun `phase-runner redo --chain {chain} \
+             --phase recompute-flags --from-block 0 --to-block 3`"
+        )),
+        "{refused}"
+    );
+    let stopped = supervised_run_recovers(&scratch, &chain, &configured)
+        .await
+        .expect_err("the runner stops at the recomputation");
+    assert!(
+        format!("{stopped:#}").contains("--phase recompute-flags"),
+        "{stopped:#}"
+    );
+    loopback_runner(&scratch, "rewind-failed-check-recompute")?
+        .redo(
+            &configured,
+            RedoPhase::RecomputeFlags,
+            stamped,
+            CancellationToken::new(),
+        )
+        .await?;
     rewind(&scratch, &chain, 1).await?;
     supervised_run_recovers(&scratch, &chain, &configured).await?;
     fixture.server.abort();
@@ -707,6 +814,50 @@ async fn rewind_names_an_interrupted_ingest_redo_first() -> Result<()> {
     supervised_run_recovers(&scratch, &chain, &configured).await?;
     fixture.server.abort();
     scratch.cleanup().await
+}
+
+/// A stop during a capacity wait leaves the Project redo that the runner runs itself paused, and a
+/// kill leaves it begun. Live has to start beside both.
+#[tokio::test]
+async fn rewind_recovers_beside_a_required_project_redo_that_a_process_left() -> Result<()> {
+    for (label, status, owner) in [
+        (
+            "rewind_paused_project",
+            "paused",
+            "required downstream redo: an earlier reorg",
+        ),
+        (
+            "rewind_killed_project",
+            "running",
+            "required downstream redo active: an earlier reorg",
+        ),
+    ] {
+        let (scratch, fixture, chain) = ready(label).await?;
+        let configured = live_chain(&chain, &fixture.endpoint)?;
+        leave_required_interpret_redo(&scratch, &configured, 2).await?;
+        sqlx::query(
+            "UPDATE chain_phase_state
+             SET phase_status = $2, redo_in_progress = true, redo_mode = 'redo',
+                 redo_attempt_generation = 1, redo_previous_phase_status = 'completed',
+                 redo_previous_started_at = started_at, redo_previous_finished_at = finished_at,
+                 redo_from_block_number = 2, redo_to_block_number = $3,
+                 redo_requested_from_block_number = 2, redo_requested_to_block_number = $3,
+                 last_error = $4, started_at = now(), finished_at = NULL
+             WHERE chain_id = $1 AND phase_name = 'project'",
+        )
+        .bind(&chain)
+        .bind(status)
+        .bind(HEAD)
+        .bind(owner)
+        .execute(scratch.pool())
+        .await?;
+
+        rewind(&scratch, &chain, 1).await?;
+        supervised_run_recovers(&scratch, &chain, &configured).await?;
+        fixture.server.abort();
+        scratch.cleanup().await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]

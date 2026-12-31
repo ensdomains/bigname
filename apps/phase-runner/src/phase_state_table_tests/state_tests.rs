@@ -181,6 +181,12 @@ fn named_states() -> Vec<(Case, State)> {
             State::RecomputeRedo,
         ),
         (
+            case("recompute-stamped", PhaseName::Interpret, |chain, phase| {
+                redo(completed(chain, phase), "recompute_flags", Some(PENDING))
+            }),
+            State::RecomputeRedo,
+        ),
+        (
             case(
                 "project-request-inside",
                 PhaseName::Project,
@@ -513,11 +519,6 @@ fn accepted_unreachable() -> Vec<Case> {
             "active-text-on-normal-failure",
             PhaseName::Interpret,
             |chain, phase| failed(chain, phase).set("last_error", json!(ACTIVE)),
-        ),
-        case(
-            "recompute-owned-as-required",
-            PhaseName::Interpret,
-            |chain, phase| redo(completed(chain, phase), "recompute_flags", Some(PENDING)),
         ),
         case("redo-generation-zero", PhaseName::Verify, |chain, phase| {
             operator_redo(chain, phase).set("redo_attempt_generation", json!(0))

@@ -35,6 +35,12 @@ impl ScratchDatabase {
         self.runner.clone()
     }
 
+    /// The database of a runner that a test kills. Its connections die with it, where a shared pool
+    /// would hand them on in the middle of a transaction.
+    pub async fn separate_runner(&self) -> Result<RunnerDatabase> {
+        Ok(RunnerDatabase::connect_with_options(self.writer_connect_options(), 10).await?)
+    }
+
     pub fn pool(&self) -> &sqlx::PgPool {
         self.runner.pool()
     }

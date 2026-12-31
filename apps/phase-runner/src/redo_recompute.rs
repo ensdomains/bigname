@@ -22,33 +22,60 @@ pub(crate) async fn stamp_transitions_and_load_ranges(
     transaction: &mut Transaction<'_, Postgres>,
     chain_id: &str,
     summary: Option<bigname_interpret::RecomputeSummary>,
+    required: Option<BlockRange>,
 ) -> RunnerResult<Vec<(String, i64, i64)>> {
     let Some(summary) = summary else {
         return Ok(Vec::new());
     };
-    let Some(from) = summary.earliest_transition_block() else {
+    let transition = summary.earliest_transition_block();
+    if transition.is_none() && required.is_none() {
         return Ok(Vec::new());
-    };
-    let transition_range = BlockRange { from, to: i64::MAX };
-    for phase in [PhaseName::Interpret, PhaseName::Project] {
-        crate::redo_stamp::stamp_required_in_transaction(
+    }
+    let mut stamped = Vec::new();
+    if let Some(range) = required
+        && crate::redo_stamp::stamp_unclipped_in_transaction(
             transaction,
             chain_id,
-            phase,
-            transition_range,
-            "recompute-flags found a visibility-class transition",
+            PhaseName::Interpret,
+            range,
+            "blocks stamped while recompute-flags was in progress",
         )
-        .await?;
+        .await?
+    {
+        stamped.push(PhaseName::Interpret.as_str());
     }
+    if let Some(from) = transition {
+        for phase in [PhaseName::Interpret, PhaseName::Project] {
+            if crate::redo_stamp::stamp_required_in_transaction(
+                transaction,
+                chain_id,
+                phase,
+                BlockRange { from, to: i64::MAX },
+                "recompute-flags found a visibility-class transition",
+            )
+            .await?
+            {
+                stamped.push(phase.as_str());
+            }
+        }
+    }
+    // The recomputation holds Project's lock too, and an operator may run the Interpret redo next.
+    crate::redo_stamp::return_to_pending(transaction, chain_id, PhaseName::Project)
+        .await
+        .map_err(|error| {
+            RunnerError::database(
+                format!("failed to return the Project redo of chain {chain_id} to pending"),
+                error,
+            )
+        })?;
     sqlx::query_as(
         "SELECT phase_name, redo_from_block_number, redo_to_block_number
          FROM chain_phase_state
-         WHERE chain_id = $1
-           AND phase_name IN ('interpret', 'project')
-           AND redo_in_progress
+         WHERE chain_id = $1 AND phase_name = ANY($2)
          ORDER BY phase_name",
     )
     .bind(chain_id)
+    .bind(stamped)
     .fetch_all(&mut **transaction)
     .await
     .map_err(|error| {

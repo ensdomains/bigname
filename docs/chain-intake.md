@@ -781,8 +781,10 @@ configured sources before retrying the rewind. It resumes from its retained
 checkpoint, unless a manifest change or another binary makes it start over. This
 check does not depend on whether a checkpoint has already been saved or on the
 phase's lifecycle status. It does not repair state stranded by an earlier rewind.
-It does not cover an unfinished Project redo. A Verify redo needs no check. It
-ends at or below a finalized block, and a rewind below the safe block is refused.
+It does not cover an unfinished operator Project redo. A required one that a
+process left begun or paused does not keep Live from starting after the rewind. A
+Verify redo needs no check. It ends at or below a finalized block, and a rewind
+below the safe block is refused.
 
 For an Interpret redo the refusal says what the runner asks of that redo now:
 
@@ -814,12 +816,14 @@ redo starts only beside a completed Ingest, so these two come ahead of it:
 - A completed Ingest that is recorded as failed, as after a start with another
   source list. Start the runner with the right one, and it checks Ingest again.
   It then finishes a required Interpret redo itself, so the rewind names no
-  command for one unless it has to attest a token. It stops at an operator's redo.
+  command for one unless it has to attest a token. It stops at an operator's redo
+  and at a flag recomputation, also at one that carries a required redo.
 
 The rewind is accepted while a required Interpret redo is pending, unless Project
-keeps Live from starting in that way. It is accepted while a required Ingest redo
-is in progress, whatever Interpret and Project hold. Live intake brings the ends
-of both back.
+keeps Live from starting in that way, or the redo is recorded on a flag
+recomputation that the runner refuses to resume. It is accepted while a required
+Ingest redo is in progress, whatever Interpret and Project hold. Live intake
+brings the ends of both back.
 
 The rewind does not write raw facts or normalized events. An uncompleted
 required Ingest redo remains stamped if its end moves above the readable head.

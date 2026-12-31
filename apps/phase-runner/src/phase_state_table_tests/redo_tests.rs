@@ -1,6 +1,6 @@
-//! `docs/phase-state.md` § Transitions, an explicit redo's life: begin (`redo_state.rs:211`),
+//! `docs/phase-state.md` § Transitions, an explicit redo's life: begin (`redo_state.rs:212`),
 //! progress (`state_persistence.rs:168`), failure (`redo_failure.rs:20`), the widened completion
-//! (`redo_completion.rs:137`), finish (`redo_state.rs:494`) and the supersede of a Project redo
+//! (`redo_completion.rs:140`), finish (`redo_state.rs:467`) and the supersede of a Project redo
 //! (`redo_supersede.rs:97`).
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
@@ -550,7 +550,10 @@ async fn widened_completion_clears_progress_and_returns_required_work_to_pending
     )
     .await?;
     transaction.commit().await?;
-    ensure!(matches!(coverage, CompletionCoverage::Exact));
+    ensure!(matches!(
+        coverage,
+        CompletionCoverage::Exact { required: false }
+    ));
     expect_unchanged(&before, &read(pool, chain, interpret).await?)?;
     for (chain, row) in [
         (
@@ -587,7 +590,7 @@ async fn supersede_restores_a_project_redo_like_a_finish() -> Result<()> {
     let project = PhaseName::Project;
 
     // The restore keeps the saved finish time where a finish of a completed row writes now
-    // (`redo_state.rs:526`), and keeps the cursor and content hash a finish rewrites.
+    // (`redo_state.rs:499`), and keeps the cursor and content hash a finish rewrites.
     for (chain, row, status, error) in [
         (
             "supersede-completed",
@@ -764,6 +767,109 @@ async fn seed_interpret_inputs(pool: &PgPool, chain: &str, through: i64) -> Resu
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// An Interpret redo that stopped at a label whose flag is stale asks for a flag recomputation,
+/// which takes it over as required work. Every other unfinished redo stays, and so does one that
+/// reaches outside the recomputation.
+#[tokio::test]
+async fn a_recompute_takes_over_the_interpret_redo_that_asks_for_it() -> Result<()> {
+    let scratch = Scratch::create("phase_state_recompute_takes_over").await?;
+    let (pool, store) = (scratch.pool(), scratch.store());
+    let interpret = PhaseName::Interpret;
+    let asks = bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON;
+    let stopped = |row: Row, owner: &str| row.set("last_error", json!(format!("{owner}{asks}")));
+    let narrow = BlockRange { from: 20, to: 90 };
+    let pending = format!("{PENDING}; last attempt failed: ");
+    let active = format!("{ACTIVE}; last attempt failed: ");
+    let taken_over = crate::redo_stamp::REQUIRED_REDO_ACTIVE_PREFIX;
+    for (chain, row, range_begun, taken) in [
+        (
+            "take-pending",
+            stopped(required_pending("take-pending", interpret), &pending),
+            RANGE,
+            Some(format!("{active}{asks}")),
+        ),
+        (
+            "take-active",
+            stopped(required_active("take-active", interpret), &active),
+            RANGE,
+            Some(format!("{active}{asks}")),
+        ),
+        (
+            "take-operator",
+            stopped(operator_redo("take-operator", interpret), ""),
+            RANGE,
+            Some(format!("{taken_over}{asks}")),
+        ),
+        (
+            "take-narrow",
+            stopped(required_pending("take-narrow", interpret), &pending),
+            narrow,
+            None,
+        ),
+        (
+            "keep-pending",
+            required_pending("keep-pending", interpret),
+            RANGE,
+            None,
+        ),
+        (
+            "keep-operator",
+            operator_redo("keep-operator", interpret),
+            RANGE,
+            None,
+        ),
+    ] {
+        let rows = [
+            completed(chain, PhaseName::Ingest),
+            with_redo_progress(row),
+            completed(chain, PhaseName::Project),
+        ];
+        seed(pool, chain, &rows).await?;
+        sqlx::query(
+            "INSERT INTO manifest_authority_attestations (
+                 chain_id, phase_name, generation_token, authority_fingerprint,
+                 redo_from_block_number, redo_to_block_number, attested_by, attested_at)
+             SELECT chain_id, phase_name, 'token', repeat('a', 64), redo_from_block_number,
+                    redo_to_block_number, 'phase-state-table', started_at
+             FROM chain_phase_state WHERE chain_id = $1 AND phase_name = 'interpret'",
+        )
+        .bind(chain)
+        .execute(pool)
+        .await?;
+        let before = read(pool, chain, interpret).await?;
+        let begun = store
+            .begin_redo(
+                chain,
+                interpret,
+                &RunMode::RecomputeFlags(range_begun),
+                &[],
+                None,
+                "phase-state-table",
+                false,
+            )
+            .await;
+        let after = read(pool, chain, interpret).await?;
+        let Some(owner) = taken else {
+            refusal(begun, chain)?;
+            expect_unchanged(&before, &after)?;
+            continue;
+        };
+        begun?;
+        ensure!(
+            crate::redo_manifest_audit::pending_generation(pool, chain)
+                .await?
+                .is_none(),
+            "{chain}: the audited redo has ended"
+        );
+        expect_state(&after, State::RecomputeRedo)?;
+        ensure!(after["last_error"] == json!(owner), "{chain}: {after}");
+        ensure!(after["redo_current_block_number"].is_null(), "{chain}");
+        ensure!(after["redo_previous_phase_status"] == before["redo_previous_phase_status"]);
+        unchanged_except(&before, &after, writes::REDO_BEGIN)?;
+    }
+    scratch.cleanup().await
 }
 
 #[tokio::test]

@@ -1304,8 +1304,40 @@ visibility-class transitions stamp replay, so the full-range redo also carries
 surface-less verdict changes into served names.
 
 An interrupted recompute resumes its durable Interpret marker over the same
-range. An unrelated ordinary Project redo remains pending and unchanged unless
-a visibility transition expands its demanded range. There is no preliminary
+range. A reorg or a required Ingest redo can ask for blocks to be derived again
+while a recompute is running or interrupted. The marker then covers both ranges
+and stays a recompute, which derives nothing again itself. A rewind can widen
+such a request while the runner can still resume the recompute. Without a
+request, a `phase-runner rewind` below Interpret's cursor is refused until the
+recompute completes. To recover:
+
+1. After a reorg to a shorter chain, or such a rewind, the recorded range can
+   end above the published head. A recompute is refused there with
+   "is not readable". Start the supervisor first: Live fetches the missing
+   blocks, then the chain stops and prints the command of the next step.
+2. Rerun `recompute-flags` over the recorded range. An ordinary Interpret redo
+   is refused until it completes.
+3. The completed recompute records a required Interpret redo over that whole
+   range and lists it under `stamped_redo_ranges`.
+4. The next supervisor start runs that redo and the Project redo after it. An
+   operator can also run it with `--phase interpret`. An operator's Project redo
+   that was interrupted beside the recompute blocks both. A required one does not.
+
+An Interpret redo stops at a label whose flag is stale, and its error asks for
+`recompute-flags`. A bounded recompute can leave such a flag: it skips a label
+that only an earlier block showed, and a replaced block can show it again. Run
+`recompute-flags` over a range that covers the stopped redo and the earlier
+block, or over the full retained range. The recompute takes the redo over, and
+its completion records a required Interpret redo over its own range. It is
+refused beside any other unfinished Interpret redo, and while Interpret or
+Project records a manifest change or another content hash.
+
+The Interpret redo replays from the first block of the recorded range to
+Interpret's cursor. After a recompute over the full retained range that is a
+full replay.
+
+An unrelated ordinary Project redo remains pending and unchanged unless a
+visibility transition expands its demanded range. There is no preliminary
 Project refresh or separate handoff marker. Recompute and bounded Project
 redo/rebuild require no hydration RPC; current values are refreshed by later
 Project Follow work, whose RPC configuration is

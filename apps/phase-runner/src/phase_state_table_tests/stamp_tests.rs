@@ -1,5 +1,5 @@
 //! `docs/phase-state.md` § Transitions, the required-redo stamps: `CREATE_STAMP` and
-//! `EXTEND_STAMP` (`redo_stamp.rs:16, :37`) and the hand copy in
+//! `EXTEND_STAMP` (`redo_stamp.rs:16, :44`) and the hand copy in
 //! `crates/manifests/src/lib/required_ingest.rs:95, :118`.
 use anyhow::{Result, ensure};
 use bigname_manifests::RequiredIngestCause;
@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::{
-    EARLIER_FAILURE, PENDING, RANGE, Row, Scratch, State, completed, expect_check_refusal,
+    ACTIVE, EARLIER_FAILURE, PENDING, RANGE, Row, Scratch, State, completed, expect_check_refusal,
     expect_state, expect_unchanged, failed, idle, marker, operator_redo, paused, read, redo,
     refusal, required_active, running, seed, unchanged_except, with_redo_progress, writes,
 };
@@ -34,6 +34,16 @@ async fn stamp(pool: &PgPool, chain: &str, phase: PhaseName, from: i64) -> Resul
     .await?;
     transaction.commit().await?;
     Ok(stamped)
+}
+
+fn summary(transition: Option<i64>) -> bigname_interpret::RecomputeSummary {
+    bigname_interpret::RecomputeSummary {
+        same_class_names: 0,
+        shadow_to_active_names: 0,
+        active_to_shadow_names: 0,
+        shadow_to_active_from_block: transition,
+        active_to_shadow_from_block: None,
+    }
 }
 
 async fn seeded(pool: &PgPool, chain: &str, row: Row) -> Result<Value> {
@@ -96,7 +106,7 @@ async fn create_stamp_saves_the_lifecycle_it_finds() -> Result<()> {
     ensure!(after["redo_requested_to_block_number"] == json!(100));
     unchanged_except(&before, &after, writes::CREATE_STAMP)?;
 
-    // Pinned finding (TYR-511): neither the statement nor `stamp` reads `phase_status`, so a
+    // Neither the statement nor `stamp` reads `phase_status` (TYR-511), so a
     // running or paused normal run is stamped. The CHECKs accept the row; its writer cannot then
     // complete it.
     let verify = PhaseName::Verify;
@@ -192,6 +202,75 @@ async fn create_stamp_saves_the_lifecycle_it_finds() -> Result<()> {
     scratch.cleanup().await
 }
 
+/// A completed recomputation reports the redos it stamped, and none that it only finds recorded.
+#[tokio::test]
+async fn a_recompute_reports_only_the_redos_it_stamped() -> Result<()> {
+    let scratch = Scratch::create("phase_state_recompute_report").await?;
+    let pool = scratch.pool();
+    let requested = BlockRange { from: 95, to: 100 };
+    for (chain, transition, project_cursor, project_reported) in [
+        ("report-request-alone", None, 100, false),
+        ("report-transition", Some(98), 100, true),
+        ("report-transition-above-project", Some(98), 60, false),
+    ] {
+        let project = operator_redo(chain, PhaseName::Project)
+            .set("current_block_number", json!(project_cursor));
+        seed(
+            pool,
+            chain,
+            &[completed(chain, PhaseName::Interpret), project],
+        )
+        .await?;
+        let mut transaction = pool.begin().await?;
+        let reported = crate::redo_recompute::stamp_transitions_and_load_ranges(
+            &mut transaction,
+            chain,
+            Some(summary(transition)),
+            Some(requested),
+        )
+        .await?;
+        transaction.commit().await?;
+        let mut expected = vec![("interpret".to_owned(), requested.from, requested.to)];
+        if project_reported {
+            expected.push(("project".to_owned(), RANGE.from, 100));
+        }
+        ensure!(reported == expected, "{chain}: {reported:?}");
+    }
+
+    // A required Project redo that a process had begun would keep a stamped Interpret redo from
+    // starting. Without one it stays as it was.
+    for (chain, required, state) in [
+        (
+            "begun-project-stamped",
+            Some(requested),
+            State::RequiredPending,
+        ),
+        ("begun-project-unstamped", None, State::RequiredActive),
+    ] {
+        let project = required_active(chain, PhaseName::Project);
+        seed(
+            pool,
+            chain,
+            &[completed(chain, PhaseName::Interpret), project],
+        )
+        .await?;
+        let before = read(pool, chain, PhaseName::Project).await?;
+        let mut transaction = pool.begin().await?;
+        crate::redo_recompute::stamp_transitions_and_load_ranges(
+            &mut transaction,
+            chain,
+            Some(summary(None)),
+            required,
+        )
+        .await?;
+        transaction.commit().await?;
+        let after = read(pool, chain, PhaseName::Project).await?;
+        expect_state(&after, state)?;
+        unchanged_except(&before, &after, writes::RECOVERY_INGEST)?;
+    }
+    scratch.cleanup().await
+}
+
 #[tokio::test]
 async fn extend_stamp_widens_and_keeps_ownership() -> Result<()> {
     let scratch = Scratch::create("phase_state_extend_stamp").await?;
@@ -216,16 +295,6 @@ async fn extend_stamp_widens_and_keeps_ownership() -> Result<()> {
             with_redo_progress(required_active("extend-active", interpret)),
             State::RequiredActive,
         ),
-        // Pinned finding: a required range merged into a flag recomputation keeps its mode.
-        (
-            "extend-recompute",
-            redo(
-                completed("extend-recompute", interpret),
-                "recompute_flags",
-                None,
-            ),
-            State::RecomputeRedo,
-        ),
     ] {
         let before = seeded(pool, chain, row).await?;
         ensure!(stamp(pool, chain, interpret, 50).await?, "{chain}");
@@ -238,6 +307,34 @@ async fn extend_stamp_widens_and_keeps_ownership() -> Result<()> {
         ensure!(after["redo_current_block_number"].is_null());
         ensure!(after["redo_attempt_generation"] == json!(2));
         unchanged_except(&before, &after, writes::EXTEND_STAMP)?;
+    }
+
+    // A flag recomputation keeps its mode and records the stamp as pending owner text. A
+    // second stamp keeps the first one's reason and returns active text to pending.
+    for (chain, error, owner) in [
+        ("extend-recompute", None, PENDING.to_owned()),
+        (
+            "extend-recompute-failed",
+            Some(EARLIER_FAILURE),
+            format!("{PENDING}; last attempt failed: {EARLIER_FAILURE}"),
+        ),
+        (
+            "extend-recompute-pending",
+            Some(PENDING),
+            PENDING.to_owned(),
+        ),
+        ("extend-recompute-active", Some(ACTIVE), PENDING.to_owned()),
+    ] {
+        let row = redo(completed(chain, interpret), "recompute_flags", error);
+        let before = seeded(pool, chain, row).await?;
+        ensure!(stamp(pool, chain, interpret, 50).await?, "{chain}");
+        let after = read(pool, chain, interpret).await?;
+        expect_state(&after, State::RecomputeRedo)?;
+        ensure!(after["last_error"] == json!(owner), "{chain}: {after}");
+        ensure!(range(&after) == (json!(RANGE.from), json!(100)));
+        ensure!(after["redo_attempt_generation"] == json!(2));
+        let written = [writes::EXTEND_STAMP, &["last_error"]].concat();
+        unchanged_except(&before, &after, &written)?;
     }
 
     // A stamp inside the range moves only the generation and the progress.
@@ -292,6 +389,7 @@ async fn extend_stamp_widens_and_keeps_ownership() -> Result<()> {
         .bind(100_i64)
         .bind(50_i64)
         .bind(100_i64)
+        .bind(PENDING)
         .execute(pool)
         .await?;
     ensure!(result.rows_affected() == 0);
@@ -354,9 +452,9 @@ async fn required_ingest_copy_stamps_and_rewrites_ownership() -> Result<()> {
         unchanged_except(&before, &after, writes::INGEST_CREATE)?;
     }
 
-    // The widen. Unlike `EXTEND_STAMP`, which keeps `last_error`, it writes the requested owner:
-    // an operator's Ingest redo becomes required work, and an active required redo becomes
-    // pending (pinned findings).
+    // The widen. Unlike `EXTEND_STAMP`, which keeps the `last_error` of a redo that is not a flag
+    // recomputation, it writes the requested owner: an operator's Ingest redo becomes required
+    // work, and an active required redo becomes pending (pinned findings).
     for (chain, row, cause, owner, expected) in [
         (
             "ingest-widen-operator",
@@ -468,7 +566,7 @@ async fn the_project_stamp_after_an_interpret_redo_is_unclipped_and_extend_keeps
     unchanged_except(&before, &after, writes::CREATE_STAMP)?;
 
     // A later clipped stamp on that redo: the new end is clipped to 60, and the recorded end
-    // above the cursor stays (`redo_stamp.rs:222-228`).
+    // above the cursor stays (`redo_stamp.rs:270-276`).
     let before = after;
     ensure!(stamp(pool, chain, project, 20).await?);
     let after = read(pool, chain, project).await?;

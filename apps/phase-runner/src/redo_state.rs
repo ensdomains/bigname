@@ -7,8 +7,7 @@ use crate::{
     redo_manifest_audit::{ManifestAuthorityAttestationAudit, matches_active_redo},
     state::PhaseStatus,
     transitions::{
-        PhaseStateRow, invalid_transition, lock_chain_phase_state, redo_rerun_instruction,
-        require_start, row_for,
+        PhaseStateRow, invalid_transition, lock_chain_phase_state, require_start, row_for,
     },
 };
 
@@ -75,6 +74,7 @@ pub(crate) async fn begin(
             .last_error
             .as_deref()
             .is_some_and(crate::redo_stamp::owns_required_redo);
+    let takes_over = crate::redo_extent::recompute_takes_over(mode, &previous);
     crate::redo_completion::restore_previous_lifecycle(&mut previous)?;
     let status = previous.status()?;
     let current_hash = crate::transitions::expected_content_hash(phase);
@@ -146,11 +146,13 @@ pub(crate) async fn begin(
         crate::ingest_cursor_config::validate_completed_tx(&mut transaction, chain_id, sources)
             .await?;
     }
-    require_interrupted_redo_coverage(
+    let redo_mode = redo_mode(mode)?;
+    crate::redo_extent::require_interrupted_redo_coverage(
         chain_id,
         phase,
-        mode,
+        redo_mode,
         &previous,
+        takes_over,
         if phase == PhaseName::Project {
             range
         } else {
@@ -165,7 +167,6 @@ pub(crate) async fn begin(
             PhaseStatus::Running,
         ));
     }
-    let redo_mode = redo_mode(mode)?;
     let same_active_redo = (if phase == PhaseName::Project {
         same_project_request
     } else {
@@ -246,6 +247,7 @@ pub(crate) async fn begin(
             last_error = CASE
                 WHEN last_error LIKE $10
                     THEN $11 || substring(last_error FROM char_length($12) + 1)
+                WHEN $16 AND last_error NOT LIKE $17 THEN $11 || last_error
                 WHEN redo_in_progress THEN last_error
             END,
             started_at = CASE WHEN $7 THEN started_at ELSE now() END,
@@ -271,6 +273,8 @@ pub(crate) async fn begin(
     .bind(current_ingest_authority.as_deref())
     .bind(range.from)
     .bind(range.to)
+    .bind(takes_over)
+    .bind(crate::redo_stamp::required_redo_owner_pattern())
     .fetch_one(&mut *transaction)
     .await
     .map_err(|error| {
@@ -332,37 +336,6 @@ fn redo_mode(mode: &RunMode) -> RunnerResult<&'static str> {
             "normal mode cannot begin an explicit redo",
         )),
     }
-}
-
-fn require_interrupted_redo_coverage(
-    chain_id: &str,
-    phase: PhaseName,
-    mode: &RunMode,
-    previous: &PhaseStateRow,
-    range: BlockRange,
-) -> RunnerResult<()> {
-    if !previous.redo_in_progress {
-        return Ok(());
-    }
-    let requested_mode = redo_mode(mode)?;
-    let interrupted_range = previous
-        .requested_redo_range()
-        .map(|range| (range.from, range.to));
-    let covers_interrupted_range =
-        interrupted_range.is_some_and(|(from, to)| range.from <= from && range.to >= to);
-    if previous.redo_mode.as_deref() == Some(requested_mode) && covers_interrupted_range {
-        return Ok(());
-    }
-    let instruction = redo_rerun_instruction(
-        chain_id,
-        phase,
-        previous.redo_mode.as_deref(),
-        interrupted_range.map(|(from, to)| BlockRange { from, to }),
-    );
-    Err(RunnerError::data_integrity(format!(
-        "chain {chain_id} phase {phase} has an interrupted redo; {instruction} before starting a \
-         different redo"
-    )))
 }
 
 pub(crate) async fn finish(
@@ -440,7 +413,7 @@ pub(crate) async fn finish(
                 RunnerError::database("failed to set normalization completion isolation", error)
             })?;
     }
-    match crate::redo_completion::lock_completion_coverage(
+    let required = match crate::redo_completion::lock_completion_coverage(
         &mut transaction,
         chain_id,
         phase,
@@ -450,7 +423,7 @@ pub(crate) async fn finish(
     )
     .await?
     {
-        crate::redo_completion::CompletionCoverage::Exact => {}
+        crate::redo_completion::CompletionCoverage::Exact { required } => required,
         crate::redo_completion::CompletionCoverage::Widened(persisted) => {
             transaction.commit().await.map_err(|error| {
                 RunnerError::database(
@@ -483,7 +456,7 @@ pub(crate) async fn finish(
             })?;
             return Err(error);
         }
-    }
+    };
     let recompute_summary = if recompute_flags && phase == PhaseName::Interpret {
         Some(crate::redo_recompute::finalize_metadata(&mut transaction, chain_id, range).await?)
     } else {
@@ -579,6 +552,7 @@ pub(crate) async fn finish(
         &mut transaction,
         chain_id,
         recompute_summary,
+        required.then_some(range),
     )
     .await?;
     transaction.commit().await.map_err(|error| {
