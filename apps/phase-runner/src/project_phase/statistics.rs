@@ -54,13 +54,19 @@ impl MissingStatistics {
         for table in TABLES {
             let started = Instant::now();
             match analyze_if_missing(pool, table).await {
-                Ok(true) => tracing::info!(
+                Ok(Outcome::Analyzed) => tracing::info!(
                     chain_id,
                     table,
                     duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     "project analyzed a table that had no planner statistics"
                 ),
-                Ok(false) => {}
+                Ok(Outcome::Skipped) => tracing::warn!(
+                    chain_id,
+                    table,
+                    error = "PostgreSQL skipped it, as it does for a table the login does not own",
+                    "project could not give a table planner statistics"
+                ),
+                Ok(Outcome::NotNeeded) => {}
                 Err(error) => tracing::warn!(
                     chain_id,
                     table,
@@ -77,22 +83,18 @@ impl MissingStatistics {
     }
 }
 
+#[derive(Debug, Eq, PartialEq)]
+enum Outcome {
+    NotNeeded,
+    Analyzed,
+    Skipped,
+}
+
 /// `pg_class.reltuples` does not answer this: the index builds that end a restore set it and
 /// store no column statistics. An empty table is left alone, since `ANALYZE` stores none for it.
-async fn analyze_if_missing(pool: &PgPool, table: &str) -> sqlx::Result<bool> {
-    let missing: bool = sqlx::query_scalar(
-        "/* phase-runner:project.statistics.missing */
-         SELECT pg_relation_size(class.oid) > 0 AND NOT EXISTS (
-             SELECT 1 FROM pg_stats stats
-             WHERE stats.schemaname = class.relnamespace::regnamespace::text
-               AND stats.tablename = class.relname)
-         FROM pg_class class WHERE class.oid = $1::regclass",
-    )
-    .bind(table)
-    .fetch_one(pool)
-    .await?;
-    if !missing {
-        return Ok(false);
+async fn analyze_if_missing(pool: &PgPool, table: &str) -> sqlx::Result<Outcome> {
+    if !missing(pool, table, "pg_relation_size(class.oid) > 0").await? {
+        return Ok(Outcome::NotNeeded);
     }
     // In a transaction of its own, so the limits end with it.
     let mut transaction = pool.begin().await?;
@@ -109,5 +111,29 @@ async fn analyze_if_missing(pool: &PgPool, table: &str) -> sqlx::Result<bool> {
     .execute(&mut *transaction)
     .await?;
     transaction.commit().await?;
-    Ok(true)
+    // PostgreSQL reports a skipped table as a success. An `ANALYZE` that ran and stored nothing
+    // found no live row, and sets `reltuples` to 0.
+    Ok(if missing(pool, table, "class.reltuples <> 0").await? {
+        Outcome::Skipped
+    } else {
+        Outcome::Analyzed
+    })
 }
+
+async fn missing(pool: &PgPool, table: &str, filled: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(&format!(
+        "/* phase-runner:project.statistics.missing */
+         SELECT {filled} AND NOT EXISTS (
+             SELECT 1 FROM pg_stats stats
+             WHERE stats.schemaname = class.relnamespace::regnamespace::text
+               AND stats.tablename = class.relname)
+         FROM pg_class class WHERE class.oid = $1::regclass"
+    ))
+    .bind(table)
+    .fetch_one(pool)
+    .await
+}
+
+#[cfg(test)]
+#[path = "statistics_tests.rs"]
+mod tests;

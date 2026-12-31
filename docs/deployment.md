@@ -4411,7 +4411,9 @@ fire `BignamePhaseRunnerHeartbeatStale`. It clears when the batch ends.
 
 The runner logs `project analyzed a table that had no planner statistics` with
 `chain_id`, `table` and `duration_ms`. A failure logs the warning
-`project could not give a table planner statistics`, and the batch goes on. The
+`project could not give a table planner statistics`, and the batch goes on. A
+table that the runner's login does not own gets the same warning, because
+PostgreSQL skips it. The login owns the tables when it ran `init-schema`. The
 runner looks again at the next rebuild or redo, or after a restart. If the
 warning appears during a rebuild, run `ANALYZE` on the table it names by hand.
 There is no setting and no metric.
