@@ -3,13 +3,14 @@
 //! Project's joins as nested scans of whole tables, until autovacuum analyzes those tables.
 //! Project's rebuild analyzes the tables it writes itself (`crates/project/src/families/driver`).
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
-use bigname_project::families::FamilyMode;
 use sqlx::PgPool;
+
+use crate::phase::BeforeBatch;
 
 /// Six of the Interpret tables a rebuild reads, then the Project tables the API's permission reads
 /// join.
@@ -33,53 +34,77 @@ const TABLES: [&str; 13] = [
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 const STATEMENT_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// A chain's way through `TABLES`.
+#[derive(Clone, Copy, Default)]
+struct Look {
+    next: usize,
+    /// Set once this process has looked at all of them for the chain.
+    finished: bool,
+}
+
 #[derive(Default)]
 pub(super) struct MissingStatistics {
-    /// The chains this process has looked for.
-    looked: Mutex<BTreeSet<String>>,
-    /// Held while the tables are analyzed, so a second chain that has to look waits and then
-    /// finds the statistics in place. A chain that follows the head does not take it.
+    looks: Mutex<BTreeMap<String, Look>>,
+    /// Held while a table is analyzed, so a second chain waits and then finds its statistics in
+    /// place. A chain that follows the head does not take it.
     filling: tokio::sync::Mutex<()>,
 }
 
 impl MissingStatistics {
-    /// Called before a batch that continues no other. A rebuild or a redo always looks. A batch
-    /// that follows the head looks only when it is the chain's first in this process, which can
-    /// resume a rebuild. A failure only costs plan quality, so it is logged.
-    pub(super) async fn fill(&self, pool: &PgPool, chain_id: &str, mode: &FamilyMode) {
-        if matches!(mode, FamilyMode::Normal) && self.looked().contains(chain_id) {
-            return;
+    /// Looks at the chain's next table, until none is left. A batch that starts over always looks.
+    /// One that follows the head looks only when it is the chain's first in this process, which
+    /// can resume a rebuild. A failure only costs plan quality, so it is logged.
+    pub(super) async fn fill_next(
+        &self,
+        pool: &PgPool,
+        chain_id: &str,
+        starts_over: bool,
+    ) -> BeforeBatch {
+        let look = self.look(chain_id);
+        if look.next == 0 && look.finished && !starts_over {
+            return BeforeBatch::Ready;
         }
+        let Some(table) = TABLES.get(look.next) else {
+            self.set_look(chain_id, 0, true);
+            return BeforeBatch::Ready;
+        };
         let _filling = self.filling.lock().await;
-        for table in TABLES {
-            let started = Instant::now();
-            match analyze_if_missing(pool, table).await {
-                Ok(Outcome::Analyzed) => tracing::info!(
-                    chain_id,
-                    table,
-                    duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    "project analyzed a table that had no planner statistics"
-                ),
-                Ok(Outcome::Skipped) => tracing::warn!(
-                    chain_id,
-                    table,
-                    error = "PostgreSQL skipped it, as it does for a table the login does not own",
-                    "project could not give a table planner statistics"
-                ),
-                Ok(Outcome::NotNeeded) => {}
-                Err(error) => tracing::warn!(
-                    chain_id,
-                    table,
-                    %error,
-                    "project could not give a table planner statistics"
-                ),
-            }
+        let started = Instant::now();
+        match analyze_if_missing(pool, table).await {
+            Ok(Outcome::Analyzed) => tracing::info!(
+                chain_id,
+                table,
+                duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "project analyzed a table that had no planner statistics"
+            ),
+            Ok(Outcome::Skipped) => tracing::warn!(
+                chain_id,
+                table,
+                error = "PostgreSQL skipped it, as it does for a table the login does not own",
+                "project could not give a table planner statistics"
+            ),
+            Ok(Outcome::NotNeeded) => {}
+            Err(error) => tracing::warn!(
+                chain_id,
+                table,
+                %error,
+                "project could not give a table planner statistics"
+            ),
         }
-        self.looked().insert(chain_id.to_owned());
+        self.set_look(chain_id, look.next + 1, look.finished);
+        BeforeBatch::Worked
     }
 
-    fn looked(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
-        self.looked.lock().unwrap_or_else(PoisonError::into_inner)
+    fn look(&self, chain_id: &str) -> Look {
+        let looks = self.looks.lock().unwrap_or_else(PoisonError::into_inner);
+        looks.get(chain_id).copied().unwrap_or_default()
+    }
+
+    fn set_look(&self, chain_id: &str, next: usize, finished: bool) {
+        self.looks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(chain_id.to_owned(), Look { next, finished });
     }
 }
 

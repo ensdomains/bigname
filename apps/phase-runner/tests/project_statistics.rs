@@ -9,7 +9,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use phase_runner::{
     heads::{BlockMarker, HeadMarkers},
-    phase::{BlockRange, Phase, PhaseBatchOutcome, PhaseContext, PhaseName, PhaseResume, RunMode},
+    phase::{
+        BeforeBatch, BlockRange, Phase, PhaseBatchOutcome, PhaseContext, PhaseName, PhaseResume,
+        RunMode,
+    },
     project_phase::{FamilySettings, ProjectPhase},
 };
 use sqlx::PgPool;
@@ -100,7 +103,8 @@ fn project(pool: &PgPool) -> ProjectPhase {
     })
 }
 
-/// Runs one batch, which must complete, and returns its log.
+/// Runs one batch as the runner does, with the work that goes ahead of it. It must complete.
+/// Returns its log.
 async fn batch(project: &ProjectPhase, context: PhaseContext) -> Result<String> {
     let logs = CapturedLogs::default();
     let subscriber = tracing_subscriber::fmt()
@@ -108,10 +112,12 @@ async fn batch(project: &ProjectPhase, context: PhaseContext) -> Result<String> 
         .with_ansi(false)
         .with_writer(logs.clone())
         .finish();
-    let outcome = project
-        .run_batch(context)
-        .with_subscriber(subscriber)
-        .await?;
+    let outcome = async {
+        while project.before_batch(context.clone()).await? == BeforeBatch::Worked {}
+        project.run_batch(context).await
+    }
+    .with_subscriber(subscriber)
+    .await?;
     ensure!(
         matches!(outcome, PhaseBatchOutcome::Complete(_)),
         "{outcome:?}"

@@ -18,7 +18,7 @@ use crate::{
     error::{ErrorKind, RunnerError},
     heads::BlockMarker,
     metrics::RunnerMetricsFeed,
-    phase::{Phase, PhaseContext, PhaseFuture, PhaseName},
+    phase::{BeforeBatch, BeforeBatchFuture, Phase, PhaseContext, PhaseFuture, PhaseName},
 };
 
 /// Bounds and retry policy for Project's family publication loop.
@@ -149,6 +149,21 @@ impl ProjectPhase {
 impl Phase for ProjectPhase {
     fn name(&self) -> PhaseName {
         PhaseName::Project
+    }
+
+    fn before_batch(&self, context: PhaseContext) -> BeforeBatchFuture<'_> {
+        Box::pin(async move {
+            // A batch without a readable head does nothing. One that resumes the batch before it
+            // was looked after when that one started.
+            if context.available_heads.is_none() || self.resumes_a_batch(&context) {
+                return Ok(BeforeBatch::Ready);
+            }
+            let starts_over = context.mode.is_redo() || context.resume.current.is_none();
+            Ok(self
+                .missing_statistics
+                .fill_next(&self.pool, &context.chain_id, starts_over)
+                .await)
+        })
     }
 
     fn run_batch(&self, context: PhaseContext) -> PhaseFuture<'_> {

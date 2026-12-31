@@ -4393,21 +4393,13 @@ serves the API before the runner starts.
 
 Each `ANALYZE` has a transaction of its own with a `lock_timeout` of 10 seconds
 and a `statement_timeout` of 120 seconds, and blocks no read and no write. The
-batch waits for it, and the phase heartbeat does not move until the batch ends.
-A second chain that also has to look waits for the first one. A chain that
-already follows the head does not wait.
+batch starts when all tables have been looked at. The phase heartbeat keeps
+moving between two tables. Two chains that both have to look analyze one table
+at a time between them. A chain that already follows the head does not wait.
 
-These statements are part of the batch, unlike the `normalized_events` refresh
-above, so a stop waits for them. A stop that arrives while the tables are being
-analyzed takes effect only when all of them and the batch's own work are done.
-At worst that adds 120 seconds for each of the 13 tables, and the same again
-for a chain that waited for another. If that is longer than
-`BIGNAME_PHASE_RUNNER_STOP_GRACE_PERIOD` (120 seconds by default), Compose
-kills the process. No data is lost: the unfinished `ANALYZE` rolls back, the
-finished ones stay, and the next start looks again. Raise the grace period
-before the first start on a large restored database, or analyze the database
-first. A wait past the heartbeat threshold (900 seconds by default) can also
-fire `BignamePhaseRunnerHeartbeatStale`. It clears when the batch ends.
+A stop ends the wait at once, and the batch does not start. The tables that are
+done keep their statistics, and the next start looks again. PostgreSQL can
+finish the statement that was running after the process has exited.
 
 The runner logs `project analyzed a table that had no planner statistics` with
 `chain_id`, `table` and `duration_ms`. A failure logs the warning
@@ -4419,7 +4411,7 @@ warning appears during a rebuild, run `ANALYZE` on the table it names by hand.
 There is no setting and no metric.
 
 No schema-migration, index, manifest or watch-plan change is included. The code
-is in `apps/phase-runner/src/project_phase`, which is an input of neither the
+is in `apps/phase-runner/src`, which is an input of neither the
 [interpreter content hash](glossary.md#interpreter-content-hash) nor the
 [projection content hash](glossary.md#projection-content-hash), so neither
 rotates and no redo is needed.

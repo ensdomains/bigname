@@ -507,34 +507,17 @@ impl PhaseRunner {
             if cancellation.is_cancelled() {
                 return Ok(PhaseLoopResult::Cancelled);
             }
-            // Everything between the check above and the batch waits on the
-            // database — the lock probe, the capacity probe and its pause and
-            // resume writes, the context reads — so the whole prelude is raced.
-            // A write dropped mid-flight rolls back; a stop after a pause
-            // committed leaves the phase paused, which is where a stop inside
-            // the capacity wait already left it.
-            let prelude = until_cancelled(&cancellation, async {
-                phase_lock.check_alive().await?;
-                if self
-                    .wait_for_capacity(
-                        chain,
-                        phase_name,
-                        reserved_write_bytes,
-                        capacity_wait::Measure::Fresh,
-                        &cancellation,
-                        heartbeat,
-                        phase_lock,
-                    )
-                    .await?
-                {
-                    return Ok(None);
-                }
-                self.phase_context(chain, phase_name, mode.clone(), redo_attempt)
-                    .await
-                    .map(Some)
-            })
-            .await?;
-            let Some(context) = prelude.flatten() else {
+            let prelude = self.next_batch(
+                chain,
+                &*phase,
+                &mode,
+                redo_attempt,
+                reserved_write_bytes,
+                &cancellation,
+                heartbeat,
+                phase_lock,
+            );
+            let Some(context) = prelude.await? else {
                 return Ok(PhaseLoopResult::Cancelled);
             };
             let progress_token = self.phase_progress.begin_batch(&context);
