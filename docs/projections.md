@@ -2204,10 +2204,11 @@ in-memory batch. There is no reusable execution cache or invalidation worker.
 
 `phase-runner rewind` selects an exact stored readable ancestor, marks the
 displaced suffix orphaned through normal head publication, and stamps downstream
-redo. Before changing heads or lineage, it refuses to orphan the retained end
-of an unfinished operator Ingest redo. Complete the reported covering Ingest
-repair with configured sources before retrying; required Ingest work retains
-its [Live recovery path](chain-intake.md#redo-and-rewind).
+redo. Before changing heads or lineage, it refuses to orphan the end of an
+unfinished Ingest or Interpret redo that
+[Live cannot bring back](chain-intake.md#redo-and-rewind). Complete the reported
+redo with configured sources before retrying. It also refuses while Project has
+not completed and would keep Live from starting.
 Historical API reads serve only when eligible projection materialization
 exists for the selected positions; they never overwrite newer current rows or
 fall forward to current state.

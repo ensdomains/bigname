@@ -1313,8 +1313,12 @@ Project Follow work, whose RPC configuration is
 `--hydration-rpc CHAIN=HTTP_URL`). `phase-runner rewind` moves the
 published latest marker to an exact stored readable ancestor and uses normal
 head publication to orphan the suffix, clear affected divergence observations,
-and stamp downstream redo. If the rewind makes the end of an uncompleted
-required Ingest redo unreadable, the next supervised run first uses Live intake
+and stamp downstream redo. It
+[refuses while an unfinished Ingest or Interpret redo](chain-intake.md#redo-and-rewind)
+would be left ending above the readable head, and prints the command that
+finishes that redo, if there is one. It also refuses while Project has not completed and would
+keep Live from fetching the rewound blocks again. If the rewind makes the end of
+an uncompleted required Ingest redo unreadable, the next supervised run first uses Live intake
 to publish the winning suffix and then repeats the pending command prefix and
 source instruction. When
 finite Ingest was interrupted before it recorded a handoff, that recovery-only

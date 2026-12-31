@@ -1750,15 +1750,24 @@ The restore-or-re-roll decision was validated on 2026-07-29.
 Use the bounded `phase-runner inspect` commands for stored lineage, block
 canonicality, and raw-event evidence. Use `phase-runner rewind` only after
 identifying an exact stored readable ancestor. If rewind reports an interrupted
-Ingest redo whose retained end is above that ancestor, leave the retained state
-intact. Complete the covering `phase-runner redo --chain <chain> --phase ingest
+Ingest or Interpret redo, leave the retained state intact. Complete the
+`phase-runner redo --chain <chain> --phase <ingest|interpret|recompute-flags>
 --from-block <retained-start> --to-block <retained-end>` command reported by the
-refusal, using the same configured sources and deployment profile. A retained
-checkpoint lets that repair resume without restarting the completed prefix.
-After successful repair, retry the original rewind. Do not clear redo markers,
-edit cursors, or lower the range end to force it through. Required Ingest work
-keeps its documented Live recovery path when rewind moves its end above the
-readable head; this refusal applies to operator Ingest redo.
+refusal, using the same configured sources and deployment profile, and the
+`--attest-watch-set-coverage` token when the refusal names one. If the refusal
+says that the manifest authority changed, review the watch plan again before
+attesting ([redo and rewind](../chain-intake.md#redo-and-rewind)). A retained
+checkpoint lets that redo resume without restarting the completed prefix, unless
+a manifest change or another binary makes it start over.
+After it succeeds, retry the original rewind, which can name another step.
+Do not clear redo markers,
+edit cursors, or lower the range end to force it through. If the refusal asks you
+to let the runner complete Ingest or Project, start the runner with the chain's
+configured sources. Finish any redo that the refusal or the runner asks for on
+the way. Then stop the runner and retry.
+Required Ingest work and a pending required Interpret redo otherwise keep their
+documented [Live recovery path](../chain-intake.md#redo-and-rewind) when rewind
+moves their end above the readable head.
 
 Verification mismatches require
 the chain-scoped repair procedure in

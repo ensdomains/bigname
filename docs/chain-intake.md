@@ -67,7 +67,9 @@ live-handoff block numbers and hashes, and Verify rows that still hold equal
 current and target block numbers and hashes plus a retained verification level,
 may be restored without replay. On the next start, the runner repeats the checks
 for the retained completion and records the phase `completed` without replaying
-its completed range. Rows without that structural proof resume their ordinary
+its completed range. An interrupted redo of another phase does not keep it from
+checking Ingest, because an Interpret redo in turn waits for a completed Ingest.
+Rows without that structural proof resume their ordinary
 phase work; error text alone never authorizes restoration. A stamped Verify row is not eligible for this shortcut.
 At startup, the runner also probes the advisory locks for Interpret, Project,
 and Verify. A `running` or `paused` row with no explicit redo is resolved only
@@ -762,14 +764,64 @@ cargo phase rewind \
 It takes the ingest, interpret, project, and live advisory locks so no head
 publisher or downstream writer can overlap it, requires the exact ancestor to
 be stored and readable, refuses to cross the safe head, and invokes normal head
-publication. Before publication, it refuses a rewind below the retained end of
-an unfinished operator Ingest redo. The refusal leaves heads, lineage, cursors,
-and redo state unchanged and reports the ancestor, retained range, and covering
-Ingest redo command. Complete that repair with the configured sources before
-retrying the rewind; an interrupted repair resumes from its retained checkpoint.
-This check does not depend on whether a checkpoint has already been saved or on
-the phase's lifecycle status. It does not repair state stranded by an earlier
-rewind. It does not write raw facts or normalized events. An uncompleted
+publication. Before publication, it refuses a rewind that would leave an
+unfinished redo of one of these kinds ending above the readable head, where no
+command could finish it:
+
+- An operator Ingest redo.
+- An operator Interpret redo or flag recomputation. A rewind widens it through
+  Interpret's recorded head, so that head counts as its end. A recomputation
+  that itself ends below the ancestor is therefore refused too.
+- A required Interpret redo whose runner was killed while running it. Live
+  refuses to start beside it.
+
+The refusal leaves heads, lineage, cursors, and redo state unchanged and reports
+the ancestor, retained range, and redo command. Complete that redo with the
+configured sources before retrying the rewind. It resumes from its retained
+checkpoint, unless a manifest change or another binary makes it start over. This
+check does not depend on whether a checkpoint has already been saved or on the
+phase's lifecycle status. It does not repair state stranded by an earlier rewind.
+It does not cover an unfinished Project redo. A Verify redo needs no check. It
+ends at or below a finalized block, and a rewind below the safe block is refused.
+
+For an Interpret redo the refusal says what the runner asks of that redo now:
+
+- The command names the invalidation token when the redo has to attest one. That
+  is the token of a recorded manifest-authority marker, or else the one the redo
+  was begun with. A marker needs a review of the watch plan first, as above.
+- After a manifest change or a change of the interpreter content hash, the runner
+  can refuse the retained range as too short. It then names the full range.
+- After either change, or a change of the projection content hash, the runner
+  refuses to resume a flag recomputation. The rewind then names no command. No
+  redo and no supervised run of that binary gets past such a recomputation, with
+  or without a rewind.
+
+A rewind below a block that Interpret has read leaves Interpret a required redo,
+and only Live fetches the blocks of that redo again. Live starts after Project
+has completed, or beside a pending required Project redo. The rewind records such
+a redo only on a Project that has reached the rewound blocks. So the rewind is
+also refused while Project has not completed and stands at or below the ancestor,
+as before Project's first run. Let the runner complete Project first. It can stop
+before that and ask for a redo, as after a manifest change. Finish that redo, and
+start the runner again. When the required Interpret redo already on record has to
+attest a token, the rewind prints its command ahead of that.
+
+After one step the rewind can be refused again and name another. An Interpret
+redo starts only beside a completed Ingest, so these two come ahead of it:
+
+- An unfinished operator Ingest redo, also one that ends at or below the ancestor.
+  Alone, such a redo does not stop a rewind.
+- A completed Ingest that is recorded as failed, as after a start with another
+  source list. Start the runner with the right one, and it checks Ingest again.
+  It then finishes a required Interpret redo itself, so the rewind names no
+  command for one unless it has to attest a token. It stops at an operator's redo.
+
+The rewind is accepted while a required Interpret redo is pending, unless Project
+keeps Live from starting in that way. It is accepted while a required Ingest redo
+is in progress, whatever Interpret and Project hold. Live intake brings the ends
+of both back.
+
+The rewind does not write raw facts or normalized events. An uncompleted
 required Ingest redo remains stamped if its end moves above the readable head.
 The next supervised run uses Live intake to publish the winning suffix under
 the current watch plan, then repeats the required Ingest command prefix and

@@ -2,7 +2,7 @@ use sqlx::{Connection, PgConnection};
 
 use crate::{
     error::{COMPLETED_VALIDATION_FAILURE_PREFIX, RunnerError, RunnerResult},
-    phase::PhaseName,
+    phase::{PhaseName, RunMode},
     state::{PhaseStatus, PhaseStore},
     transitions::{PhaseStateRow, lock_chain_phase_state, row_for},
 };
@@ -224,4 +224,12 @@ impl PhaseStore {
 
 pub(crate) fn locked_completion_recovery(row: &PhaseStateRow, phase: PhaseName) -> bool {
     CompletedRecoveryState::from_locked(row).is_retained_completion(phase)
+}
+
+/// Whether a start only checks a retained Ingest completion again, which loads no blocks. An
+/// interrupted Interpret redo cannot keep it waiting, because that redo waits for Ingest.
+pub(crate) fn rechecks_ingest(rows: &[PhaseStateRow], phase: PhaseName, mode: &RunMode) -> bool {
+    phase == PhaseName::Ingest
+        && matches!(mode, RunMode::Normal)
+        && row_for(rows, phase).is_ok_and(|row| locked_completion_recovery(row, phase))
 }
