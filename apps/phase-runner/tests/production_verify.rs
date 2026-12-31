@@ -6252,7 +6252,7 @@ async fn a_verify_redo_started_without_the_reference_is_compared_from_its_first_
 #[tokio::test]
 async fn a_verify_redo_compares_a_contract_that_interpret_takes_back_meanwhile() -> Result<()> {
     // The redo has read what it watches, so its second batch still finds the difference.
-    let beside = verify_redo_beside_an_interpret_redo(Some(2)).await?;
+    let beside = verify_redo_beside_an_interpret_redo(Some(2), "redo", None).await?;
     let kind = beside.error.kind();
     assert_eq!(kind, ErrorKind::VerificationMismatch, "{}", beside.error);
     assert_eq!(beside.compared[0], (0, FIRST_VERIFY_BATCH_END));
@@ -6264,19 +6264,44 @@ async fn a_verify_redo_compares_a_contract_that_interpret_takes_back_meanwhile()
 
 #[tokio::test]
 async fn an_unfinished_interpret_redo_refuses_a_verify_redo_with_a_reference() -> Result<()> {
-    let command = format!(
-        "while phase interpret is running; its redo is unfinished, so if no process is running it, \
-         finish it first: rerun `phase-runner redo --chain {SEPOLIA} --phase interpret \
-         --from-block 0 --to-block {MULTI_BATCH_VERIFY_TARGET}`"
-    );
-    // It is refused at its start, or by the retry when the Interpret redo begins a moment later.
-    for (before_batch, unfinished) in [(None, false), (Some(1), true)] {
-        let beside = verify_redo_beside_an_interpret_redo(before_batch).await?;
-        let error = &beside.error;
-        assert_eq!(error.kind(), ErrorKind::InvalidTransition, "{error}");
-        assert!(error.to_string().contains(&command), "{error}");
-        assert!(beside.compared.is_empty(), "{:?}", beside.compared);
-        assert_eq!(beside.unfinished, unfinished);
+    let stale_flag = bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON;
+    let taken_over = format!("required downstream redo active: {stale_flag}");
+    for (mode, last_error, command) in [
+        (
+            "redo",
+            None,
+            "rerun `phase-runner redo --chain CHAIN --phase interpret RANGE`",
+        ),
+        // A rerun would stop at the same label, so the flag recomputation comes first.
+        (
+            "redo",
+            Some(stale_flag),
+            "run `phase-runner redo --chain CHAIN --phase recompute-flags RANGE`; that redo \
+             stopped at a stale label flag",
+        ),
+        // The recomputation took over a redo that had not found all of its contracts again.
+        (
+            "recompute_flags",
+            Some(taken_over.as_str()),
+            "rerun `phase-runner redo --chain CHAIN --phase recompute-flags RANGE`",
+        ),
+    ] {
+        let range = format!("--from-block 0 --to-block {MULTI_BATCH_VERIFY_TARGET}");
+        let way_out = format!(
+            "while phase interpret is running; its redo is unfinished, so if no process is \
+             running it, finish it first: {}",
+            command.replace("CHAIN", SEPOLIA).replace("RANGE", &range)
+        );
+        // It is refused at its start, or by the retry when the other work begins a moment later.
+        for (before_batch, unfinished) in [(None, false), (Some(1), true)] {
+            let beside =
+                verify_redo_beside_an_interpret_redo(before_batch, mode, last_error).await?;
+            let error = &beside.error;
+            assert_eq!(error.kind(), ErrorKind::InvalidTransition, "{error}");
+            assert!(error.to_string().contains(&way_out), "{error}");
+            assert!(beside.compared.is_empty(), "{:?}", beside.compared);
+            assert_eq!(beside.unfinished, unfinished);
+        }
     }
     Ok(())
 }
@@ -6289,10 +6314,12 @@ struct BesideInterpretRedo {
 }
 
 /// Runs a Verify redo of two batches. The reference has a log of a discovered contract in the
-/// second one that is not stored. An Interpret redo of the same blocks takes the contract back. It
-/// begins before the given batch, or else before the Verify redo.
+/// second one that is not stored. An Interpret redo of the same blocks has taken the contract back.
+/// Its row looks like this before the given batch, or else before the Verify redo.
 async fn verify_redo_beside_an_interpret_redo(
     before_batch: Option<usize>,
+    mode: &'static str,
+    last_error: Option<&str>,
 ) -> Result<BesideInterpretRedo> {
     let scratch = ScratchDatabase::create("production_verify_redo_beside_interpret").await?;
     let pool = scratch.pool();
@@ -6325,14 +6352,15 @@ async fn verify_redo_beside_an_interpret_redo(
     let runner = verifier_runner(&scratch, reference.clone(), Arc::new(CompleteLivePhase))
         .await?
         .with_before_phase_context({
-            let pool = pool.clone();
+            let (pool, last_error) = (pool.clone(), last_error.map(str::to_owned));
             move |phase| {
                 let (pool, batches) = (pool.clone(), Arc::clone(&batches));
+                let last_error = last_error.clone();
                 async move {
                     if phase == PhaseName::Verify
                         && Some(batches.fetch_add(1, Ordering::SeqCst) + 1) == before_batch
                     {
-                        begin_interpret_redo(&pool, SEPOLIA)
+                        leave_interpret_redo(&pool, SEPOLIA, mode, last_error.as_deref())
                             .await
                             .expect("the Interpret redo begins");
                     }
@@ -6340,7 +6368,7 @@ async fn verify_redo_beside_an_interpret_redo(
             }
         });
     if before_batch.is_none() {
-        begin_interpret_redo(pool, SEPOLIA).await?;
+        leave_interpret_redo(pool, SEPOLIA, mode, last_error).await?;
     }
     let error = runner
         .redo(
@@ -6418,12 +6446,17 @@ async fn seed_discovered_contract(pool: &sqlx::PgPool, chain_id: &str) -> Result
     Ok(())
 }
 
-/// What the start of an Interpret redo and its first batch leave: the redo is on record, and the
-/// contracts discovered in its range are taken back until it reaches their blocks again.
-async fn begin_interpret_redo(pool: &sqlx::PgPool, chain_id: &str) -> Result<()> {
+/// What an Interpret redo leaves after its first batch: it is on record, and the contracts
+/// discovered in its range are taken back until it reaches their blocks again.
+async fn leave_interpret_redo(
+    pool: &sqlx::PgPool,
+    chain_id: &str,
+    mode: &str,
+    last_error: Option<&str>,
+) -> Result<()> {
     sqlx::query(
         "UPDATE chain_phase_state
-         SET phase_status = 'running', redo_in_progress = true, redo_mode = 'redo',
+         SET phase_status = 'running', redo_in_progress = true, redo_mode = $2, last_error = $3,
              redo_previous_phase_status = 'completed', redo_previous_started_at = started_at,
              redo_previous_finished_at = finished_at, finished_at = NULL,
              redo_attempt_generation = redo_attempt_generation + 1,
@@ -6431,6 +6464,8 @@ async fn begin_interpret_redo(pool: &sqlx::PgPool, chain_id: &str) -> Result<()>
          WHERE chain_id = $1 AND phase_name = 'interpret'",
     )
     .bind(chain_id)
+    .bind(mode)
+    .bind(last_error)
     .execute(pool)
     .await?;
     sqlx::query(

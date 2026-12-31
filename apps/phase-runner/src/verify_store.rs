@@ -49,12 +49,12 @@ impl VerificationStore {
         }
     }
 
-    /// Interpret's redo attempt generation, while no unfinished Interpret redo starts at or below
-    /// `to_block`.
+    /// Interpret's redo attempt generation, while no unfinished redo or flag recomputation of
+    /// Interpret starts at or below `to_block`.
     async fn settled_interpret(&self, chain_id: &str, to_block: i64) -> RunnerResult<i64> {
         let (generation, unfinished): (i64, bool) = sqlx::query_as(
             "SELECT redo_attempt_generation,
-                    COALESCE(redo_mode = 'redo' AND redo_from_block_number <= $2, false)
+                    COALESCE(redo_from_block_number <= $2, false)
              FROM chain_phase_state
              WHERE chain_id = $1 AND phase_name = 'interpret'",
         )

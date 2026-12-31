@@ -162,6 +162,16 @@ async fn a_recompute_takes_over_the_interpret_redo_that_a_stale_label_stopped() 
                 .contains(bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON),
             "{kind}: {stopped}"
         );
+        if !required {
+            let blocked = redo(RedoPhase::Phase(PhaseName::Ingest), 2, 2)
+                .await
+                .expect_err("the stopped redo blocks an Ingest redo");
+            let first = format!(
+                "finish it first: run `phase-runner redo --chain {chain} --phase recompute-flags \
+                 --from-block 2 --to-block 2`"
+            );
+            assert!(blocked.to_string().contains(&first), "{blocked}");
+        }
         let short = redo(RedoPhase::RecomputeFlags, 0, 1)
             .await
             .expect_err("a shorter recomputation would drop a part of the redo");

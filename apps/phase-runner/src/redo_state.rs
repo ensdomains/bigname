@@ -1,14 +1,15 @@
 use sqlx::{Connection, PgConnection, PgPool};
 
 use crate::{
-    config::{SourceConfig, SourceRole},
+    config::SourceConfig,
     error::{RunnerError, RunnerResult},
     phase::{BlockRange, PhaseName, PhaseProgress, RedoAttemptFence, RunMode},
     redo_manifest_audit::{ManifestAuthorityAttestationAudit, matches_active_redo},
+    redo_verify::require_discovered_contracts,
     state::PhaseStatus,
     transitions::{
-        PhaseStateRow, invalid_transition, lock_chain_phase_state, require_discovered_contracts,
-        require_no_running_verify_redo, require_start, row_for,
+        PhaseStateRow, invalid_transition, lock_chain_phase_state, require_no_running_verify_redo,
+        require_start, row_for,
     },
 };
 
@@ -63,9 +64,8 @@ pub(crate) async fn begin(
     let range = mode.range().ok_or_else(|| {
         RunnerError::data_integrity("explicit redo transition is missing its block range")
     })?;
-    let has_reference = |source: &SourceConfig| source.role == SourceRole::VerificationOnly;
-    if phase == PhaseName::Verify && sources.iter().any(has_reference) {
-        require_discovered_contracts(&mut transaction, &rows, chain_id, range).await?;
+    if phase == PhaseName::Verify {
+        require_discovered_contracts(&mut transaction, &rows, chain_id, range, sources).await?;
     }
     if automatic_discovery_ingest {
         crate::redo_discovery_authorization::require_locked(chain_id, phase, range, &previous)?;

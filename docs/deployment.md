@@ -3026,11 +3026,12 @@ What changes for an operator:
   afterwards, the redo now fails with `LockHeld`. It failed with
   `InvalidTransition` before.
 - A redo blocked by another phase's interrupted redo names the command that
-  finishes that redo. While Interpret records another interpreter content hash,
-  an interrupted Project redo cannot be finished. The refusal then asks for the
-  Interpret redo that has to come first. At an interrupted flag recomputation it
-  names no command. While Ingest reads `failed` after a start with other sources,
-  it asks for a supervisor start that checks Ingest again.
+  finishes that redo. For an Interpret redo that stopped at a stale label flag
+  that is a flag recomputation. While Interpret records another interpreter
+  content hash, an interrupted Project redo cannot be finished. The refusal then
+  asks for the Interpret redo that has to come first. At an interrupted flag
+  recomputation it names no command. While Ingest reads `failed` after a start
+  with other sources, it asks for a supervisor start that checks Ingest again.
 - A supervisor start that stops at an interrupted Project redo after such a
   change asks for that Interpret redo too. It named the Project command before,
   which was refused.
@@ -3046,11 +3047,12 @@ What changes for an operator:
   then. Before, it went on at its checkpoint. A redo of the whole extent then got
   the level of the new reference, whatever the first process had compared with. A
   long redo that is stopped now loses its progress.
-- An unfinished Interpret redo refuses such a Verify redo when it starts at or
-  below the end of Verify's range, because it has taken back the contracts that
-  it discovered there. An attempt that is already comparing goes on with the
-  contracts it began with. Before, both could confirm a history that misses the
-  logs of such a contract.
+- Such a Verify redo is refused while contracts that Interpret discovered can be
+  missing: beside an unfinished Interpret redo or flag recomputation that starts
+  at or below the end of its range, and before Interpret has adopted a manifest
+  change. An attempt that is already comparing goes on with the contracts it
+  began with. Before, it could confirm a history that misses the logs of such a
+  contract.
 - A rewind no longer waits for a required Interpret redo whose process was
   killed. The next supervisor start returns that redo to pending.
 

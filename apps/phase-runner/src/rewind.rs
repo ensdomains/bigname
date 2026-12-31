@@ -270,9 +270,10 @@ async fn unrecoverable_interpret(
         .as_deref()
         .is_some_and(owns_required_redo);
     // Nothing finishes a recomputation that this binary refuses to resume, required or not.
+    let recomputes = interpret.redo_mode.as_deref() == Some("recompute_flags");
     if let Some(rerun) = rerun
         .as_ref()
-        .filter(|rerun| !required || matches!(rerun, InterpretRerun::Refused(_)))
+        .filter(|rerun| !required || (recomputes && matches!(rerun, InterpretRerun::Refused(_))))
     {
         let range = retained_range(chain_id, interpret)?;
         return Ok(Some(format!(

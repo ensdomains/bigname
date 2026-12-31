@@ -291,7 +291,7 @@ async fn require_compatible_active_phase(
     Err(blocked_by(transaction, rows, chain_id, phase, row).await?)
 }
 
-async fn blocked_by(
+pub(crate) async fn blocked_by(
     transaction: &mut Transaction<'_, Postgres>,
     rows: &[PhaseStateRow],
     chain_id: &str,
@@ -308,24 +308,6 @@ async fn blocked_by(
             row.phase_name, row.phase_status
         ),
     ))
-}
-
-/// A Verify redo with a reference compares every contract that Interpret discovered. An Interpret
-/// redo starts by taking back those in its range, so an unfinished one refuses the Verify redo.
-pub(crate) async fn require_discovered_contracts(
-    transaction: &mut Transaction<'_, Postgres>,
-    rows: &[PhaseStateRow],
-    chain_id: &str,
-    range: BlockRange,
-) -> RunnerResult<()> {
-    let interpret = row_for(rows, PhaseName::Interpret)?;
-    let reaches_range = interpret
-        .redo_from_block_number
-        .is_some_and(|from| from <= range.to);
-    if interpret.redo_mode.as_deref() != Some("redo") || !reaches_range {
-        return Ok(());
-    }
-    Err(blocked_by(transaction, rows, chain_id, PhaseName::Verify, interpret).await?)
 }
 
 /// An interrupted Verify redo refuses no start. An Ingest redo widens it and clears its progress

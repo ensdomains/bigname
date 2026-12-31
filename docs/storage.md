@@ -1832,6 +1832,12 @@ the full range, whatever the redo began with. When the release also changed the
 manifests it names the range on record. The runner may refuse that one, and then
 names the full range.
 
+An Interpret redo that stopped at a label with a stale flag would stop there
+again. The refusal then names the [flag
+recomputation](deployment.md#phase-runner-configuration) that has to come first.
+While Project records a manifest change or another content hash, that one is
+refused too, and the refusal names no command.
+
 An interrupted Interpret redo or flag recomputation needs a completed Ingest. So
 does the Interpret redo that has to come before an interrupted Project redo. A
 start with another source list records a completed Ingest as failed. Until the
@@ -1855,12 +1861,21 @@ over from its first block. A redo without a reference compares nothing and
 reports `quick_synced` at most, so it always resumes there.
 
 One attempt of a Verify redo with a reference reads the watched contracts and
-events once and compares all of its batches with that reading. An Interpret redo
-starts by taking back the contracts that it discovered in its range and finds
-them again block by block. An unfinished one that starts at or below the end of
-Verify's range therefore refuses such a Verify redo, and the refusal says how to
-finish it. When the Interpret redo begins just before the attempt reads the list,
-the attempt fails and its retry gets that refusal.
+events once and compares all of its batches with that reading. It is refused
+while contracts that Interpret discovered can be missing from them, and the
+refusal says what has to come first:
+
+- An unfinished Interpret redo that starts at or below the end of Verify's
+  range. It starts by taking back the contracts that it discovered in its range
+  and finds them again block by block.
+- An unfinished flag recomputation that starts there, because it can have taken
+  over such a redo.
+- A manifest change that Interpret has not adopted. A discovered contract is
+  watched while the manifest version that found it is active, so Interpret has
+  to find it again under a new version.
+
+When one of the first two begins just before the attempt reads the list, the
+attempt fails and its retry gets that refusal.
 
 An interrupted Verify redo refuses no Ingest redo, because the logs that Verify
 misses can be the ones that redo fetches. When an Ingest redo reaches blocks at or

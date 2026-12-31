@@ -10,7 +10,7 @@ use bigname_manifests::{load_repository, registry_announcement_topic0, sync_sche
 use phase_runner::{
     INTERPRETER_CONTENT_HASH, PROJECTION_CONTENT_HASH,
     capacity::CapacityGuard,
-    config::{CapacityConfig, ChainConfig, SeedBasis, SourceConfig, TimingConfig},
+    config::{CapacityConfig, ChainConfig, SeedBasis, SourceConfig, SourceRole, TimingConfig},
     error::ErrorKind,
     heads::BlockMarker,
     phase::{BlockRange, PhaseName, PhaseSet, RunMode},
@@ -1123,6 +1123,82 @@ fn copy_deployment_profile_with_ens_v2_registries(
         fs::write(path, edit(original))?;
     }
     Ok(target)
+}
+
+/// A discovered contract is watched while the manifest version that found it is active. After a new
+/// version, Interpret has to find it again before a reference can confirm the stored logs.
+#[tokio::test]
+async fn a_manifest_change_refuses_a_verify_redo_with_a_reference() -> Result<()> {
+    const CHAIN: &str = "ethereum-sepolia";
+    const FOUND: &str = "0x00000000000000000000000000000000000000d1";
+    const HEAD: i64 = 12_000_000;
+    let scratch = ScratchDatabase::create("production_manifest_change_verify_redo").await?;
+    let pool = scratch.pool();
+    let version_3 = checked_in_sepolia_root();
+    sync_schema_v2_repository(pool, &load_repository(&version_3)?).await?;
+    let intake = seed_completed_ingest_range_through(&scratch, CHAIN, HEAD).await?;
+    seed_announced_registry_address(pool, CHAIN, "ens", FOUND).await?;
+    sqlx::query(
+        "UPDATE chain_phase_state derived
+         SET phase_status = 'completed', started_at = now(), finished_at = now(),
+             current_block_number = ingest.current_block_number,
+             current_block_hash = ingest.current_block_hash,
+             target_block_number = ingest.current_block_number,
+             target_block_hash = ingest.current_block_hash,
+             input_content_hash = CASE derived.phase_name WHEN 'project' THEN $3 ELSE $2 END,
+             verification_level = CASE derived.phase_name WHEN 'verify' THEN 'quick_synced' END
+         FROM chain_phase_state ingest
+         WHERE derived.chain_id = $1 AND ingest.chain_id = $1 AND ingest.phase_name = 'ingest'
+           AND derived.phase_name IN ('interpret', 'project', 'verify')",
+    )
+    .bind(CHAIN)
+    .bind(INTERPRETER_CONTENT_HASH)
+    .bind(PROJECTION_CONTENT_HASH)
+    .execute(pool)
+    .await?;
+    let is_watched = || async {
+        let filter = load_persisted_watch_filter(pool, CHAIN, 0, HEAD).await?;
+        let queries = filter.queries();
+        let mut addresses = queries.iter().flat_map(|query| &query.addresses);
+        anyhow::Ok(addresses.any(|address| address == FOUND))
+    };
+    assert!(is_watched().await?);
+
+    let version_4 = std::env::temp_dir().join(format!("bigname-registry-v4-{}", Uuid::new_v4()));
+    copy_dir(&version_3, &version_4)?;
+    let family = version_4.join("ethereum/ens/ens_v2_registry_l1");
+    let manifest = fs::read_to_string(family.join("v3.toml"))?;
+    let manifest = manifest.replacen("manifest_version = 3", "manifest_version = 4", 1);
+    fs::write(family.join("v4.toml"), manifest)?;
+    fs::remove_file(family.join("v3.toml"))?;
+    sync_schema_v2_repository(pool, &load_repository(&version_4)?).await?;
+    fs::remove_dir_all(&version_4)?;
+    assert!(!is_watched().await?);
+
+    let mut sources = intake.sources.to_vec();
+    sources.push(SourceConfig::new_with_role(
+        CHAIN,
+        "reference",
+        "rpc",
+        SeedBasis::NewSignatureRange,
+        0,
+        SourceRole::VerificationOnly,
+        "http://127.0.0.1:2",
+    )?);
+    let runner = loopback_runner(&scratch, "manifest-change-verify-redo")?;
+    let refused = runner
+        .redo(
+            &ChainConfig::new(CHAIN, sources, false)?,
+            RedoPhase::Phase(PhaseName::Verify),
+            BlockRange::new(0, HEAD)?,
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("a contract is missing until Interpret has run under the new version");
+    let reason = "before Interpret has adopted the manifest change";
+    assert!(refused.to_string().contains(reason), "{refused}");
+    drop(runner);
+    scratch.cleanup().await
 }
 
 fn without_approval_for_all(manifest: String) -> String {

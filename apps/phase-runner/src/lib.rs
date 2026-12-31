@@ -43,6 +43,7 @@ mod redo_rerun;
 mod redo_stamp;
 mod redo_state;
 mod redo_supersede;
+mod redo_verify;
 pub mod rewind;
 pub mod rpc_chain_check;
 pub mod runner;
