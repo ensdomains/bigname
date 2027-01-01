@@ -2506,10 +2506,10 @@ record, permission, or primary-name fact by itself. The verdict gates how the
 decoded text is consumed: Project reads it at build time and composes the text
 into name-typed output only when the verdict is true. A later verdict change
 does not reach projections by itself — a recompute-flags verdict flip stamps a
-redo only for a surface visibility-class transition, so a flip on a label with
-no name surface propagates through the full-range Project redo the
-[recompute-flags runbook](deployment.md) requires after a normalizer-version
-bump, not automatically. A false or error verdict keeps the proven bytes in the
+redo only for a surface visibility-class transition on its own chain, so any
+other flip propagates through the full-range Project redo on every chain that the
+[recompute-flags runbook](deployment.md#stale-label-flags) requires, not
+automatically. A false or error verdict keeps the proven bytes in the
 store but withholds the text from names, so serving falls back to the
 documented [non-name forms](glossary.md#non-name-form) — the escape-encoded raw
 bytes when the label does not decode, the labelhash placeholder when it does.

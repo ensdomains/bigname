@@ -1294,15 +1294,20 @@ does not depend on `RUST_LOG`.
 
 A normalizer-version bump (a change to the `ENS_NORMALIZER_VERSION` constant)
 changes both content hashes, and a recompute waits until Interpret has adopted the
-new one. So per chain:
+new one. Finish an interrupted recompute before you install such a release,
+because the new binary refuses to resume it. All chains share their labels, so
+complete each step on every chain before you begin the next step. Stop the
+supervisor before every redo command:
 
 1. Run the full-range Interpret redo that the runner asks for. It stops at the
    first [stale label flag](#stale-label-flags).
 2. Run `recompute-flags` over the chain's full retained range
    (`--from-block`/`--to-block` are required and a bounded range skips labels
    whose only selection arm is range-scoped).
-3. Finish the Interpret redo as [Stale label flags](#stale-label-flags) describes.
-4. Run a full-range Project redo.
+3. Finish the Interpret redo by steps 3 to 5 of
+   [Stale label flags](#stale-label-flags).
+4. Run a full-range Project redo. An earlier one can have stored names before
+   another chain's recompute changed a label in them.
 
 This is the same full-range redo the
 [rainbow-table import](storage.md#rainbow-table-preimage-import) requires:
@@ -1377,23 +1382,29 @@ All chains share their labels. A recompute finds a label on the chain, and at th
 block, that observed it last. That can be another chain than the one that
 stopped.
 
-1. Look up the chain and block of every listed id:
+Stop the supervisor before every redo command in these steps, also after it has
+stopped at this chain. It can still be running the other chains, and a redo
+command first synchronizes the manifests, which needs the phase locks of all
+chains.
+
+1. Look up every listed id:
 
    ```sql
-   SELECT provenance ->> 'chain_id' AS chain, provenance ->> 'block_number' AS block
+   SELECT labelhash AS id, provenance ->> 'chain_id' AS chain,
+          provenance ->> 'block_number' AS block, normalized_under_version AS verdict
    FROM bigname_phase.label_preimages WHERE labelhash IN ('<id>')
    UNION ALL
-   SELECT chain_id, block_number::text
+   SELECT logical_name_id, chain_id, block_number::text, NULL
    FROM bigname_phase.name_surfaces WHERE logical_name_id IN ('<id>');
    ```
 
-2. Stop the supervisor, because it can still be running the other chains. On every
-   chain in the result, run `recompute-flags` over a range that holds its blocks. A
-   row without a chain comes from the
+2. On every chain in the result, run `recompute-flags` over a range that holds its
+   blocks. On a chain where an Interpret redo stopped at a stale flag, the range
+   also has to cover that redo. A row without a chain comes from the
    [rainbow-table import](storage.md#rainbow-table-preimage-import). For that one,
-   any range on the chain that stopped will do. On a chain where an Interpret redo
-   stopped at a stale flag, the range also has to cover that redo.
-3. Start the supervisor. It runs a required Interpret redo by itself.
+   any range that Interpret has completed will do, on any chain.
+3. Start the supervisor. It resumes a normal Interpret run, and it runs a required
+   Interpret redo by itself.
 4. The supervisor does not run an Interpret redo that an operator began, or one
    that needs an attestation. If the start stops at such a redo, read its range:
 
@@ -1406,9 +1417,15 @@ stopped.
    Rerun the Interpret redo over exactly that range. If the runner asks for
    `--attest-watch-set-coverage`, add the token that it prints. Then start the
    supervisor again.
+5. The error lists the ids of one batch, so the next attempt can stop at others.
+   Repeat steps 1 to 4 until no chain stops at a flag.
+6. Run the query of step 1 again for all ids. Where a label's verdict changed,
+   names that Project has stored on any chain can keep the old one. Run one
+   full-range Project redo on every chain then.
 
-The error lists the ids of one batch, so the next attempt can stop at others.
-Repeat the steps then.
+If no chain has completed an Interpret batch yet, `label_preimages` holds imported
+rows only. Delete them with `DELETE FROM bigname_phase.label_preimages;` and run
+the import again.
 
 A recompute that covers a stopped Interpret redo takes the redo over. When it
 completes, it records a required Interpret redo over its own range. That redo
@@ -1420,6 +1437,9 @@ Finish that work, and then run the recompute again:
 
 - Ingest is not completed. Start the supervisor, which completes Ingest or prints
   the command that does.
+- The range ends above the published head, as it can after a rewind. Start the
+  supervisor. Live fetches the missing blocks, and the chain stops at the flag
+  again.
 - Another recompute was interrupted. Rerun it over exactly the range that the
   refusal names.
 - An Interpret redo is unfinished that did not stop at a stale flag. The refusal
