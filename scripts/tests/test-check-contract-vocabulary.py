@@ -10,6 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = "apps/api/openapi.json"
 SCRIPT = "tools/benchmark-gate/node-scale-http.py"
+WORKLOAD = "tools/benchmark-gate/src/api_load/workload.rs"
+REFERENCE = "site/docs/index.html"
 
 
 class ContractVocabulary(unittest.TestCase):
@@ -30,9 +32,11 @@ class ContractVocabulary(unittest.TestCase):
         self.assertEqual(result.returncode, 1 if result.stderr else 0, result.stderr)
         return result.stderr
 
-    def rename(self, old, new):
-        contract = self.root / CONTRACT
-        contract.write_text(contract.read_text().replace(f'"{old}"', f'"{new}"'))
+    def rename(self, old, new, file=CONTRACT):
+        path = self.root / file
+        text = path.read_text()
+        self.assertIn(f'"{old}"', text)
+        path.write_text(text.replace(f'"{old}"', f'"{new}"'))
 
     def test_the_repository_passes(self):
         self.assertEqual(self.errors(), "")
@@ -52,10 +56,53 @@ class ContractVocabulary(unittest.TestCase):
         self.assertIn("the API contract has no invalid_normalized_name", self.errors())
 
     def test_a_renamed_parameter_fails_where_a_client_sends_it(self):
-        workload = "tools/benchmark-gate/src/api_load/workload.rs"
-        for name, client in [("expires_after", SCRIPT), ("coin_type", workload)]:
+        for name, client in [("expires_after", SCRIPT), ("coin_type", WORKLOAD)]:
             self.rename(name, "another_name")
             self.assertRegex(self.errors(), rf"{client}:\d+: the API contract has no {name}")
+
+    def test_a_misspelt_parameter_fails_in_either_kind_of_quotes(self):
+        script = self.root / SCRIPT
+        script.write_text(script.read_text().replace('"expires_after"', "'expires_aftr'"))
+        self.assertRegex(self.errors(), rf"{SCRIPT}:\d+: the API contract has no expires_aftr")
+
+    def test_every_kind_of_label_in_the_reference_is_read(self):
+        labels = {
+            "node": "a shared field list",
+            "grants": "a list of objects",
+            "conflict": "a status",
+        }
+        for name in labels:
+            self.rename(name, "another_name")
+        errors = self.errors()
+        for name, label in labels.items():
+            with self.subTest(label):
+                self.assertRegex(errors, rf"{REFERENCE}:\d+: the API contract has no {name}\n")
+
+    def test_an_exception_holds_only_in_the_text_it_explains(self):
+        uses = {
+            REFERENCE: ("former_registrant", "<code>relation=former_registrant</code>"),
+            WORKLOAD: ("token_holder", '// ("relation", "token_holder")'),
+        }
+        for file, (_, use) in uses.items():
+            with (self.root / file).open("a") as text:
+                text.write(f"\n{use}\n")
+        errors = self.errors()
+        for file, (name, _) in uses.items():
+            with self.subTest(file):
+                self.assertRegex(errors, rf"{file}:\d+: the API contract has no {name}\n")
+
+    def test_a_comment_or_a_test_is_no_evidence_for_a_served_value(self):
+        source = "crates/storage/src/families/name/resolution_path.rs"
+        missing = "no_live_ens_v2_entry is listed in this script but not in the source"
+        (self.root / "crates").unlink()
+        (self.root / source).parent.mkdir(parents=True)
+        shutil.copy(ROOT / source, self.root / source)
+        self.assertNotIn(missing, self.errors())
+        self.rename("no_live_ens_v2_entry", "another_name", source)
+        with (self.root / source).open("a") as text:
+            text.write('\n// "no_live_ens_v2_entry"\n#[cfg(test)]\nmod tests {\n')
+            text.write('    const OLD: &str = "no_live_ens_v2_entry";\n}\n')
+        self.assertIn(missing, self.errors())
 
     def test_a_script_that_does_not_compile_fails(self):
         with (self.root / SCRIPT).open("a") as script:
