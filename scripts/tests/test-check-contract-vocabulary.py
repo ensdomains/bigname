@@ -43,6 +43,12 @@ class ContractVocabulary(unittest.TestCase):
     def test_the_repository_passes(self):
         self.assertEqual(self.errors(), "")
 
+    def test_a_description_and_an_escape_are_no_names(self):
+        self.replace(REFERENCE, "'The name the row belongs to.'", "'ENSIP-15 normalized.'")
+        self.replace(SCRIPT, '"expires_after"', r'b"expires_after\nexpires_before"')
+        self.replace(WORKLOAD, '"coin_type"', r'"coin_type\ncoin_type"')
+        self.assertEqual(self.errors(), "")
+
     def test_a_renamed_field_fails_in_the_site_and_the_tools(self):
         self.rename("read_status", "answer_status")
         errors = self.errors()
@@ -71,6 +77,7 @@ class ContractVocabulary(unittest.TestCase):
             "former_registrant": (REFERENCE, "relation=owner", "relation=former_registrant"),
             "evnts": (REFERENCE, "counts.roles, counts.events", "counts.roles,counts.evnts"),
             "stael": (REFERENCE, "'409', 'stale'", "'409', 'stael'"),
+            "recrds": (REFERENCE, "'records.{key}'", "'recrds.{key}'"),
             "detials": (REFERENCE, "values: ['feed', 'detail']", "values: ['feed', 'detials']"),
             "token_lineage": (REFERENCE, "token_lineage_id", "token_lineage"),
         }

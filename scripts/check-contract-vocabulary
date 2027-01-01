@@ -112,14 +112,15 @@ LABEL = re.compile(r"(?s)<code>(.*?)</code>|\{ name: '([^']+)', in: '")
 # A term, or the values or the default of a parameter.
 TERM = re.compile(r"<dt>([^<]*)</dt>|\bvalues: \[([^\]]*)\]|\bdefault: '([^']*)'")
 # The cells of a row that are plain text. A row that holds a list is the menu of the page.
-ROW = re.compile(r"(?:\[|\],)\s*\[((?:\s*'(?:[^'\\]|\\.)*',?)+)(?!,?\s*\[)")
-CELL = re.compile(r"'((?:[^'\\]|\\.)*)'")
+ROW = re.compile(r"(?:\[|\],)\s*\[((?:\s*'[^']*',?)+)(?!,?\s*\[)")
+CELL = re.compile(r"'([^']*)'")
 # Two words side by side. The status before an error code is no word.
-PROSE = re.compile(r"[^\d\s,]\s+[\w(]")
+PROSE = re.compile(r"(?<![^\s,])(?![1-5]\d\d\s)[^\s,]+\s+[\w(]")
+ESCAPE = re.compile(r"(?s)\\.")
 # Notes in a sample, tags, placeholders and entities. Then paths, the names of functions and
 # manual pages, the family of a record key, and ENS names.
 NO_NAME = re.compile(
-    r'(?s)<span class="c">.*?</span>|<[^>]*>|&lt;.*?&gt;|(?<=\.)\{\w+\}|&\w+;'
+    r'(?s)<span class="c">.*?</span>|<[^>]*>|&lt;.*?&gt;|\.\{\w+\}|&\w+;'
     r"|(?<![a-z0-9])/[\w/.{}:-]*|[\w-]+\(|\baddr:|[\w.-]*\.eth\b|\beth\b"
 )
 TEST_FILE = re.compile(r"(?:^|[/_])tests?[/_.-]")
@@ -168,7 +169,7 @@ def rust_code(root, folder):
 
 
 def blank(match):
-    return " " * len(match.group())
+    return re.sub(r"[^\n]", " ", match.group())
 
 
 def captured(pattern, text):
@@ -195,7 +196,8 @@ def strings(path, text):
     if path.suffix == ".py":
         for node in ast.walk(ast.parse(text)):
             if isinstance(node, ast.Constant):
-                yield node.lineno, str(node.value)
+                raw = isinstance(node.value, bytes)
+                yield node.lineno, node.value.decode("latin-1") if raw else str(node.value)
     else:
         for token in RUST_TOKEN.finditer(text):
             yield line_of(text, token.start()), token[1] or ""
@@ -226,7 +228,7 @@ def main(root):
 
     site = [path for kind in ("html", "js") for path in (root / "site").rglob(f"*.{kind}")]
     for page in sorted(str(path.relative_to(root)) for path in site):
-        text = CITATION.sub(blank, read(page))
+        text = ESCAPE.sub(blank, CITATION.sub(blank, read(page)))
         unlisted = [
             route.span() for route in ROUTE.finditer(text) if route[1] not in contract["paths"]
         ]
@@ -248,7 +250,7 @@ def main(root):
             file = str(path.relative_to(root))
             own = set(OWN.get(file, "").split())
             for line, string in strings(path, read(file)):
-                for name in SNAKE_CASE.findall(string):
+                for name in SNAKE_CASE.findall(ESCAPE.sub(" ", string)):
                     check(file, line, name, known | own)
 
     code = api_code + rust_code(root, "crates")
