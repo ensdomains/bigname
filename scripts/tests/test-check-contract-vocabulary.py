@@ -32,11 +32,13 @@ class ContractVocabulary(unittest.TestCase):
         self.assertEqual(result.returncode, 1 if result.stderr else 0, result.stderr)
         return result.stderr
 
+    def replace(self, file, old, new):
+        text = (self.root / file).read_text()
+        self.assertIn(old, text)
+        (self.root / file).write_text(text.replace(old, new))
+
     def rename(self, old, new, file=CONTRACT):
-        path = self.root / file
-        text = path.read_text()
-        self.assertIn(f'"{old}"', text)
-        path.write_text(text.replace(f'"{old}"', f'"{new}"'))
+        self.replace(file, f'"{old}"', f'"{new}"')
 
     def test_the_repository_passes(self):
         self.assertEqual(self.errors(), "")
@@ -60,10 +62,22 @@ class ContractVocabulary(unittest.TestCase):
             self.rename(name, "another_name")
             self.assertRegex(self.errors(), rf"{client}:\d+: the API contract has no {name}")
 
-    def test_a_misspelt_parameter_fails_in_either_kind_of_quotes(self):
-        script = self.root / SCRIPT
-        script.write_text(script.read_text().replace('"expires_after"', "'expires_aftr'"))
-        self.assertRegex(self.errors(), rf"{SCRIPT}:\d+: the API contract has no expires_aftr")
+    def test_a_stale_name_fails_however_it_is_written(self):
+        stale = {
+            "expires_aftr": (SCRIPT, '"expires_after"', "'expires_aftr'"),
+            "include_in": (SCRIPT, '"text:url", "include"', '"text:url","include_in"'),
+            "token_holder": (WORKLOAD, '("coin_type", coin_type)', '("relation", "token_holder")'),
+            "former_registrant": (REFERENCE, "relation=owner", "relation=former_registrant"),
+            "evnts": (REFERENCE, "counts.roles, counts.events", "counts.roles,counts.evnts"),
+            "detials": (REFERENCE, "values: ['feed', 'detail']", "values: ['feed', 'detials']"),
+            "token_lineage": (REFERENCE, "token_lineage_id", "token_lineage"),
+        }
+        for change in stale.values():
+            self.replace(*change)
+        errors = self.errors()
+        for name, (file, _, new) in stale.items():
+            with self.subTest(new):
+                self.assertRegex(errors, rf"{file}:\d+: the API contract has no {name}\n")
 
     def test_every_kind_of_label_in_the_reference_is_read(self):
         labels = {
@@ -77,19 +91,6 @@ class ContractVocabulary(unittest.TestCase):
         for name, label in labels.items():
             with self.subTest(label):
                 self.assertRegex(errors, rf"{REFERENCE}:\d+: the API contract has no {name}\n")
-
-    def test_an_exception_holds_only_in_the_text_it_explains(self):
-        uses = {
-            REFERENCE: ("former_registrant", "<code>relation=former_registrant</code>"),
-            WORKLOAD: ("token_holder", '// ("relation", "token_holder")'),
-        }
-        for file, (_, use) in uses.items():
-            with (self.root / file).open("a") as text:
-                text.write(f"\n{use}\n")
-        errors = self.errors()
-        for file, (name, _) in uses.items():
-            with self.subTest(file):
-                self.assertRegex(errors, rf"{file}:\d+: the API contract has no {name}\n")
 
     def test_a_comment_or_a_test_is_no_evidence_for_a_served_value(self):
         source = "crates/storage/src/families/name/resolution_path.rs"

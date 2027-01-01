@@ -5,47 +5,49 @@ The contract is apps/api/openapi.json: its property names, parameter names and e
 page or a tool that uses a name no part of the contract has fails here. The check does not know
 which route a name belongs to, so a name that leaves one route and stays on another passes.
 
-- site/: every snake_case word outside paths and function calls. In the API reference also every
-  other word in a code tag, and the names in terms, in the first cell of a row and in parameter
-  lists. Routes that the contract leaves out, such as /healthz, are held against the source of
-  the API.
-- tools/benchmark-gate/: every snake_case name that is a string of its own, or part of a path or
-  a list, in its API clients, and every parameter in their URLs. All of its Python has to compile.
+- site/: every snake_case word. In the API reference also every other word in a code tag outside
+  paths and function calls, and the names of the parameters. A term, the first cell of a row and
+  the values of a parameter count where they are names and no sentence. Routes that the contract
+  leaves out, such as /healthz, are held against the source of the API.
+- tools/benchmark-gate/: every snake_case word in the strings of its API clients. All of its
+  Python has to compile.
 
 Usage: check-contract-vocabulary [ROOT]
 """
 
+import ast
 import json
 import re
 import sys
 from pathlib import Path
 
 REFERENCE = "site/docs/index.html"
-PAGES = ("site/index.html", REFERENCE)
 TOOLS = "tools/benchmark-gate"
 CLIENTS = ("node-scale-http.py", "src/api_load.rs", "src/api_load/**/*.rs")
 # These parts of api_load read the database.
 DATABASE_READERS = re.compile(r"/api_load/(corpus|preflight)\b")
-SOURCES = ("apps/api/src", "crates")
+API_SOURCE = "apps/api/src"
 
 # Values of fields that the contract types as plain strings, and keys of its open maps. Each has
 # to stand in quotes in the Rust source, outside comments and tests.
 SERVED = """
 abi_content_type_not_single_bit abi_observations_not_supported abi_observations_stale avatar base
 basenames binding_enumeration_not_supported ccip_read_failed claim_name_not_normalizable
-claim_not_normalized current_authority_not_projected ens ethereum evm gateway_destination_refused
-inventory_not_authoritative inventory_not_available mixed_exact_name_corpus name_history
-name_profile no_live_ens_v2_entry not_supported_for_namespace permission_support_unknown
-permissions_partially_listed quick_synced read_failed record_links_not_applicable
-resolved_target_mismatch subnames temporarily_unavailable unsupported_reason_missing
-unsupported_reason_unrecognized verified_record_read_failed verified_records
+claim_not_normalized correlation_kind current_authority_not_projected ens ethereum evm
+gateway_destination_refused inventory_not_authoritative inventory_not_available
+mixed_exact_name_corpus name_history name_profile no_live_ens_v2_entry not_supported_for_namespace
+permission_support_unknown permissions_partially_listed quick_synced read_failed
+record_links_not_applicable resolved_target_mismatch subnames temporarily_unavailable
+unsupported_reason_missing unsupported_reason_unrecognized verified_record_read_failed
+verified_records
 """
 # Text with words that the contract does not have, by file. The check passes over this text only,
 # so the same word fails anywhere else.
 EXPLAINED = {
     REFERENCE: [
-        "$ curl",
-        "application/json",
+        "$ curl -s",
+        "-H 'content-type: application/json'",
+        "-d '",
         '"the requested route option is not supported"',
         "&lt;numeric_chain_id&gt;",
         "<code>alice.</code>",
@@ -73,36 +75,53 @@ EXPLAINED = {
 # Words that a benchmark client uses for itself, such as the keys of its report, by file.
 OWN = {
     f"{TOOLS}/node-scale-http.py": """
-        byte_observation bytes_epoch_visible changed_resolver changed_text_url direct_children
-        feature_gate_complete first_request_ms interpreter_content_hash p50_ms p95_ms p99_ms
-        raw_digest request_body resolver_cohort response_sha256 returned_hits rolling_keccak256
-        sample_count samples_ms search_cohorts source_head store_true warm_budget_pass""",
-    f"{TOOLS}/src/api_load.rs": "response_body_error transport_error",
-    f"{TOOLS}/src/api_load/probes.rs": "http_200 missing_code transport_error",
+        byte_observation bytes_epoch_visible changed_resolver changed_text_url
+        direct_children feature_gate_complete first_request_ms interpreter_content_hash
+        p50_ms p95_ms p99_ms raw_digest request_body resolver_cohort response_sha256
+        returned_hits rolling_keccak256 sample_count samples_ms search_cohorts source_head
+        store_true warm_budget_pass""",
+    f"{TOOLS}/src/api_load.rs": """
+        achieved_qps records_aggregate_empty records_aggregate_populated records_empty
+        records_populated response_body_error success_percent transport_error
+        validated_responses""",
+    f"{TOOLS}/src/api_load/probes.rs": "http_200 http_409 missing_code transport_error",
     f"{TOOLS}/src/api_load/report.rs": "ens_v2_resolver_l1",
     f"{TOOLS}/src/api_load/seeding.rs": "address_history address_names",
-    f"{TOOLS}/src/api_load/tests/reporting.rs": "content_hash text_records",
-    f"{TOOLS}/src/api_load/workload.rs": "address_history address_names",
+    f"{TOOLS}/src/api_load/tests/reporting.rs": """
+        api_load content_hash corpus_failure_report endpoint_failure_report health_failures
+        load_api_preflight_identity preflight_failures records_aggregate_populated
+        records_populated text_records""",
+    f"{TOOLS}/src/api_load/tests/timing.rs": """
+        api_load api_validation_sample_every build_endpoint_report execute_window
+        known_good_evidence sample_request scheduled_start""",
+    f"{TOOLS}/src/api_load/validation.rs": "expected_kind",
+    f"{TOOLS}/src/api_load/workload.rs": "address_history address_names coverage_tests",
     f"{TOOLS}/src/api_load/workload/coverage_tests.rs": """
         address_history address_names ens_v1_resolver_l1""",
-    f"{TOOLS}/src/api_load/workload/resolver.rs": "basenames_base_resolver ens_v1_resolver_l1",
+    f"{TOOLS}/src/api_load/workload/resolver.rs": """
+        basenames_base_resolver ens_v1_resolver_l1 expected_page_size""",
 }
 JSON_WORDS = {"false", "null", "true"}
 
-SNAKE_CASE = re.compile(r"(?<![\w$/-])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![\w(-])")
-NAME = re.compile(r"(?<![\w/-])[a-z][a-z0-9_]*(?![\w(-])")
+SNAKE_CASE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+NAME = re.compile(r"\b[a-z][a-z0-9_]*\b")
 CITATION = re.compile(r"\(upstream: [^)]*\)")
 ROUTE = re.compile(r"(?ms)^\{\n.*?path: '([^']+)'.*?^\},?$")
-CODE = re.compile(r"(?s)<code>(.*?)</code>|\{ name: '([^']+)', in: '")
-TERM_OR_CELL = re.compile(r"<dt>([^<]*)</dt>|(?:\[|\],)\s*\[\s*'((?:[^'\\]|\\.)*)',\s*['`]")
-# Names with commas between them, each after the status it answers with, if any.
-LIST_OF_NAMES = re.compile(r"(?:(?:\d{3} )?[^\s,]+(?:, |$))+")
-# Notes in a sample, tags, placeholders, entities, the family of a record key, and ENS names.
-NO_NAME = re.compile(
-    r'(?s)<span class="c">.*?</span>|<[^>]*>|&lt;.*?&gt;|&\w+;|(?<=\.)\{\w+\}|\baddr:'
-    r"|[\w.-]*\.eth\b|\beth\b"
+# A code tag, or the name of a parameter.
+LABEL = re.compile(r"(?s)<code>(.*?)</code>|\{ name: '([^']+)', in: '")
+# A term, the first cell of a row, or the values or the default of a parameter.
+TERM = re.compile(
+    r"<dt>([^<]*)</dt>|(?:\[|\],)\s*\[\s*'((?:[^'\\]|\\.)*)',\s*['`]"
+    r"|\bvalues: \[([^\]]*)\]|\bdefault: '([^']*)'"
 )
-CLIENT = re.compile(r"""(["'])([\w/,]+)\1|[?&"'](\w+)=""")
+# Two words side by side. The status before an error code is no word.
+PROSE = re.compile(r"[^\d\s,]\s+[\w(]")
+# Notes in a sample, tags, placeholders and entities. Then paths, the names of functions and
+# manual pages, the family of a record key, and ENS names.
+NO_NAME = re.compile(
+    r'(?s)<span class="c">.*?</span>|<[^>]*>|&lt;.*?&gt;|(?<=\.)\{\w+\}|&\w+;'
+    r"|(?<![a-z0-9])/[\w/.{}:-]*|[\w-]+\(|\baddr:|[\w.-]*\.eth\b|\beth\b"
+)
 TEST_FILE = re.compile(r"(?:^|[/_])tests?[/_.-]")
 # An item that only tests compile, up to its end at the same indentation.
 TEST_ITEM = re.compile(
@@ -133,10 +152,10 @@ def contract_names(node, names, parent=None):
     return names
 
 
-def api_code(root):
-    """The Rust source without comments and tests."""
+def rust_code(root, folder):
+    """The Rust source in a folder without comments and tests."""
     files, test_modules = {}, set()
-    for path in (path for folder in SOURCES for path in (root / folder).rglob("*.rs")):
+    for path in (root / folder).rglob("*.rs"):
         if not TEST_FILE.search(str(path.relative_to(root))):
             files[path] = path.read_text()
             home = path.parent if path.stem in ("lib", "main", "mod") else path.with_suffix("")
@@ -154,9 +173,9 @@ def blank(match):
 
 def reference_names(text):
     """The names in the labels of the API reference, each with its offset."""
-    labels = list(CODE.finditer(text))
-    for label in TERM_OR_CELL.finditer(text):
-        if LIST_OF_NAMES.fullmatch(label[label.lastindex]):
+    labels = list(LABEL.finditer(text))
+    for label in TERM.finditer(text):
+        if not PROSE.search(NO_NAME.sub(blank, label[label.lastindex])):
             labels.append(label)
     for label in labels:
         for name in NAME.finditer(NO_NAME.sub(blank, label[label.lastindex])):
@@ -164,21 +183,28 @@ def reference_names(text):
                 yield label.start(label.lastindex) + name.start(), name.group()
 
 
-def client_names(text):
-    """The snake_case names in the strings and URL parameters of a client, each with its offset."""
-    for match in CLIENT.finditer(text):
-        for name in re.split("[/,]", match[match.lastindex]):
-            if SNAKE_CASE.fullmatch(name):
-                yield match.start(), name
+def strings(path, text):
+    """The strings of an API client, each with the line it starts on."""
+    if path.suffix == ".py":
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                yield node.lineno, node.value
+    else:
+        for token in RUST_TOKEN.finditer(text):
+            yield line_of(text, token.start()), token[1] or ""
+
+
+def line_of(text, offset):
+    return text.count("\n", 0, offset) + 1
 
 
 def main(root):
     contract = json.loads((root / "apps/api/openapi.json").read_text())
     served = set(SERVED.split())
     known = contract_names(contract, set()) | served
-    code = api_code(root)
-    code_words = set(re.findall(r"\w+", code))
-    problems, used = [], set()
+    api_code = rust_code(root, API_SOURCE)
+    api_words = set(re.findall(r"\w+", api_code))
+    problems, used, broken = [], set(), set()
 
     def read(file):
         text = (root / file).read_text()
@@ -188,13 +214,13 @@ def main(root):
             text = text.replace(part, " " * len(part))
         return text
 
-    def check(file, text, offset, name, names):
+    def check(file, line, name, names):
         used.add((file, name))
         if name not in names:
-            line = text.count("\n", 0, offset) + 1
             problems.append(f"{file}:{line}: the API contract has no {name}")
 
-    for page in PAGES:
+    site = [path for kind in ("html", "js") for path in (root / "site").rglob(f"*.{kind}")]
+    for page in sorted(str(path.relative_to(root)) for path in site):
         text = CITATION.sub(blank, read(page))
         unlisted = [
             route.span() for route in ROUTE.finditer(text) if route[1] not in contract["paths"]
@@ -204,19 +230,23 @@ def main(root):
             names += reference_names(text)
         for offset, name in names:
             inside = any(start <= offset < end for start, end in unlisted)
-            check(page, text, offset, name, known | code_words if inside else known)
+            check(page, line_of(text, offset), name, known | api_words if inside else known)
     for path in sorted((root / TOOLS).glob("*.py")):
         try:
             compile(path.read_text(), str(path), "exec")
         except SyntaxError as error:
+            broken.add(path)
             problems.append(f"{path.relative_to(root)}:{error.lineno}: {error.msg}")
     clients = {path for client in CLIENTS for path in (root / TOOLS).glob(client)}
-    for path in sorted(path for path in clients if not DATABASE_READERS.search(str(path))):
-        file = str(path.relative_to(root))
-        text, own = read(file), set(OWN.get(file, "").split())
-        for offset, name in client_names(text):
-            check(file, text, offset, name, known | own)
+    for path in sorted(clients - broken):
+        if not DATABASE_READERS.search(str(path)):
+            file = str(path.relative_to(root))
+            own = set(OWN.get(file, "").split())
+            for line, string in strings(path, read(file)):
+                for name in SNAKE_CASE.findall(string):
+                    check(file, line, name, known | own)
 
+    code = api_code + rust_code(root, "crates")
     quoted = {literal[2] for literal in re.finditer(r"""(["'])(\w+)\1""", code)}
     used_names = {name for _, name in used}
     unfounded = [(name, "not in the source") for name in served - quoted]
