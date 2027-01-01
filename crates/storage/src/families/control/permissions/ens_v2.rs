@@ -32,8 +32,8 @@
 //!   (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L433-L438 @ ens_v2_sepolia_20261001@07e55a05)
 //!   (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/erc1155/ERC1155Singleton.sol:L359-L364 @ ens_v2_sepolia_20261001@07e55a05)
 //!   (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L185-L190 @ ens_v2_sepolia_20261001@07e55a05)
-//!   A registration whose rows the path-expiry drop removes lists no root holders either. A
-//!   root `renew` holder can still revive an expired entry; that holder is a row of the root.
+//!   A lapsed registration (`lapse.rs`) lists no root holders either. A root `renew` holder can
+//!   still revive an expired entry; that holder is a row of the root.
 //!   (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L243-L258 @ ens_v2_sepolia_20261001@07e55a05)
 //!   (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L643-L654 @ ens_v2_sepolia_20261001@07e55a05)
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,13 +44,13 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{
-    GrantRow, OperatorRow, ServedGrant, candidates::Key, facts::authority_facts, masked_grants,
-    rows_for,
+    GrantRow, OperatorRow, ServedGrant, candidates::Key, facts::authority_facts,
+    lapse::lapsed_registrations, masked_grants,
 };
 use crate::families::{
     control::{
         lifecycle::Clock,
-        rows::{Maxima, json as column, lower, text},
+        rows::{json as column, lower, text},
     },
     name::FamilyPublication,
 };
@@ -63,8 +63,8 @@ const TOKEN_SCOPE: &str = "registry";
 /// approver currently owns in the approving registry, where the owner has a grant on the entry's
 /// resource and the entry has not expired at the chain's family publication, so an operator of
 /// many expired entries does not make a page walk them. Composition applies the expiry again
-/// at the publication it reads, and the path-expiry drop. `$9` is the chain
-/// of the resource a read is bound to, null on an address read.
+/// at the publication it reads. `$9` is the chain of the resource a read is bound to, null on an
+/// address read.
 pub(super) const OPERATOR_CANDIDATES: &str = "SELECT approval.subject, entry.resource_id,
         concat('account:', approval.chain_id, ':ens_v2_registry:',
             approval.authority_contract, ':', approval.owner) AS scope
@@ -123,30 +123,9 @@ async fn token_registry_roots(
         .collect())
 }
 
-/// The F2a key states of `resources`, which carry the path-expiry drop.
-async fn key_states(
-    conn: &mut PgConnection,
-    chain_id: &str,
-    resources: &[Uuid],
-) -> Result<BTreeMap<String, Maxima>> {
-    let ids: Vec<String> = resources.iter().map(Uuid::to_string).collect();
-    Ok(rows_for(
-        conn,
-        "/* storage:families.control.permissions.ens_v2_key_states */ SELECT to_jsonb(state)
-         FROM bigname_phase.project_lifecycle_key_state state
-         WHERE state.chain_id = $1 AND state.resource_id = ANY($2::uuid[])",
-        chain_id,
-        &ids,
-    )
-    .await?
-    .iter()
-    .filter_map(|row| Some((text(row, "resource_id")?, Maxima::from_row(row))))
-    .collect())
-}
-
 /// The root-holder rows of the selected `root` keys whose resource is a token resource: each
-/// root grant of the token's registry, served as a row of the token resource. Every holder of a
-/// resource whose registration lapsed by path expiry has no row.
+/// root grant of the token's registry, served as a row of the token resource. No holder has a row
+/// of a lapsed registration.
 pub(super) async fn root_holder_rows(
     conn: &mut PgConnection,
     publication: &FamilyPublication,
@@ -162,8 +141,8 @@ pub(super) async fn root_holder_rows(
     if roots.is_empty() {
         return Ok(Vec::new());
     }
-    let tokens: Vec<Uuid> = roots.keys().copied().collect();
-    let states = key_states(conn, &publication.chain_id, &tokens).await?;
+    let tokens: Vec<String> = roots.keys().map(Uuid::to_string).collect();
+    let lapsed = lapsed_registrations(conn, &publication.chain_id, clock, &tokens).await?;
     let root_ids: Vec<Uuid> = distinct(roots.values().copied());
     let subjects: Vec<String> = distinct(wanted.iter().map(|key| key.subject.clone()));
     let grants: Vec<GrantRow> = sqlx::query_scalar::<_, Value>(
@@ -184,15 +163,16 @@ pub(super) async fn root_holder_rows(
     let mut rows = Vec::new();
     for (token, root) in &roots {
         let token = token.to_string();
+        if lapsed.contains(&token) {
+            continue;
+        }
         let root = root.to_string();
         let of_root: Vec<GrantRow> = grants
             .iter()
             .filter(|grant| grant.resource_id == root)
             .cloned()
             .collect();
-        // The token's key state decides: a lapsed registration serves no rows at all.
-        for mut grant in masked_grants(&of_root, None, states.get(&token), clock.timestamp_seconds)
-        {
+        for mut grant in masked_grants(&of_root, None, None, clock.timestamp_seconds) {
             grant.resource_id.clone_from(&token);
             rows.push(grant);
         }
@@ -246,7 +226,6 @@ pub(super) async fn operator_rows(
     .fetch_all(&mut *conn)
     .await
     .context("failed to load the ENSv2 registry operators of token resources")?;
-    let states = key_states(conn, chain_id, &resources).await?;
     let mut rows = Vec::new();
     for row in &found {
         let (Some(resource), Some(approval), Some(owner_grant)) = (
@@ -263,15 +242,9 @@ pub(super) async fn operator_rows(
         ) else {
             continue;
         };
-        // The owner's grant as its own row serves it: nothing when the registration lapsed.
-        let Some(served) = masked_grants(
-            &[owner_grant],
-            None,
-            states.get(&resource),
-            clock.timestamp_seconds,
-        )
-        .into_iter()
-        .next() else {
+        // The owner's grant as its own row serves it. The entry is live, so it did not lapse.
+        let Some(served) = masked_grants(&[owner_grant], None, None, clock.timestamp_seconds).pop()
+        else {
             continue;
         };
         rows.push(OperatorRow {

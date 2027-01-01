@@ -8,6 +8,8 @@ use alloy_primitives::{Address, LogData, U256, keccak256};
 use alloy_sol_types::{SolEvent, sol};
 use bigname_interpret::{BatchRequest, Engine, RunMode};
 
+#[path = "v2_permissions_wrapper_registry_ancestor_expiry.rs"]
+mod ancestor_expiry;
 #[path = "v2_permissions_wrapper_registry_role.rs"]
 mod api_role;
 #[path = "v2_permissions_wrapper_registry_batch.rs"]
@@ -315,13 +317,23 @@ impl Logs {
         )
     }
     fn renew(&mut self, offset: i64, registry: &str, label: &str, expiry: u64) -> &mut Self {
+        self.renew_by(offset, registry, label, ADMIN, expiry)
+    }
+    fn renew_by(
+        &mut self,
+        offset: i64,
+        registry: &str,
+        label: &str,
+        sender: &str,
+        expiry: u64,
+    ) -> &mut Self {
         self.push(
             offset,
             registry,
             ExpiryUpdated {
                 tokenId: id(label),
                 newExpiry: expiry,
-                sender: address(ADMIN),
+                sender: address(sender),
             }
             .encode_log_data(),
         )

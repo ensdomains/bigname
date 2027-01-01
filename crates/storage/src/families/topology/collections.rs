@@ -144,7 +144,7 @@ pub async fn load_resolver_links_shadow(
 /// `/roles`: the served permission rows of this resolver's scope with non-empty powers, each
 /// resource's rows computed from its F8 grants as `GET /v1/permissions` computes them
 /// (`load_shadow_permissions_on`: the wrapper fuse and grace masks at the publication's block
-/// time, the ENSv2 path-expiry drop and the empty-row drop), on resources that are readable. No
+/// time, the lapsed-registration drop and the empty-row drop), on resources that are readable. No
 /// per-row canonicality or lineage check is needed: the family undo removes the grants of a
 /// dropped block. `event_ids` are the grant's evidence events read by key from
 /// `normalized_events` (`resolver_grant_evidence`), from which the route picks the `grant_event`

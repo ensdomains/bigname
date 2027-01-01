@@ -227,13 +227,28 @@ owner's operators lose it and the new owner's gain it. The registry reports no
 owner for an entry whose own expiry has passed, so the row is absent from the
 first publication whose block time reaches the entry's expiry and returns when
 a renewal moves the expiry past it. An entry whose expiry no retained registry
-log states has no operator rows. Operator rows also follow the registration's
-direct rows: permission rows describe the name's registration, and once the
-name's path is released, because the entry or an ancestor of the name expired,
-the registration serves no rows at all. The registry contract checks only the
-entry's own expiry, so for a child whose ancestor expired first it still
-honours the owner's and the operators' roles; those are not listed.
+log states has no operator rows.
+
+All permission rows of an ENSv2 registration end at its entry's own expiry:
+the direct, operator and root-holder rows, and the `restrictions` block with
+them. The registry contract checks only the entry's own expiry, so the owner,
+the operators and the root holders of a child whose ancestor expired first can
+still act. A `registration_id` read lists all of their rows. An `address` read
+lists the direct rows and the rows of the token owner's operators. It lists a
+role held on the registry's root as a row of the root resource, never of the
+child. The name itself is released, so a `name` read selects no registration
+until the ancestor is renewed.
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L669-L680 @ ens_v2_sepolia_20261207@2d1a5f27)
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L350-L352 @ ens_v2_sepolia_20261001@07e55a05)
+
+One kind of row also ends when an ancestor expires. A `WrapperRegistry` gives
+root roles to its parent name's owner and to that owner's operators. It asks the
+parent registry for the owner, and an expired entry has none. When the parent
+name's own entry expires, these accounts lose those roles on every child, and
+the rows for those roles end. A root role granted to one of them directly is
+listed again. The expiry of a name further up changes none of this.
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/WrapperRegistry.sol:L240-L254 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L352-L354 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 A read bound to one ENSv2 registration by `name` or `registration_id` also
 lists the holders of the registry's
@@ -340,7 +355,7 @@ This explicit narrowing, including delayed initialization, is documented in
 [upstream divergences](upstream.md#wrapperregistry-permission-history).
 Registry, address, and name/registration permission reads share composition
 before pagination. A name/registration read retains its requested resource
-identity and normal path-expiry filtering. Address `role_summary` continues
+identity and ends at the token entry's own expiry. Address `role_summary` continues
 to exclude registry root-holder rows. Missing expiry produces no derived
 holder/operator; declared/discovered coverage labels remain unchanged.
 

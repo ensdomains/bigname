@@ -11,6 +11,7 @@ use super::{
     GrantRow, OperatorRow,
     candidates::Key,
     facts::authority_facts,
+    lapse::lapsed_registrations,
     masked_grants,
     page::{direct_row, operator_row},
     registry_support::{self, Model, SupportedRegistry},
@@ -18,10 +19,7 @@ use super::{
 use crate::{
     EffectivePermissionRow, PermissionGrantRelation,
     families::{
-        control::{
-            lifecycle::{Clock, view::registration_lapsed},
-            rows::{Maxima, text},
-        },
+        control::{lifecycle::Clock, rows::text},
         name::FamilyPublication,
     },
 };
@@ -286,23 +284,8 @@ pub(super) async fn compose(
             .collect(),
     )
     .await?;
-    let states: BTreeMap<Uuid, Maxima> = sqlx::query_scalar::<_, Value>(
-        "/* storage:families.control.permissions.wrapper_key_states */
-         SELECT to_jsonb(state) FROM bigname_phase.project_lifecycle_key_state state
-         WHERE state.chain_id = $1 AND state.resource_id = ANY($2::uuid[])",
-    )
-    .bind(&publication.chain_id)
-    .bind(&resources)
-    .fetch_all(&mut *conn)
-    .await?
-    .iter()
-    .filter_map(|row| {
-        Some((
-            text(row, "resource_id")?.parse().ok()?,
-            Maxima::from_row(row),
-        ))
-    })
-    .collect();
+    let ids: Vec<String> = resources.iter().map(Uuid::to_string).collect();
+    let lapsed = lapsed_registrations(conn, &publication.chain_id, clock, &ids).await?;
     for (root, registry, parent, entry_key, parent_instance) in parents {
         let parent_instance = parent_instance
             .as_deref()
@@ -390,10 +373,7 @@ pub(super) async fn compose(
             .iter()
             .filter(|key| roots.get(&key.resource_id) == Some(&root))
         {
-            if states
-                .get(&key.resource_id)
-                .is_some_and(registration_lapsed)
-            {
+            if lapsed.contains(&key.resource_id.to_string()) {
                 continue;
             }
             if key.subject == owner && key.scope == "root" {

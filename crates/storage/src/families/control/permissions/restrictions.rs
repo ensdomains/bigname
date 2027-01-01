@@ -1,17 +1,13 @@
 //! Summary-only restriction reads. Wrapper restrictions need no grant fan-out; ENSv2
-//! restrictions need only whether a grant survives path expiry and the union of admin powers.
+//! restrictions need only whether a grant survives the entry's expiry and the union of admin powers.
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use serde_json::Value;
 use sqlx::PgConnection;
 
-use super::{ResourceInput, resource_restrictions, rows_for, wrapper_unwrapped};
-use crate::families::control::{
-    lifecycle::{Clock, view::registration_lapsed},
-    rows::{Maxima, text},
-    wrapper::load_wrapper_rows,
-};
+use super::{ResourceInput, lapse::lapsed_registrations, resource_restrictions, wrapper_unwrapped};
+use crate::families::control::{lifecycle::Clock, wrapper::load_wrapper_rows};
 
 pub(super) async fn load(
     conn: &mut PgConnection,
@@ -27,19 +23,8 @@ pub(super) async fn load(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let states: BTreeMap<String, Maxima> = rows_for(
-        conn,
-        "/* storage:families.control.permissions.summary_key_states */ SELECT to_jsonb(state)
-         FROM bigname_phase.project_lifecycle_key_state state
-         WHERE state.chain_id = $1 AND state.resource_id = ANY($2::uuid[])",
-        chain_id,
-        &ids,
-    )
-    .await?
-    .iter()
-    .filter_map(|row| Some((text(row, "resource_id")?, Maxima::from_row(row))))
-    .collect();
-    let active = |resource: &str| !states.get(resource).is_some_and(registration_lapsed);
+    let lapsed = lapsed_registrations(conn, chain_id, clock, &ids).await?;
+    let active = |resource: &str| !lapsed.contains(resource);
     // Collapse the stored holder map in SQL: only the distinct powers are needed by a summary.
     let admins: BTreeMap<String, Vec<String>> = sqlx::query_as(
         "/* storage:families.control.permissions.summary_admin_powers */
