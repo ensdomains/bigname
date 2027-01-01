@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
-use tokio::task::{Id, JoinSet};
+use tokio::task::{Id, JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
@@ -50,17 +50,18 @@ pub(crate) async fn run(
         // Read at the join, not at the failure. A stop that lands between the two counts the
         // failure as a stop-time one, which errs toward a nonzero exit.
         let stop_requested = cancellation.is_cancelled();
+        let task_id = result
+            .as_ref()
+            .map_or_else(JoinError::id, |(task_id, _)| *task_id);
+        let chain_id = take_chain_id(&mut chain_by_task, task_id);
+        // Here and not in the chain's task, which a panic ends before its last statement.
+        runner.metrics_feed().chain_retries_ended(&chain_id);
         match result {
-            Ok((task_id, Ok(()))) => {
-                let chain_id = take_chain_id(&mut chain_by_task, task_id);
-                info!(chain_id, "chain supervisor stopped");
-            }
-            Ok((task_id, Err(runner_error))) => {
-                let chain_id = take_chain_id(&mut chain_by_task, task_id);
+            Ok((_, Ok(()))) => info!(chain_id, "chain supervisor stopped"),
+            Ok((_, Err(runner_error))) => {
                 record_terminal_error(&mut report, chain_id, runner_error, stop_requested);
             }
             Err(join_error) => {
-                let chain_id = take_chain_id(&mut chain_by_task, join_error.id());
                 let runner_error = RunnerError::data_integrity(format!(
                     "chain supervisor task panicked or was cancelled: {join_error}"
                 ));
@@ -91,10 +92,7 @@ async fn supervise_chain(
             Err(error) if error.is_retryable() && !cancellation.is_cancelled() => error,
             // Waiting for that lock is not required work, so a stop during it is a clean stop.
             Err(error) if error.is_held_at_start_up() => return Ok(()),
-            result => {
-                runner.metrics_feed().chain_retries_ended(&chain.chain_id);
-                return result;
-            }
+            result => return result,
         };
         // An attempt that ran past the longest delay was not a tight failure loop.
         if started.elapsed() >= timing.maximum_backoff {
