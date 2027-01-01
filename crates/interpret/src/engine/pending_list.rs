@@ -26,7 +26,7 @@ impl Schedule {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Called when a batch starts. A flush that a redo left waiting ends with the redo.
+    /// Called when a batch starts. One outside a redo drops a flush that a redo left waiting.
     pub(super) fn start_batch(&self, chain_id: &str, mode: RunMode) {
         if mode != RunMode::Redo {
             self.waiting().remove(chain_id);

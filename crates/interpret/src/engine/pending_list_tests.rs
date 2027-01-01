@@ -51,7 +51,7 @@ impl Write for Logs {
 
 /// A flush that cannot take its lock, or meets any other database error, is logged and stays due
 /// for a call at least a minute later. A flush that ran is due again after the next batch. A
-/// failed flush is not tried again once the redo is over.
+/// batch of a normal run drops a failed flush.
 #[tokio::test]
 async fn a_failed_flush_is_logged_and_waits_a_minute() -> Result {
     let db = TestDatabase::create(TestDatabaseConfig::new("interpret_pending_list")).await?;

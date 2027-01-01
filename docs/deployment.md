@@ -4336,20 +4336,21 @@ flush.
   `lock_timeout` of 10 seconds and `statement_timeout` of 120 seconds.
 - A failed flush logs the warning
   `interpret could not flush the pending list of the ENSv2 key index`. The batch
-  and the phase run are not affected. The runner tries again after a later
-  batch of the redo, no sooner than 60 seconds after the failure. It stops
-  trying when the redo ends.
+  and the phase run are not affected. The runner tries again after a later redo
+  batch of the chain, no sooner than 60 seconds after the failure. It gives up
+  when the chain starts a batch of a normal run or of a flag recomputation.
 - A flush that ran logs at debug level, with the number of pages removed.
-- There is no setting and no metric. A lower `gin_pending_list_limit` for the
-  runner's sessions, or a flush by hand, is no longer needed for an Interpret
-  redo.
+- There is no setting and no metric. Under a login that owns the index, a lower
+  `gin_pending_list_limit` for the runner's sessions, or a flush by hand, is no
+  longer needed for an Interpret redo.
 
 The runner's login must own the index, as it does when that login ran
 `init-schema`. The
 [check before the index rebuild](#the-phase-runner-rebuilds-the-indexes-dropsql-drops-before-project)
 answers that. Under a login that does not own it, the warning says
-`must be owner of index` and repeats about once a minute until the redo ends,
-and the redo runs as slowly as before. Then flush by hand as the owner:
+`must be owner of index` and repeats at most once a minute during the redo,
+which runs as slowly as before. Then flush by hand as the owner, and again each
+time the redo slows down:
 
 ```sql
 SELECT gin_clean_pending_list('bigname_phase.normalized_events_v2_key_probe_idx');
