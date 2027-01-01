@@ -312,7 +312,7 @@ pub(crate) async fn ensure_rpc_chains(
             Err(RpcChainCheckError::Refused(message)) => {
                 bail!("API RPC chain check refused to start: {message}")
             }
-            Err(RpcChainCheckError::Unreachable(message)) => {
+            Err(RpcChainCheckError::Unreachable { message, .. }) => {
                 tracing::warn!(
                     service = "api",
                     chain,

@@ -8,60 +8,34 @@ use std::{
 use bigname_domain::vocabulary::ChainId;
 use serde_json::Value;
 
-use crate::rpc::{ChainRpcUrls, JsonRpcHttpClient};
+use crate::rpc::{ChainRpcUrls, JsonRpcHttpClient, is_response_timeout};
 
 /// Why a configured endpoint failed the RPC chain check.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum RpcChainCheckError {
     /// The endpoint answered for another chain, or is not a valid endpoint.
     Refused(String),
     /// The endpoint could not be asked. The text names the failure class, never the URL.
-    Unreachable(String),
+    Unreachable {
+        message: String,
+        response_timeout: bool,
+    },
 }
 
 impl fmt::Display for RpcChainCheckError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Refused(message) | Self::Unreachable(message) => formatter.write_str(message),
+            Self::Refused(message) | Self::Unreachable { message, .. } => {
+                formatter.write_str(message)
+            }
         }
     }
 }
 
 impl std::error::Error for RpcChainCheckError {}
 
-/// A failed check that still carries the transport error, which may name the URL.
-pub(crate) enum ChainCheckFailure {
-    Refused(String),
-    Unanswered {
-        method: &'static str,
-        error: anyhow::Error,
-    },
-}
-
-impl ChainCheckFailure {
-    pub(crate) fn describe(self, chain: &str) -> RpcChainCheckError {
-        match self {
-            Self::Refused(message) => RpcChainCheckError::Refused(message),
-            Self::Unanswered { method, error } => {
-                let class = if error.chain().any(|cause| {
-                    cause
-                        .downcast_ref::<reqwest::Error>()
-                        .is_some_and(reqwest::Error::is_timeout)
-                }) {
-                    "timed out"
-                } else {
-                    "failed"
-                };
-                RpcChainCheckError::Unreachable(format!(
-                    "{method} to the RPC endpoint for chain {chain} {class}"
-                ))
-            }
-        }
-    }
-}
-
 /// The check still open for an endpoint that could not be asked at startup. It repeats before
-/// each request until the endpoint passes once.
+/// each lookup until the endpoint passes once.
 #[derive(Debug)]
 pub(crate) struct UnreachedChain {
     chain: String,
@@ -83,7 +57,7 @@ impl UnreachedChain {
     pub(crate) async fn ensure_checked(
         &self,
         client: &JsonRpcHttpClient,
-    ) -> Result<(), ChainCheckFailure> {
+    ) -> Result<(), RpcChainCheckError> {
         if self.passed.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -119,9 +93,7 @@ pub async fn verify_chain_rpc_url(
     check_genesis: bool,
 ) -> Result<(), RpcChainCheckError> {
     let client = configured_client(rpc_urls, chain)?;
-    verify_chain(&client, chain, expected_chain_id, check_genesis)
-        .await
-        .map_err(|failure| failure.describe(chain))
+    verify_chain(&client, chain, expected_chain_id, check_genesis).await
 }
 
 pub(crate) fn configured_client(
@@ -143,12 +115,12 @@ async fn verify_chain(
     chain: &str,
     expected_chain_id: u64,
     check_genesis: bool,
-) -> Result<(), ChainCheckFailure> {
-    let observed_chain_id = read(client, "eth_chainId", Vec::new())
+) -> Result<(), RpcChainCheckError> {
+    let observed_chain_id = read(client, chain, "eth_chainId", Vec::new())
         .await?
         .and_then(|value| u64::from_str_radix(value.as_str()?.strip_prefix("0x")?, 16).ok());
     if observed_chain_id != Some(expected_chain_id) {
-        return Err(ChainCheckFailure::Refused(format!(
+        return Err(RpcChainCheckError::Refused(format!(
             "RPC endpoint for chain {chain} does not serve that chain: expected chain id \
              {expected_chain_id}, observed {}",
             observed_chain_id.map_or_else(|| "an unreadable value".to_owned(), |id| id.to_string())
@@ -159,6 +131,7 @@ async fn verify_chain(
     }
     let observed_genesis = read(
         client,
+        chain,
         "eth_getBlockByNumber",
         vec![Value::String("0x0".to_owned()), Value::Bool(false)],
     )
@@ -175,7 +148,7 @@ async fn verify_chain(
     if genesis_matches {
         return Ok(());
     }
-    Err(ChainCheckFailure::Refused(format!(
+    Err(RpcChainCheckError::Refused(format!(
         "RPC endpoint for chain {chain} does not serve that chain: expected genesis block hash \
          {}, observed {}",
         expected_genesis.unwrap_or("a readable block 0 hash"),
@@ -193,14 +166,24 @@ fn block_hash(value: &str) -> Option<String> {
 /// A JSON-RPC error answer reads as no value; only a failed exchange is unreachable.
 async fn read(
     client: &JsonRpcHttpClient,
-    method: &'static str,
+    chain: &str,
+    method: &str,
     params: Vec<Value>,
-) -> Result<Option<Value>, ChainCheckFailure> {
-    client
-        .call_unchecked(method, params)
-        .await
-        .map(|response| response.result.ok().filter(|value| !value.is_null()))
-        .map_err(|error| ChainCheckFailure::Unanswered { method, error })
+) -> Result<Option<Value>, RpcChainCheckError> {
+    match client.call_unchecked(method, params).await {
+        Ok(response) => Ok(response.result.ok().filter(|value| !value.is_null())),
+        Err(error) => {
+            let timeout = error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<reqwest::Error>())
+                .filter(|error| error.is_timeout());
+            let class = timeout.map_or("failed", |_| "timed out");
+            Err(RpcChainCheckError::Unreachable {
+                message: format!("{method} to the RPC endpoint for chain {chain} {class}"),
+                response_timeout: timeout.is_some_and(is_response_timeout),
+            })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -349,7 +332,7 @@ mod tests {
 
     #[tokio::test]
     async fn dead_endpoints_are_unreachable_without_the_url() {
-        let Err(RpcChainCheckError::Unreachable(message)) =
+        let Err(RpcChainCheckError::Unreachable { message, .. }) =
             check("ethereum-mainnet", "http://127.0.0.1:1/secret-key", false).await
         else {
             panic!("a closed port is unreachable");

@@ -841,7 +841,7 @@ counts as not reached: the connection fails, the request times out, or the
 response is something else, such as a plain HTTP error. It logs a warning, and
 the API starts. The API then repeats the check before each verified lookup and
 each `/v1/status` network-head refresh on that chain until the endpoint passes
-once. Until then:
+once. All records of a lookup share one check. Until then:
 
 - An endpoint that still gives no JSON-RPC answer fails lookups as any
   unreachable endpoint does.

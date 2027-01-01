@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    sync::{Arc, LazyLock, OnceLock},
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 
@@ -9,13 +9,14 @@ use alloy_transport_http::Http;
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::Url;
 use serde_json::Value;
+use tokio::sync::OnceCell;
 use tower::Service;
 
 pub(crate) use crate::json_rpc_envelope::{JsonRpcCallError, JsonRpcCallResult};
 use crate::{
     RpcChainCheckError,
     json_rpc_envelope::classify_response,
-    rpc_chain_check::{ChainCheckFailure, UnreachedChain, configured_client},
+    rpc_chain_check::{UnreachedChain, configured_client},
 };
 
 static JSON_RPC_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
@@ -161,10 +162,7 @@ impl ChainRpcUrls {
             return Ok(());
         };
         let client = configured_client(self, chain)?;
-        unreached
-            .ensure_checked(&client)
-            .await
-            .map_err(|failure| failure.describe(chain))
+        unreached.ensure_checked(&client).await
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -207,7 +205,12 @@ pub(crate) struct JsonRpcHttpClient {
     transport: Http<reqwest::Client>,
     has_configured_timeouts: bool,
     unreached_chain: Option<Arc<UnreachedChain>>,
-    chain_refusal: OnceLock<String>,
+    chain_check: OnceCell<std::result::Result<(), RpcChainCheckError>>,
+}
+
+/// The endpoint was reached and did not answer in time.
+pub(crate) fn is_response_timeout(error: &reqwest::Error) -> bool {
+    error.is_timeout() && !error.is_connect()
 }
 
 impl JsonRpcHttpClient {
@@ -222,8 +225,8 @@ impl JsonRpcHttpClient {
         }
     }
 
-    /// As `new_for_rpc_urls`, but a request to a chain the startup check could not reach runs
-    /// that check first.
+    /// As `new_for_rpc_urls`, but the first request to a chain the startup check could not reach
+    /// runs that check. All requests of this client, which serves one lookup, share the outcome.
     pub(crate) fn new_for_chain(
         endpoint: &str,
         chain: &str,
@@ -237,7 +240,10 @@ impl JsonRpcHttpClient {
 
     /// Why this client refused a request, when its endpoint serves another chain.
     pub(crate) fn chain_refusal(&self) -> Option<&str> {
-        self.chain_refusal.get().map(String::as_str)
+        match self.chain_check.get() {
+            Some(Err(RpcChainCheckError::Refused(message))) => Some(message),
+            _ => None,
+        }
     }
 
     fn with_client(
@@ -258,28 +264,30 @@ impl JsonRpcHttpClient {
             transport: Http::with_client(client, endpoint),
             has_configured_timeouts,
             unreached_chain: None,
-            chain_refusal: OnceLock::new(),
+            chain_check: OnceCell::new(),
         })
     }
 
     pub(crate) fn is_configured_timeout(&self, error: &anyhow::Error) -> bool {
         self.has_configured_timeouts
             && error.chain().any(|cause| {
-                cause
-                    .downcast_ref::<reqwest::Error>()
-                    .is_some_and(|error| error.is_timeout() && !error.is_connect())
+                cause.downcast_ref().is_some_and(is_response_timeout)
+                    || matches!(
+                        cause.downcast_ref(),
+                        Some(RpcChainCheckError::Unreachable {
+                            response_timeout: true,
+                            ..
+                        })
+                    )
             })
     }
 
     pub(crate) async fn call(&self, method: &str, params: Vec<Value>) -> Result<JsonRpcCallResult> {
         if let Some(unreached) = &self.unreached_chain {
-            match unreached.ensure_checked(self).await {
-                Ok(()) => {}
-                Err(ChainCheckFailure::Refused(message)) => {
-                    bail!(self.chain_refusal.get_or_init(|| message).clone())
-                }
-                Err(ChainCheckFailure::Unanswered { error, .. }) => return Err(error),
-            }
+            self.chain_check
+                .get_or_init(|| unreached.ensure_checked(self))
+                .await
+                .clone()?;
         }
         self.call_unchecked(method, params).await
     }

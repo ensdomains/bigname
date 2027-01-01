@@ -110,3 +110,66 @@ async fn an_endpoint_that_still_does_not_answer_fails_as_it_does_without_the_che
     assert_eq!(error.kind(), ErrorKind::Transport);
     fixture.cleanup().await
 }
+
+#[tokio::test]
+async fn the_records_of_one_lookup_share_one_check() -> AnyResult<()> {
+    let keys: Vec<String> = (0..16).map(|index| format!("text:key{index}")).collect();
+    let genesis = "0xd4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3";
+    let mut responses = vec![
+        RpcResponse::Result(json!("0x1")),
+        RpcResponse::Result(json!({ "hash": genesis })),
+    ];
+    responses.extend(
+        keys.iter()
+            .map(|_| RpcResponse::Result(encoded_text_result(LIVE_VALUE))),
+    );
+    let (rpc_url, rpc_handle) = spawn_mock_rpc(responses).await?;
+    let fixture = setup_fixture(FixtureKind::Ens, INDEXED_VALUE).await?;
+    let response = LookupEngine::read_only(fixture.pool().clone(), unreached(&rpc_url)?)
+        .lookup(LookupRequest::new(&fixture.logical_name_id, &keys)?)
+        .await?;
+    for record in &response.records {
+        assert_eq!(record.value, Some(json!(LIVE_VALUE)), "{record:?}");
+    }
+    let requests = join_rpc(rpc_handle).await?;
+    let sent = |method: &str| {
+        requests
+            .iter()
+            .filter(|request| request["method"] == method)
+            .count()
+    };
+    assert_eq!(
+        ["eth_chainId", "eth_getBlockByNumber", "eth_call"].map(sent),
+        [1, 1, 16]
+    );
+    fixture.cleanup().await
+}
+
+#[tokio::test]
+async fn a_check_that_gets_no_answer_names_no_url() -> AnyResult<()> {
+    const KEY: &str = "made-up-key";
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let rpc_url = format!("http://{}/{KEY}", listener.local_addr()?);
+    let closing = tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            drop(socket);
+        }
+    });
+    let fixture = primary_name_fixture().await?;
+    let engine = LookupEngine::read_only(fixture.pool().clone(), unreached(&rpc_url)?);
+    let primary_name = engine
+        .lookup_ens_primary_name(ETHEREUM, ADDRESS)
+        .await
+        .expect_err("the endpoint closes every connection");
+    let record = engine
+        .lookup(LookupRequest::new(&fixture.logical_name_id, ["text:url"])?)
+        .await
+        .expect_err("the endpoint closes every connection");
+    for error in [primary_name, record] {
+        assert_eq!(error.kind(), ErrorKind::Transport);
+        assert!(error.message().contains("eth_chainId"), "{error}");
+        assert!(!format!("{error:?}").contains(KEY), "{error:?}");
+    }
+    closing.abort();
+    fixture.cleanup().await
+}
