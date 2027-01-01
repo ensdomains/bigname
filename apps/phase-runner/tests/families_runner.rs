@@ -12,7 +12,7 @@ use std::{
 };
 
 use alloy_primitives::{hex, keccak256};
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use phase_runner::{
     INTERPRETER_CONTENT_HASH, PROJECTION_CONTENT_HASH,
     capacity::CapacityGuard,
@@ -611,7 +611,7 @@ async fn a_stop_while_project_analyzes_a_table_ends_the_redo_before_its_batch() 
     let stop = CancellationToken::new();
     let project = Arc::new(ProjectPhase::new(scratch.pool().clone()));
     let range = BlockRange::new(0, HEAD)?;
-    let stopped_at = async {
+    let waits = async {
         loop {
             let waiting: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
@@ -621,23 +621,28 @@ async fn a_stop_while_project_analyzes_a_table_ends_the_redo_before_its_batch() 
             .fetch_one(scratch.pool())
             .await?;
             if waiting {
-                stop.cancel();
-                return anyhow::Ok(Instant::now());
+                return anyhow::Ok(());
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
-    let stopped_redo = async {
-        let result = run_redo(&scratch, project, range, stop.clone()).await;
-        (result, Instant::now())
-    };
-    let ((stopped, ended_at), stopped_at) = tokio::join!(stopped_redo, stopped_at);
-    ensure!(
-        stopped?.is_err(),
-        "the stopped redo reports itself incomplete"
-    );
-    let took = ended_at - stopped_at?;
-    ensure!(took < Duration::from_secs(5), "the stop took {took:?}");
+    {
+        let stopped_redo = run_redo(&scratch, project, range, stop.clone());
+        tokio::pin!(stopped_redo);
+        tokio::select! {
+            ended = &mut stopped_redo => bail!("the redo did not wait for the table: {ended:?}"),
+            waited = waits => waited?,
+        }
+        stop.cancel();
+        let stopped_at = Instant::now();
+        let stopped = stopped_redo.await?;
+        let took = stopped_at.elapsed();
+        ensure!(
+            stopped.is_err(),
+            "the stopped redo reports itself incomplete"
+        );
+        ensure!(took < Duration::from_secs(5), "the stop took {took:?}");
+    }
     ensure!(marker(&scratch).await?.is_none(), "a batch ran");
     lock.rollback().await?;
 

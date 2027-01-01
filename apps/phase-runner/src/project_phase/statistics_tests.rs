@@ -2,7 +2,7 @@ use anyhow::Result;
 use bigname_test_support::{TestDatabase, TestDatabaseConfig};
 use sqlx::raw_sql;
 
-use super::{Outcome, analyze_if_missing};
+use super::{LOCK_TIMEOUT, Outcome, analyze_if_missing};
 
 /// PostgreSQL answers `ANALYZE` of a table the role does not own with a warning and a success.
 #[tokio::test]
@@ -19,13 +19,21 @@ async fn a_table_postgres_skips_does_not_count_as_analyzed() -> Result<()> {
          CREATE TABLE emptied (value int) WITH (autovacuum_enabled = off);
          INSERT INTO emptied SELECT generate_series(1, 100);
          DELETE FROM emptied;
+         CREATE TABLE filled_later (value int) WITH (autovacuum_enabled = off);
+         ANALYZE filled_later;
+         INSERT INTO filled_later SELECT generate_series(1, 100);
          CREATE ROLE {role} NOLOGIN;
-         GRANT SELECT ON filled TO {role};
+         GRANT SELECT ON filled, filled_later TO {role};
          SET ROLE {role};"
     ))
     .execute(pool)
     .await?;
     assert_eq!(analyze_if_missing(pool, "filled").await?, Outcome::Skipped);
+    // The `ANALYZE` of the empty table left a row count of 0.
+    assert_eq!(
+        analyze_if_missing(pool, "filled_later").await?,
+        Outcome::Skipped
+    );
 
     raw_sql(&format!(
         "RESET ROLE; DROP OWNED BY {role}; DROP ROLE {role};"
@@ -41,5 +49,29 @@ async fn a_table_postgres_skips_does_not_count_as_analyzed() -> Result<()> {
         analyze_if_missing(pool, "emptied").await?,
         Outcome::Analyzed
     );
+    database.cleanup().await
+}
+
+/// The look at a table's size waits for a lock too.
+#[tokio::test]
+async fn a_table_locked_against_every_read_is_given_up() -> Result<()> {
+    let database = TestDatabase::create(TestDatabaseConfig::new("statistics_locked")).await?;
+    let pool = database.pool();
+    raw_sql(
+        "CREATE TABLE locked (value int) WITH (autovacuum_enabled = off);
+         INSERT INTO locked SELECT generate_series(1, 100);",
+    )
+    .execute(pool)
+    .await?;
+    let mut lock = pool.begin().await?;
+    raw_sql("LOCK TABLE locked IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await?;
+    let error = tokio::time::timeout(2 * LOCK_TIMEOUT, analyze_if_missing(pool, "locked"))
+        .await?
+        .expect_err("another session holds the lock");
+    assert!(error.to_string().contains("lock timeout"), "{error}");
+    lock.rollback().await?;
+    assert_eq!(analyze_if_missing(pool, "locked").await?, Outcome::Analyzed);
     database.cleanup().await
 }

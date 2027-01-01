@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 use crate::phase::BeforeBatch;
 
@@ -123,10 +123,8 @@ enum Outcome {
 /// `pg_class.reltuples` does not answer this: the index builds that end a restore set it and
 /// store no column statistics. An empty table is left alone, since `ANALYZE` stores none for it.
 async fn analyze_if_missing(pool: &PgPool, table: &str) -> sqlx::Result<Outcome> {
-    if !missing(pool, table, "pg_relation_size(class.oid) > 0").await? {
-        return Ok(Outcome::NotNeeded);
-    }
-    // In a transaction of its own, so the limits end with it.
+    // In a transaction of its own, so the limits end with it. They cover the look at the table
+    // too, whose size PostgreSQL reads under a lock.
     let mut transaction = pool.begin().await?;
     sqlx::query(
         "SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
@@ -135,32 +133,38 @@ async fn analyze_if_missing(pool: &PgPool, table: &str) -> sqlx::Result<Outcome>
     .bind(format!("{}ms", STATEMENT_TIMEOUT.as_millis()))
     .execute(&mut *transaction)
     .await?;
+    if !missing(&mut transaction, table, "pg_relation_size(class.oid) > 0").await? {
+        return Ok(Outcome::NotNeeded);
+    }
     sqlx::query(&format!(
         "/* phase-runner:project.statistics.fill */ ANALYZE {table}"
     ))
     .execute(&mut *transaction)
     .await?;
-    transaction.commit().await?;
     // PostgreSQL reports a skipped table as a success. An `ANALYZE` that ran and stored nothing
-    // found no live row, and sets `reltuples` to 0.
-    Ok(if missing(pool, table, "class.reltuples <> 0").await? {
+    // found no row.
+    let holds_a_row = format!("EXISTS (SELECT 1 FROM {table})");
+    let skipped = missing(&mut transaction, table, &holds_a_row).await?;
+    transaction.commit().await?;
+    Ok(if skipped {
         Outcome::Skipped
     } else {
         Outcome::Analyzed
     })
 }
 
-async fn missing(pool: &PgPool, table: &str, filled: &str) -> sqlx::Result<bool> {
+/// Whether `table` has no column statistics and is `filled`, which is only evaluated then.
+async fn missing(connection: &mut PgConnection, table: &str, filled: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar(&format!(
         "/* phase-runner:project.statistics.missing */
-         SELECT {filled} AND NOT EXISTS (
+         SELECT NOT EXISTS (
              SELECT 1 FROM pg_stats stats
              WHERE stats.schemaname = class.relnamespace::regnamespace::text
-               AND stats.tablename = class.relname)
+               AND stats.tablename = class.relname) AND {filled}
          FROM pg_class class WHERE class.oid = $1::regclass"
     ))
     .bind(table)
-    .fetch_one(pool)
+    .fetch_one(connection)
     .await
 }
 

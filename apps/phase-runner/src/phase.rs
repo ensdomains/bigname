@@ -260,10 +260,10 @@ pub trait Phase: Send + Sync {
     }
 
     /// Work that goes ahead of a batch, one piece per call: Project gives tables planner
-    /// statistics. The runner calls again while it returns `Worked`, with a context read anew, and
-    /// records the phase heartbeat in between. A stop or a lost lock abandons it at its next
-    /// await, and the batch does not start. A wrapper around a phase that overrides this must
-    /// forward it, or the work silently never runs.
+    /// statistics. The runner calls again while it returns `Worked`, with a context read anew,
+    /// probing the lock, recording the phase heartbeat and passing the capacity guard in between.
+    /// A stop or a lost lock abandons it at its next await, and the batch does not start. A
+    /// wrapper around a phase that overrides this must forward it, or the work silently never runs.
     fn before_batch(&self, _context: PhaseContext) -> BeforeBatchFuture<'_> {
         Box::pin(async { Ok(BeforeBatch::Ready) })
     }

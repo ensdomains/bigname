@@ -4391,12 +4391,13 @@ builds that end a `pg_restore` set it. A table that has statistics is left
 alone, however old they are. A copy that serves the API before the runner starts
 still needs its own `ANALYZE` after a `pg_restore`.
 
-Each `ANALYZE` has a transaction of its own with a `lock_timeout` of 10 seconds
-and a `statement_timeout` of 120 seconds, and blocks no read and no write. The
-batch starts when all tables have been looked at. The phase heartbeat keeps
-moving between two tables. Two chains of one runner that both have to look
-analyze one table at a time between them. A chain that has had its look and
-follows the head does not wait for them.
+Each table has a transaction of its own with a `lock_timeout` of 10 seconds and
+a `statement_timeout` of 120 seconds. The `ANALYZE` blocks no read and no write.
+The batch starts when all tables have been looked at. After each table the
+runner checks the phase lock and the free disk space again and moves the phase
+heartbeat. Two chains of one runner that both have to look analyze one table at
+a time between them. A chain that has had its look and follows the head does not
+wait for them.
 
 A stop ends the wait at once, and the batch does not start. The tables that are
 done keep their statistics, and the next start looks again. PostgreSQL can
