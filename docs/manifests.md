@@ -482,13 +482,15 @@ Admitted ENS Labs PublicResolver generations on Ethereum Mainnet (first-party ap
 
 | Address | Profile | Limitations |
 | --- | --- | --- |
-| `0xF29100983E058B709F3D539b0c765937B804AC15` | latest: address, multicoin, default coin-type fallback, name, ABI, text, contenthash, DNS, interface, name-wrapper-aware, VersionableResolver | no pubkey or `DataResolver` |
-| `0x231b0Ee14048e9dCcD1d247744d114a4EB5E8E63` | as latest minus default coin-type fallback | no pubkey or `DataResolver` |
-| `0x4976fb03C32e5B8cfe2b6cCB31c09Ba78EBaBa41` | address, multicoin, name, ABI, text, contenthash, DNS, interface | no name-wrapper, no fallback, no Versionable, no pubkey/`DataResolver` |
+| `0xF29100983E058B709F3D539b0c765937B804AC15` | latest: address, multicoin, default coin-type fallback, name, ABI, text, contenthash, DNS, interface, name-wrapper-aware, VersionableResolver | no `DataResolver` |
+| `0x231b0Ee14048e9dCcD1d247744d114a4EB5E8E63` | as latest minus default coin-type fallback | no `DataResolver` |
+| `0x4976fb03C32e5B8cfe2b6cCB31c09Ba78EBaBa41` | address, multicoin, name, ABI, text, contenthash, DNS, interface | no name-wrapper, no fallback, no Versionable, no `DataResolver` |
 | `0xDaaF96c344f63131acadD0Ea35170E7892d3dfBA` | same as `0x4976...` | same |
-| `0x226159d592E2b063810a10Ebf6dcbADA94Ed68b8` | legacy: address, multicoin, name, ABI, text, contenthash, interface | no DNS, no name-wrapper, no fallback, no Versionable, no pubkey/`DataResolver` |
-| `0x5FfC014343cd971B7eb70732021E26C35B744cc4` | older legacy: ETH-address, name, ABI, text, interface | no multicoin, contenthash, DNS, name-wrapper, fallback, Versionable, pubkey/`DataResolver` |
-| `0x1da022710dF5002339274AaDEe8D58218e9D6AB5` | oldest legacy: ETH-address, name, ABI, interface | no text, contenthash, multicoin, DNS, name-wrapper, fallback, Versionable, pubkey/`DataResolver` |
+| `0x226159d592E2b063810a10Ebf6dcbADA94Ed68b8` | legacy: address, multicoin, name, ABI, text, contenthash, interface | no DNS, no name-wrapper, no fallback, no Versionable, no `DataResolver` |
+| `0x5FfC014343cd971B7eb70732021E26C35B744cc4` | older legacy: ETH-address, name, ABI, text, interface | no multicoin, contenthash, DNS, name-wrapper, fallback, Versionable, `DataResolver` |
+| `0x1da022710dF5002339274AaDEe8D58218e9D6AB5` | oldest legacy: ETH-address, name, ABI, interface | no text, contenthash, multicoin, DNS, name-wrapper, fallback, Versionable, `DataResolver` |
+
+No profile serves the `pubkey` record family. That is a [product decision](upstream.md#ensv1-public-keys-not-indexed), not a limit of these contracts. The ABI of the latest generation, for example, has `PubkeyChanged` (upstream: .refs/ens_v1/deployments/mainnet/PublicResolver.json:L304-L328 @ ens_v1@91c966f).
 
 Older rows do not inherit latest-only behavior. Unsupported interfaces and pending resolver profiles surface explicitly through `coverage`, `UnsupportedSummary`, `resolver_family_pending`, or `resolver_family_unsupported`. They are never reported as absent records.
 
@@ -498,9 +500,9 @@ Registry `NewResolver(node, resolver)` changes only the node-to-resolver binding
 
 The no-value `TextChanged(bytes32,string,string)` event — the legacy signature that carries the record key but no new value — is decoded by topic count wherever this family’s signature-set selection applies, which is every emitting address, the same scope as the indexed layout. Three-topic logs decode with the indexed key. Two-topic logs, where the key is unindexed and both strings sit in the event data, are accepted only when the two strings are byte-equal and the key is nonempty. Non-whitespace UTF-8 keys without NUL bytes use the plain selector; every other nonempty key, including whitespace-only bytes, uses the opaque selector. The same nonempty/plain-versus-opaque key rule applies to value-bearing ENSv1, ENSv2, and Basenames `TextChanged` events. An accepted log produces the same normalized `RecordChanged` observation as the indexed-key layout, with no retained value. Two-topic logs whose strings differ are explicitly unsupported and skipped — third-party contracts reuse this signature with `(key, value)` semantics, which the byte-equality condition rejects. A two-topic log that fails decoding is ignored as a malformed lookalike only when its emitter is not declared in the active manifest; an undecodable log from a declared resolver remains a hard interpretation error even though this family is selected across every emitting address. The 2019 PublicResolver `0x226159d592E2b063810a10Ebf6dcbADA94Ed68b8` is the only admitted instance that emits the two-topic shape on mainnet, and reference indexers drop those logs because their ABIs declare the key indexed (upstream: .refs/graph_node/chain/ethereum/src/data_source.rs:L745-L774 @ graph_node@aefe173) (upstream: .refs/ponder/packages/core/src/utils/decodeEventLog.ts:L34-L47 @ ponder@c8f6935) (upstream: .refs/ponder/packages/core/src/runtime/events.ts:L556-L581 @ ponder@c8f6935). The pinned goerli `LegacyPublicResolver` deployment ABI records the unindexed-key layout (upstream: .refs/ens_v1/deployments/goerli/LegacyPublicResolver.json:L508-L532 @ ens_v1@91c966f), and the vendored legacy source emits the same key in both string positions (upstream: .refs/ens_v1/deployments/mainnet/solcInputs/08371ea78d6ca0259dbc9b2f768cf73e.json:L71 @ ens_v1@91c966f); the full upstream evidence — including the indexed-key reference ABIs and each reference indexer's drop path — and the mainnet census live in `docs/upstream.md` § Known divergences.
 
-`PubkeyChanged` is ignored by the current admission model. `DataChanged` is
-admitted and normalizes generically to `RecordChanged` wherever this family's
-signature-set selection applies. No admitted Mainnet PublicResolver generation
+`PubkeyChanged` is ignored, since the `pubkey` record family is not served.
+`DataChanged` is admitted and normalizes generically to `RecordChanged` wherever
+this family's signature-set selection applies. No admitted Mainnet PublicResolver generation
 profile declares `DataResolver` composition, so that event admission does not
 confer `DataResolver`-family support; unknown resolver profiles remain
 `pending`. The generic `resolver_record` fact is an observation bucket; it does
@@ -540,8 +542,8 @@ upgrade to UniversalResolverV2, whichever comes first (`docs/upstream.md`,
 cut over from the admission of the `ens_v2_root_l1` root registry, for its whole
 retained history. Version 1, the shadow manifest with the default `["ens_v1"]`
 arm, is deleted. Its row stays `shadow`, which nothing watches or interprets.
-(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ManagedUniversalResolverProxy.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
-(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/UniversalResolverV2.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ManagedUniversalResolverProxy.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/UniversalResolverV2.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
 
 ### ENSv2 (`sepolia` deployment profile)
 
@@ -836,7 +838,7 @@ selection treats a classification change of any mirror a chain's ENSv2 resolver 
 declares as a change of every `.eth` name, when the mirror is supported before or after the
 change. The mainnet deployment's mirror is
 `0x394d8eb4a4fdf599384deab25f31d111d755c398`, and it applies once a mainnet manifest declares
-it. (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ENSV1Resolver.json:L2 @ ens_v2_mainnet_20261002@b1f97b91)
+it. (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/ENSV1Resolver.json:L2 @ ens_v2_mainnet_20261002@4f47cbcc)
 
 #### ENSV2Resolver declaration
 

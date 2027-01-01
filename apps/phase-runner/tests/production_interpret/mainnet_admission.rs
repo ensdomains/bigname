@@ -607,8 +607,8 @@ const DAO: i64 = 26_300_000;
 /// Row 8: the DAO proposal's controller calls (calls 7 to 13), a renewal through the
 /// ETHRenewerV1 bridge, call 15 (the client-facing proxy to the managed proxy), then the
 /// deployment step that upgrades the managed proxy to UniversalResolverV2.
-// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/dao/proposal.md:L13-L21 @ ens_v2_mainnet_20261002@b1f97b91)
-// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deploy/universalResolver/05_setup_ManagedUniversalResolverProxyToUniversalResolverImplementation.ts:L26-L46 @ ens_v2_mainnet_20261002@b1f97b91)
+// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deployments/mainnet/dao/proposal.md:L13-L21 @ ens_v2_mainnet_20261002@4f47cbcc)
+// (upstream: .refs/ens_v2_mainnet_20261002/contracts/deploy/universalResolver/05_setup_ManagedUniversalResolverProxyToUniversalResolverImplementation.ts:L26-L46 @ ens_v2_mainnet_20261002@4f47cbcc)
 #[tokio::test]
 async fn the_dao_calls_derive_controller_bridge_and_proxy_rows() -> Result<()> {
     let removed = [

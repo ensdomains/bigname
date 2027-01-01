@@ -732,7 +732,7 @@ previously served values.
 Below rank 0, ENSv1 evidence keeps an address in the ENSv1 family. Either
 protocol's registry can point a name at any address
 (upstream: .refs/ens_v1/contracts/registry/ENSRegistry.sol:L89-L95 @ ens_v1@91c966f)
-(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L156-L161 @ ens_v2_mainnet_20261002@b1f97b91),
+(upstream: .refs/ens_v2_mainnet_20261002/contracts/src/registry/PermissionedRegistry.sol:L156-L161 @ ens_v2_mainnet_20261002@4f47cbcc),
 so a pointer says nothing about the address's record model. When an address
 has an `ens_v1_resolver_l1` candidate of any source (a pointer, an observed
 event or an edge), its `ens_v2_resolver_l1` candidates rank after every other

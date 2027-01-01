@@ -1958,8 +1958,8 @@ async fn migrated(
 /// that records the lease. The locked migration sends the wrapped token to the graveyard, so the
 /// name stays wrapped in ENSv1 and its wrapper binding stays open, and it registers the reserved
 /// entry the same way.
-/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/migration/LockedWrapperReceiver.sol:L146 @ ens_v2_mainnet_20261002@b1f97b91)
-/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/migration/LockedMigrationController.sol:L103-L110 @ ens_v2_mainnet_20261002@b1f97b91)
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/migration/LockedWrapperReceiver.sol:L153 @ ens_v2_mainnet_20261002@4f47cbcc)
+/// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/migration/LockedMigrationController.sol:L103-L110 @ ens_v2_mainnet_20261002@4f47cbcc)
 #[tokio::test]
 async fn a_migrated_name_keeps_its_first_record_time_across_the_ens_v2_migration() -> Result<()> {
     let fixture = Fixture::new("families_handoff_lease_v2_migrated", 8).await?;
