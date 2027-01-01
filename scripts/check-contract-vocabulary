@@ -9,9 +9,9 @@ which route a name belongs to, so a name that leaves one route and stays on anot
   names of one word in field lists, parameter lists, lists of terms and code tags that hold a
   name, a path, a shape or name=value. Routes that the contract leaves out, such as /healthz, are
   held against the source of the API.
-- tools/benchmark-gate/: every snake_case name that the API clients in it read from a response,
-  send as a parameter, in a URL or a dictionary, or put into a fixture. All of its Python has to
-  compile.
+- tools/benchmark-gate/: every snake_case name that is a string of its own or part of a path in its
+  API clients, and every parameter in their URLs. That covers what they read from a response, send
+  and put into a fixture. All of its Python has to compile.
 
 Usage: check-contract-vocabulary [ROOT]
 """
@@ -31,7 +31,8 @@ independent_ens_deployments_overlap inventory_not_authoritative inventory_not_av
 mixed_exact_name_corpus name_history name_profile no_live_ens_v2_entry not_supported_for_namespace
 permission_support_unknown permissions_partially_listed quick_synced read_failed
 record_links_not_applicable resolved_target_mismatch subnames temporarily_unavailable
-unsupported_reason_missing unsupported_reason_unrecognized verified_records
+unsupported_reason_missing unsupported_reason_unrecognized verified_record_read_failed
+verified_records
 """
 # Words that are neither a field nor a value of the contract, by what they are.
 OTHER = {
@@ -40,15 +41,20 @@ OTHER = {
         manifest null projection""",
     "internal terms that the reference explains": """
         derivation_kind event_identity logical_name_id resource_control resource_id""",
+    "names of stored data that the benchmark translates": """
+        basenames_base_resolver effective_controller ens_v1_resolver_l1 ens_v2_resolver_l1
+        token_holder""",
     "a placeholder": "numeric_chain_id",
     "a removed relation, in the sentence that says so": "former_registrant",
     "removed maps, in the test that a body with only them counts as empty": """
         content_hash text_records""",
-    "keys of the benchmark's own input and report": """
-        byte_observation bytes_epoch_visible changed_resolver changed_text_url direct_children
-        feature_gate_complete first_request_ms http_200 interpreter_content_hash p50_ms p95_ms
-        p99_ms raw_digest request_body resolver_cohort response_sha256 returned_hits
-        rolling_keccak256 sample_count samples_ms search_cohorts source_head warm_budget_pass""",
+    "the benchmark's own input, report and arguments": """
+        address_history address_names byte_observation bytes_epoch_visible changed_resolver
+        changed_text_url direct_children feature_gate_complete first_request_ms http_200
+        interpreter_content_hash missing_code p50_ms p95_ms p99_ms raw_digest request_body
+        resolver_cohort response_body_error response_sha256 returned_hits rolling_keccak256
+        sample_count samples_ms search_cohorts source_head store_true transport_error
+        warm_budget_pass""",
 }
 
 REFERENCE = "site/docs/index.html"
@@ -69,9 +75,7 @@ LABEL = re.compile(
     r"|\{ name: '([^']+)', in: '"
 )
 FIELD = re.compile(r"\['([^']+)', '")
-CLIENT = re.compile(
-    r"""\["(\w+)"\]|\.get\("(\w+)"|\.pointer\("([\w/]+)"|[?&](\w+)=|"(\w+)":"""
-)
+CLIENT = re.compile(r'"([\w/]+)"|[?&](\w+)=')
 
 
 def contract_names(node, names, parent=None):
@@ -110,7 +114,7 @@ def reference_names(text):
 
 
 def client_names(path):
-    """The snake_case names an API client reads, sends or puts into a fixture, with their line."""
+    """The snake_case names in the strings, paths and URL parameters of a client, with their line."""
     text = path.read_text()
     for match in CLIENT.finditer(text):
         for name in match.group(match.lastindex).split("/"):
