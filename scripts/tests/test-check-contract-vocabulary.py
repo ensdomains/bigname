@@ -51,6 +51,10 @@ class ContractVocabulary(unittest.TestCase):
         self.rename("invalid_normalized_name", "not_normalizable")
         self.assertIn("the API contract has no invalid_normalized_name", self.errors())
 
+    def test_a_renamed_parameter_fails_where_a_script_sends_it(self):
+        self.rename("expires_after", "expires_from")
+        self.assertRegex(self.errors(), rf"{SCRIPT}:\d+: the API contract has no expires_after")
+
     def test_a_script_that_does_not_compile_fails(self):
         with (self.root / SCRIPT).open("a") as script:
             script.write("\ndef broken(:\n")

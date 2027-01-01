@@ -10,7 +10,8 @@ which route a name belongs to, so a name that leaves one route and stays on anot
   name, a path, a shape or name=value. Routes that the contract leaves out, such as /healthz, are
   held against the source of the API.
 - tools/benchmark-gate/: every snake_case name that the API clients in it read from a response,
-  send as a query parameter or put into a fixture. All of its Python has to compile.
+  send as a parameter, in a URL or a dictionary, or put into a fixture. All of its Python has to
+  compile.
 
 Usage: check-contract-vocabulary [ROOT]
 """
@@ -45,8 +46,9 @@ OTHER = {
         content_hash text_records""",
     "keys of the benchmark's own input and report": """
         byte_observation bytes_epoch_visible changed_resolver changed_text_url direct_children
-        http_200 interpreter_content_hash resolver_cohort response_sha256 rolling_keccak256
-        source_head warm_budget_pass""",
+        feature_gate_complete first_request_ms http_200 interpreter_content_hash p50_ms p95_ms
+        p99_ms raw_digest request_body resolver_cohort response_sha256 returned_hits
+        rolling_keccak256 sample_count samples_ms search_cohorts source_head warm_budget_pass""",
 }
 
 REFERENCE = "site/docs/index.html"
@@ -67,8 +69,9 @@ LABEL = re.compile(
     r"|\{ name: '([^']+)', in: '"
 )
 FIELD = re.compile(r"\['([^']+)', '")
-READ = re.compile(r"""\["(\w+)"\]|\.get\("(\w+)"|\.pointer\("([\w/]+)"|[?&](\w+)=""")
-FIXTURE = re.compile(r'"(\w+)":')
+CLIENT = re.compile(
+    r"""\["(\w+)"\]|\.get\("(\w+)"|\.pointer\("([\w/]+)"|[?&](\w+)=|"(\w+)":"""
+)
 
 
 def contract_names(node, names, parent=None):
@@ -109,8 +112,7 @@ def reference_names(text):
 def client_names(path):
     """The snake_case names an API client reads, sends or puts into a fixture, with their line."""
     text = path.read_text()
-    patterns = [READ, FIXTURE] if path.suffix == ".rs" else [READ]
-    for match in (match for pattern in patterns for match in pattern.finditer(text)):
+    for match in CLIENT.finditer(text):
         for name in match.group(match.lastindex).split("/"):
             if SNAKE_CASE.fullmatch(name):
                 yield text.count("\n", 0, match.start()) + 1, name
