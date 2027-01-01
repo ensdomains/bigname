@@ -201,6 +201,16 @@ async fn only_the_entry_of_a_failed_request_blames_the_gateway() -> AnyResult<()
             vec![0xab],
         )
     };
+    // The same question as one request of the batch that bigname sends itself.
+    let ask_within_a_batch = |call_data: Vec<u8>| {
+        encode_offchain_lookup_for_test(
+            sender,
+            vec!["x-batch-gateway:true".to_owned()],
+            encode_batch_query_for_test(vec![(sender, vec![remote.clone()], call_data)]),
+            [0x01, 0x02, 0x03, 0x04],
+            vec![0xab],
+        )
+    };
 
     for (case, lookup, error, blamed) in [
         (
@@ -223,13 +233,25 @@ async fn only_the_entry_of_a_failed_request_blames_the_gateway() -> AnyResult<()
         ),
         (
             "the entry of a remote batch gateway",
-            ask_remote(query),
+            ask_remote(query.clone()),
             http_error.clone(),
             true,
         ),
         (
             "an error after a query that is no batch",
             ask_remote(vec![0x12, 0x34]),
+            http_error.clone(),
+            false,
+        ),
+        (
+            "the entry of a batch within a batch",
+            ask_within_a_batch(query),
+            http_error.clone(),
+            true,
+        ),
+        (
+            "an error after a request within a batch that is no batch",
+            ask_within_a_batch(vec![0x12, 0x34]),
             http_error,
             false,
         ),

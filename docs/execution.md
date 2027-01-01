@@ -237,11 +237,13 @@ reaches the network:
   (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/universalResolver/AbstractNormalizedUniversalResolver.sol:L489-L496 @ ens_v2_mainnet_20261002@4f47cbcc).
   A callback that reverts with exactly this entry, in either way, fails the
   record in band as `ccip_read_failed`. The same holds for a failed entry in the
-  answer of a remote batch gateway. Every other revert of the callback, an
-  `HttpError` of the contract's own included, has the outcome it has in a call
-  without a gateway: an `OffchainLookup` starts the next query, a
-  `ResolverNotFound` can mean that the name has no resolver, and any other error
-  is `resolver_call_reverted`.
+  answer of a remote batch gateway, if the answer is strictly ABI-encoded. An
+  inner request can be a batch query of its own. Its answer is read for failed
+  entries too, down to four batch queries, one inside the other. Every other
+  revert of the callback, an `HttpError` of the contract's own included, has the
+  outcome it has in a call without a gateway: an `OffchainLookup` starts the next
+  query, a `ResolverNotFound` can mean that the name has no resolver, and any
+  other error is `resolver_call_reverted`.
 - **Unreachable gateway.** A refused connection, a DNS or TLS failure, a
   timeout or a connection closed early fails the record in band as
   `ccip_read_failed` when no later URL answers. The client cannot tell a
