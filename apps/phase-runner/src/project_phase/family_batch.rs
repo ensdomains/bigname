@@ -29,7 +29,21 @@ pub(super) struct Continuation {
     target: Marker,
 }
 
+impl Continuation {
+    fn is_resumed_by(&self, context: &PhaseContext) -> bool {
+        self.mode == context.mode && self.redo_attempt == context.redo_attempt
+    }
+}
+
 impl ProjectPhase {
+    pub(super) fn resumes_a_batch(&self, context: &PhaseContext) -> bool {
+        self.family_continuations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&context.chain_id)
+            .is_some_and(|continuation| continuation.is_resumed_by(context))
+    }
+
     pub(super) async fn run_family_batch(
         &self,
         context: PhaseContext,
@@ -67,10 +81,7 @@ impl ProjectPhase {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(chain_id)
-            .filter(|continuation| {
-                continuation.mode == context.mode
-                    && continuation.redo_attempt == context.redo_attempt
-            });
+            .filter(|continuation| continuation.is_resumed_by(&context));
         let (target, mode) = match (&continued, context.mode.clone()) {
             (Some(continuation), RunMode::Redo(_)) => (
                 BlockMarker::new(continuation.target.number, continuation.target.hash.clone())?,

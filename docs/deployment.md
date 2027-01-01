@@ -4359,6 +4359,66 @@ SELECT gin_clean_pending_list('bigname_phase.normalized_events_v2_key_probe_idx'
 It adds no schema-migration, index, manifest or watch-plan change. Neither
 content hash rotates, so no redo is needed.
 
+### The runner analyzes Project's tables when they have no statistics
+
+A new database, or one that `pg_restore` has just loaded, has no planner
+statistics until autovacuum or an operator analyzes it. A restored storage
+snapshot or filesystem-level backup keeps the statistics it had. Without
+statistics PostgreSQL plans Project's joins from default guesses. A rebuild can
+then scan a whole index of `normalized_events` again for every name.
+
+The phase runner now runs `ANALYZE` on a table that has no statistics before
+Project's batch starts. It looks at these tables:
+
+- the Interpret tables a rebuild reads: `normalized_events`, `name_surfaces`,
+  `surface_bindings`, `resources`, `token_lineages`, `label_preimages`,
+  `chain_lineage`, `discovery_edges`, `contract_instances`,
+  `contract_instance_addresses` and `migration_discovery_associations`;
+- the Project tables the API's permission reads join: `project_grant`,
+  `project_account_approval`, `project_ens_v2_entry_owner`,
+  `project_ens_v2_registry_parent`, `project_registry_binding_observation`,
+  `project_binding_candidate` and `project_lifecycle_key_state`.
+
+Interpret tables that stay small, such as `chain_heads` and
+`manifest_versions`, are not on the list. A rebuild analyzes the Project tables
+it writes itself.
+
+It looks before the first Project batch of each chain in a process, and before
+each batch that starts a rebuild or a redo. A table counts as having no
+statistics when it holds data and PostgreSQL stores no column statistics for
+it. The row count in `pg_class.reltuples` is not enough, because the index
+builds that end a `pg_restore` set it. A table that has statistics is left
+alone, however old they are. A copy that serves the API before the runner starts
+still needs its own `ANALYZE` after a `pg_restore`.
+
+Each table has a transaction of its own with a `lock_timeout` of 10 seconds and
+a `statement_timeout` of 120 seconds. The `ANALYZE` blocks no read and no write.
+The batch starts when all tables have been looked at. After each table the
+runner checks the phase lock and the free disk space again and moves the phase
+heartbeat. Two chains of one runner that both have to look analyze one table at
+a time between them. A chain that has had its look and follows the head does not
+wait for them.
+
+A stop ends the wait at once, and the batch does not start. The tables that are
+done keep their statistics, and the next start looks again. PostgreSQL can
+finish the statement that was running after the process has exited.
+
+The runner logs `project analyzed a table that had no planner statistics` with
+`chain_id`, `table` and `duration_ms`. A failure logs the warning
+`project could not give a table planner statistics`, and the batch goes on. A
+table that the runner's login may not analyze gets the same warning, because
+PostgreSQL skips it. The login may analyze the tables it owns, which are all of
+them when it ran `init-schema`. The
+runner looks again at the next rebuild or redo, or after a restart. If the
+warning appears during a rebuild, run `ANALYZE` on the table it names by hand.
+There is no setting and no metric.
+
+No schema-migration, index, manifest or watch-plan change is included. The code
+is in `apps/phase-runner/src`, which is an input of neither the
+[interpreter content hash](glossary.md#interpreter-content-hash) nor the
+[projection content hash](glossary.md#projection-content-hash), so neither
+rotates and no redo is needed.
+
 ## Published lookup state
 
 Apply `20261007120000_project_lookup_precomputation.sql` before deploying the

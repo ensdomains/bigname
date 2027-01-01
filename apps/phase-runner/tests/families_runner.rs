@@ -8,11 +8,11 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use alloy_primitives::{hex, keccak256};
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use phase_runner::{
     INTERPRETER_CONTENT_HASH, PROJECTION_CONTENT_HASH,
     capacity::CapacityGuard,
@@ -594,6 +594,62 @@ async fn stop_after_one_batch(scratch: &ScratchDatabase, range: BlockRange) -> R
         "{state} {reset:?}"
     );
     Ok(reset)
+}
+
+// Another session keeps an `ANALYZE` ahead of the batch waiting, as an index build does. A stop
+// ends that wait at once, and the batch does not start.
+#[tokio::test]
+async fn a_stop_while_project_analyzes_a_table_ends_the_redo_before_its_batch() -> Result<()> {
+    let scratch = ready("families_statistics_stop").await?;
+    sqlx::raw_sql("ALTER TABLE chain_lineage SET (autovacuum_enabled = false)")
+        .execute(scratch.pool())
+        .await?;
+    let mut lock = scratch.pool().begin().await?;
+    sqlx::raw_sql("LOCK TABLE chain_lineage IN SHARE UPDATE EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await?;
+    let stop = CancellationToken::new();
+    let project = Arc::new(ProjectPhase::new(scratch.pool().clone()));
+    let range = BlockRange::new(0, HEAD)?;
+    let waits = async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'
+                   AND state = 'active' AND query LIKE '%ANALYZE chain_lineage')",
+            )
+            .fetch_one(scratch.pool())
+            .await?;
+            if waiting {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    {
+        let stopped_redo = run_redo(&scratch, project, range, stop.clone());
+        tokio::pin!(stopped_redo);
+        tokio::select! {
+            ended = &mut stopped_redo => bail!("the redo did not wait for the table: {ended:?}"),
+            waited = waits => waited?,
+        }
+        stop.cancel();
+        let stopped_at = Instant::now();
+        let stopped = stopped_redo.await?;
+        let took = stopped_at.elapsed();
+        ensure!(
+            stopped.is_err(),
+            "the stopped redo reports itself incomplete"
+        );
+        ensure!(took < Duration::from_secs(5), "the stop took {took:?}");
+    }
+    ensure!(marker(&scratch).await?.is_none(), "a batch ran");
+    lock.rollback().await?;
+
+    // The next start looks again and finishes.
+    redo(&scratch, FamilySettings::default()).await?;
+    ensure!(marker(&scratch).await? == Some(HEAD));
+    scratch.cleanup().await
 }
 
 /// Project, stopping the redo once `left` batches have run.

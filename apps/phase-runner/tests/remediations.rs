@@ -4,8 +4,8 @@ mod support;
 use std::{
     future,
     sync::{
-        Arc,
-        atomic::{AtomicI64, AtomicUsize, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -17,8 +17,9 @@ use phase_runner::{
     error::{ErrorKind, RunnerError, RunnerResult},
     heads::{BlockMarker, HeadMarkers, publish_heads},
     phase::{
-        BlockRange, Phase, PhaseBatchOutcome, PhaseContext, PhaseFuture, PhaseName, PhaseProgress,
-        PhaseSet, RedoAttemptFence, RunMode, SourceProgress, VerificationLevel,
+        BeforeBatch, BeforeBatchFuture, BlockRange, Phase, PhaseBatchOutcome, PhaseContext,
+        PhaseFuture, PhaseName, PhaseProgress, PhaseSet, RedoAttemptFence, RunMode, SourceProgress,
+        VerificationLevel,
     },
     runner::{PhaseRunner, RedoPhase},
     state::{PhaseStore, StartDisposition},
@@ -1415,6 +1416,86 @@ async fn killed_advisory_lock_connection_stops_before_batch_progress_writes() ->
     assert_eq!(heads, 0);
     assert_eq!(cursor, (0, 0, None, None));
     assert_eq!(state, ("running".to_owned(), None));
+    scratch.cleanup().await
+}
+
+// The work ahead of a batch can end before the next poll of the lock, which is 30 seconds away here.
+#[tokio::test]
+async fn a_lock_lost_in_the_work_ahead_of_a_batch_keeps_the_batch_from_starting() -> Result<()> {
+    let scratch = ScratchDatabase::create("phase_runner_lock_ahead_of_batch").await?;
+    let chain_id = "lock-ahead-of-batch-chain";
+    let configured_chain = chain(chain_id, SeedBasis::BaseSeam)?;
+    PhaseStore::new(scratch.pool().clone())
+        .update_ingest_cursors(&configured_chain.sources, &PhaseProgress::default())
+        .await?;
+    seed_lineage(scratch.pool(), chain_id, 0).await?;
+    let phase = Arc::new(LockKillAheadOfBatch {
+        pool: scratch.pool().clone(),
+        killed: AtomicBool::new(false),
+        batches_under_lock: Mutex::default(),
+    });
+    let runner = runner_with_timing(
+        scratch.runner(),
+        phase_set_replacing(PhaseName::Ingest, phase.clone())?,
+        "lock-ahead-of-batch-runner",
+        TimingConfig {
+            initial_backoff: Duration::from_millis(1),
+            maximum_backoff: Duration::from_millis(4),
+            live_poll_interval: Duration::from_secs(30),
+        },
+    )?;
+    let batches = || phase.batches_under_lock.lock().expect("batch lock").clone();
+    let mut errors = Vec::new();
+    // The lost lock can end one run of the chain. The next takes the lock again.
+    while batches().is_empty() && errors.len() < 2 {
+        let run = runner.run_chain(&configured_chain, CancellationToken::new());
+        errors.push(run.await.expect_err("the batch stops the chain"));
+    }
+    assert_eq!(batches(), [true], "{errors:?}");
+    scratch.cleanup().await
+}
+
+// The work ahead of a batch can take minutes, in which the disk can fill up.
+#[tokio::test]
+async fn a_disk_that_fills_up_in_the_work_ahead_of_a_batch_pauses_the_phase_before_it() -> Result<()>
+{
+    let scratch = ScratchDatabase::create("phase_runner_disk_ahead_of_batch").await?;
+    let chain_id = "disk-ahead-of-batch-chain";
+    let configured_chain = chain(chain_id, SeedBasis::BaseSeam)?;
+    PhaseStore::new(scratch.pool().clone())
+        .update_ingest_cursors(&configured_chain.sources, &PhaseProgress::default())
+        .await?;
+    seed_lineage(scratch.pool(), chain_id, 0).await?;
+    let phase = Arc::new(DiskFullAheadOfBatch {
+        free_disk_bytes: Arc::new(AtomicU64::new(u64::MAX)),
+        filled: AtomicBool::new(false),
+        free_at_batches: Mutex::default(),
+    });
+    let runner = PhaseRunner::new(
+        scratch.runner(),
+        phase_set_replacing(PhaseName::Ingest, phase.clone())?,
+        CapacityGuard::new(
+            CapacityConfig {
+                minimum_free_disk_bytes: 1,
+                poll_interval: Duration::from_millis(1),
+                ..CapacityConfig::default()
+            },
+            Arc::new(ScriptedDisk(Arc::clone(&phase.free_disk_bytes))),
+        ),
+        "disk-ahead-of-batch-runner",
+        test_timing(),
+    )?;
+    let run = tokio::spawn(async move {
+        runner
+            .run_chain(&configured_chain, CancellationToken::new())
+            .await
+    });
+    let paused = wait_for_phase_status(scratch.pool(), chain_id, PhaseName::Ingest, "paused").await;
+    phase.free_disk_bytes.store(u64::MAX, Ordering::SeqCst);
+    let ended = tokio::time::timeout(Duration::from_secs(5), run).await??;
+    let free_at_batches = phase.free_at_batches.lock().expect("batch lock").clone();
+    assert_eq!(free_at_batches, [u64::MAX], "{ended:?}");
+    paused?;
     scratch.cleanup().await
 }
 
@@ -3119,6 +3200,103 @@ impl Phase for LockKillPhase {
                 }),
                 ..PhaseProgress::default()
             }))
+        })
+    }
+}
+
+/// Its work ahead of the first batch ends the connection that holds the chain's lock. Each batch
+/// records whether the lock was held, and stops the chain.
+struct LockKillAheadOfBatch {
+    pool: sqlx::PgPool,
+    killed: AtomicBool,
+    batches_under_lock: Mutex<Vec<bool>>,
+}
+
+impl LockKillAheadOfBatch {
+    /// Runs `select` on every connection of this database that holds an advisory lock.
+    async fn lock_holders(&self, select: &str) -> RunnerResult<i64> {
+        sqlx::query_scalar(&format!(
+            "SELECT count({select}) FROM pg_locks WHERE locktype = 'advisory' AND granted
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+        ))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| RunnerError::transient(error.to_string()))
+    }
+}
+
+impl Phase for LockKillAheadOfBatch {
+    fn name(&self) -> PhaseName {
+        PhaseName::Ingest
+    }
+
+    fn before_batch(&self, _context: PhaseContext) -> BeforeBatchFuture<'_> {
+        Box::pin(async move {
+            if self.killed.swap(true, Ordering::SeqCst) {
+                return Ok(BeforeBatch::Ready);
+            }
+            self.lock_holders("pg_terminate_backend(pid)").await?;
+            while self.lock_holders("pid").await? > 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            Ok(BeforeBatch::Worked)
+        })
+    }
+
+    fn run_batch(&self, _context: PhaseContext) -> PhaseFuture<'_> {
+        Box::pin(async move {
+            let held = self.lock_holders("pid").await? > 0;
+            let mut batches = self.batches_under_lock.lock().expect("batch lock");
+            batches.push(held);
+            Err(RunnerError::data_integrity("the batch ran"))
+        })
+    }
+}
+
+/// Its work ahead of the first batch ends with a full disk. Each batch records how much was free,
+/// and stops the chain.
+struct DiskFullAheadOfBatch {
+    free_disk_bytes: Arc<AtomicU64>,
+    filled: AtomicBool,
+    free_at_batches: Mutex<Vec<u64>>,
+}
+
+impl Phase for DiskFullAheadOfBatch {
+    fn name(&self) -> PhaseName {
+        PhaseName::Ingest
+    }
+
+    fn before_batch(&self, _context: PhaseContext) -> BeforeBatchFuture<'_> {
+        Box::pin(async move {
+            if self.filled.swap(true, Ordering::SeqCst) {
+                return Ok(BeforeBatch::Ready);
+            }
+            self.free_disk_bytes.store(0, Ordering::SeqCst);
+            Ok(BeforeBatch::Worked)
+        })
+    }
+
+    fn run_batch(&self, _context: PhaseContext) -> PhaseFuture<'_> {
+        let free = self.free_disk_bytes.load(Ordering::SeqCst);
+        self.free_at_batches.lock().expect("batch lock").push(free);
+        Box::pin(async { Err(RunnerError::data_integrity("the batch ran")) })
+    }
+}
+
+struct ScriptedDisk(Arc<AtomicU64>);
+
+impl CapacityProbe for ScriptedDisk {
+    fn measure<'a>(
+        &'a self,
+        _pool: &'a sqlx::PgPool,
+        _writable_path: &'a std::path::Path,
+    ) -> CapacityFuture<'a> {
+        let free_disk_bytes = self.0.load(Ordering::SeqCst);
+        Box::pin(async move {
+            Ok(CapacityMeasurement {
+                database_size_bytes: 0,
+                free_disk_bytes,
+            })
         })
     }
 }

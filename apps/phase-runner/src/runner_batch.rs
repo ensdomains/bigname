@@ -7,8 +7,8 @@ use crate::{
     ingest_progress,
     metrics::{RunnerLoopHeartbeat, RunnerMetricsFeed},
     phase::{
-        AfterProgress, Phase, PhaseBatchOutcome, PhaseContext, PhaseName, PhaseProgress,
-        RedoAttemptFence, RunMode, VerificationLevel,
+        AfterProgress, BeforeBatch, Phase, PhaseBatchOutcome, PhaseContext, PhaseName,
+        PhaseProgress, RedoAttemptFence, RunMode, VerificationLevel,
     },
     phase_lock::PhaseLock,
     progress_monitor::{ProgressToken, RunnerPhaseProgress},
@@ -105,6 +105,66 @@ impl PhaseRunner {
 }
 
 impl PhaseRunner {
+    /// The context of the next batch, or `None` when a stop came first. Everything
+    /// here waits on the database — the lock probe, the capacity probe and its
+    /// pause and resume writes, the context reads, the work the phase puts ahead
+    /// of the batch — so all of it is raced. A write dropped mid-flight rolls
+    /// back; a stop after a pause committed leaves the phase paused, which is
+    /// where a stop inside the capacity wait already left it. The work can take
+    /// minutes, and a short piece of it ends before the lock's first poll, so
+    /// the lock and the capacity are checked again after each piece.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn next_batch(
+        &self,
+        chain: &ChainConfig,
+        phase: &dyn Phase,
+        mode: &RunMode,
+        redo_attempt: Option<RedoAttemptFence>,
+        reserved_write_bytes: u64,
+        cancellation: &CancellationToken,
+        heartbeat: &mut HeartbeatThrottle,
+        phase_lock: &mut PhaseLock,
+    ) -> RunnerResult<Option<PhaseContext>> {
+        let phase_name = phase.name();
+        let prelude = until_cancelled(cancellation, async {
+            phase_lock.check_alive().await?;
+            loop {
+                if self
+                    .wait_for_capacity(
+                        chain,
+                        phase_name,
+                        reserved_write_bytes,
+                        super::capacity_wait::Measure::Fresh,
+                        cancellation,
+                        heartbeat,
+                        phase_lock,
+                    )
+                    .await?
+                {
+                    return Ok(None);
+                }
+                let context = self
+                    .phase_context(chain, phase_name, mode.clone(), redo_attempt)
+                    .await?;
+                let work = phase.before_batch(context.clone());
+                if phase_lock
+                    .run_while_alive(self.timing.live_poll_interval, work)
+                    .await?
+                    == BeforeBatch::Ready
+                {
+                    return Ok(Some(context));
+                }
+                phase_lock.check_alive().await?;
+                heartbeat
+                    .record_if_due(&self.store, &self.instance_id, &chain.chain_id, phase_name)
+                    .await?;
+                self.record_loop_progress(&chain.chain_id);
+            }
+        })
+        .await?;
+        Ok(prelude.flatten())
+    }
+
     /// Record a finished batch: probe the lock, publish heads, write progress,
     /// confirm completion, heartbeat. The batch's own writes are already
     /// committed, so this runs to completion; the caller bounds it after a stop.

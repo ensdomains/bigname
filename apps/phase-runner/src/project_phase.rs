@@ -10,6 +10,7 @@ use bigname_project::{
 use sqlx::PgPool;
 
 mod family_batch;
+mod statistics;
 #[cfg(test)]
 mod tests;
 
@@ -17,7 +18,7 @@ use crate::{
     error::{ErrorKind, RunnerError},
     heads::BlockMarker,
     metrics::RunnerMetricsFeed,
-    phase::{Phase, PhaseContext, PhaseFuture, PhaseName},
+    phase::{BeforeBatch, BeforeBatchFuture, Phase, PhaseContext, PhaseFuture, PhaseName},
 };
 
 /// Bounds and retry policy for Project's family publication loop.
@@ -71,6 +72,7 @@ pub struct ProjectPhase {
     families: FamilySettings,
     /// A budgeted family batch resumes after the runner records its progress.
     family_continuations: Arc<Mutex<BTreeMap<String, family_batch::Continuation>>>,
+    missing_statistics: statistics::MissingStatistics,
 }
 
 impl ProjectPhase {
@@ -81,6 +83,7 @@ impl ProjectPhase {
             metrics_feed: None,
             families: FamilySettings::default(),
             family_continuations: Arc::default(),
+            missing_statistics: statistics::MissingStatistics::default(),
         }
     }
 
@@ -146,6 +149,21 @@ impl ProjectPhase {
 impl Phase for ProjectPhase {
     fn name(&self) -> PhaseName {
         PhaseName::Project
+    }
+
+    fn before_batch(&self, context: PhaseContext) -> BeforeBatchFuture<'_> {
+        Box::pin(async move {
+            // A batch without a readable head does nothing. One that resumes the batch before it
+            // was looked after when that one started.
+            if context.available_heads.is_none() || self.resumes_a_batch(&context) {
+                return Ok(BeforeBatch::Ready);
+            }
+            let starts_over = context.mode.is_redo() || context.resume.current.is_none();
+            Ok(self
+                .missing_statistics
+                .fill_next(&self.pool, &context.chain_id, starts_over)
+                .await)
+        })
     }
 
     fn run_batch(&self, context: PhaseContext) -> PhaseFuture<'_> {

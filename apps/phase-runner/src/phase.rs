@@ -193,6 +193,17 @@ pub struct SourceProgress {
     pub redo_loaded_boundary: Option<crate::heads::BlockMarker>,
 }
 
+/// What one call of `Phase::before_batch` did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BeforeBatch {
+    Worked,
+    /// Nothing is left to do ahead of the batch.
+    Ready,
+}
+
+pub type BeforeBatchFuture<'a> =
+    Pin<Box<dyn Future<Output = RunnerResult<BeforeBatch>> + Send + 'a>>;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VerificationLevel {
     QuickSynced,
@@ -246,6 +257,15 @@ pub trait Phase: Send + Sync {
         _mode: &RunMode,
     ) -> RunnerResult<()> {
         Ok(())
+    }
+
+    /// Work that goes ahead of a batch, one piece per call: Project gives tables planner
+    /// statistics. The runner calls again while it returns `Worked`, with a context read anew,
+    /// probing the lock, recording the phase heartbeat and passing the capacity guard in between.
+    /// A stop or a lost lock abandons it at its next await, and the batch does not start. A
+    /// wrapper around a phase that overrides this must forward it, or the work silently never runs.
+    fn before_batch(&self, _context: PhaseContext) -> BeforeBatchFuture<'_> {
+        Box::pin(async { Ok(BeforeBatch::Ready) })
     }
 
     fn run_batch(&self, context: PhaseContext) -> PhaseFuture<'_>;
