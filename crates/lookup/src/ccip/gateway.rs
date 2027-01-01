@@ -1,7 +1,7 @@
 use std::{sync::LazyLock, time::Duration};
 
 use alloy_primitives::Bytes;
-use alloy_sol_types::{SolCall, SolError, SolValue, sol};
+use alloy_sol_types::{Revert, SolCall, SolError, SolValue, sol};
 use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, stream};
 use reqwest::StatusCode;
@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 
 use super::{
     OffchainLookup,
-    contracts::HttpError,
     destination::{self, GatewayRefusalClass},
 };
 use crate::abi::{hex_string, hex_to_bytes};
@@ -61,6 +60,8 @@ mod contracts {
             string[] urls;
             bytes data;
         }
+
+        error HttpError(uint16 status, string message);
 
         function query(Request[] requests) external view returns (
             bool[] failures,
@@ -157,18 +158,35 @@ async fn fetch_batch(requests: Vec<BatchRequest>) -> Result<Vec<u8>> {
     Ok((failures, responses).abi_encode_params())
 }
 
-/// A failed entry in the batch gateway protocol's own error
-/// (upstream: .refs/ens_v1/contracts/ccipRead/IBatchGateway.sol:L8-L10 @ ens_v1@91c966f), by which
-/// the callback's revert is recognised. Status 0 stands for any failure but the status, such as an
-/// undecodable body.
+/// A failed entry in the form the [protocol](https://docs.ens.domains/ensip/21/) asks for:
+/// `HttpError` for an unsuccessful status
+/// (upstream: .refs/ens_v1/contracts/ccipRead/IBatchGateway.sol:L8-L10 @ ens_v1@91c966f), and
+/// `Error(string)` for any other failure, such as an undecodable body.
 fn failed_entry(error: &anyhow::Error) -> Vec<u8> {
-    HttpError {
-        status: error
-            .downcast_ref::<GatewayStatusError>()
-            .map_or(0, |error| error.status.as_u16()),
-        message: format!("CCIP gateway request failed: {error}"),
+    let message = format!("CCIP gateway request failed: {error}");
+    match error.downcast_ref::<GatewayStatusError>() {
+        Some(error) => contracts::HttpError {
+            status: error.status.as_u16(),
+            message,
+        }
+        .abi_encode(),
+        None => Revert::from(message).abi_encode(),
     }
-    .abi_encode()
+}
+
+/// The entries of failed requests in a batch gateway's `answer` to `query`, whether this client
+/// or a remote gateway made the answer. Any other query has none.
+pub(super) fn failed_entries(query: &[u8], answer: &[u8]) -> Vec<Bytes> {
+    if !query.starts_with(&contracts::queryCall::SELECTOR) {
+        return Vec::new();
+    }
+    let (failures, responses) =
+        <(Vec<bool>, Vec<Bytes>)>::abi_decode_params_validate(answer).unwrap_or_default();
+    failures
+        .into_iter()
+        .zip(responses)
+        .filter_map(|(failed, response)| failed.then_some(response))
+        .collect()
 }
 
 #[cfg(test)]

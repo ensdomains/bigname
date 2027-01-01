@@ -8278,7 +8278,7 @@ this build, a gateway that answered such a query with an error, such as a 503, g
   query that is not bundled ([failed batch entry](execution.md#ccip-read-gateway-transport)).
 - A revert of the contract itself keeps `resolver_call_reverted`.
 - A client or a dashboard that counts `resolver_call_reverted` sees fewer of them.
-- Neither content hash rotates and no redo is needed. The change is in the lookup crate, which is
-  an input of neither.
+- Neither content hash rotates and no redo is needed. The changed files of the lookup crate are
+  inputs of neither.
 - It adds no schema-migration, index, table, manifest or setting.
 - The change ships as an API image swap.

@@ -222,24 +222,26 @@ reaches the network:
   one record is therefore 6 s of gateway time in total plus up to four
   callbacks at the RPC timeout.
 - **Failed batch entry.** An inner request of an `x-batch-gateway:true` query
-  goes back to the contract as a failed entry when no URL answers it and every
-  failure is an unsuccessful status or a body that is too long or cannot be
-  decoded. The entry is the batch gateway protocol's
-  `HttpError(status, message)`
-  (upstream: .refs/ens_v1/contracts/ccipRead/IBatchGateway.sol:L8-L10 @ ens_v1@91c966f),
-  with status 0 when the failure is not the status. The Universal Resolver
-  reverts with the entry as it is
+  goes back to the contract as a failed entry when it names no URL, or when no
+  URL answers it and every failure is an unsuccessful status or a body that is
+  too long or cannot be decoded. The entry has the form the
+  [batch gateway protocol](https://docs.ens.domains/ensip/21/) asks for. It is
+  `HttpError(status, message)` for an unsuccessful status
+  (upstream: .refs/ens_v1/contracts/ccipRead/IBatchGateway.sol:L8-L10 @ ens_v1@91c966f)
+  and `Error(string)` for any other failure. The Universal Resolver reverts with
+  the entry as it is
   (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/universalResolver/AbstractNormalizedUniversalResolver.sol:L145-L148 @ ens_v2_mainnet_20261002@4f47cbcc).
   For an ENSv1 name its mirror resolver makes the query
   (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/resolver/AbstractMirrorResolver.sol:L67-L69 @ ens_v2_mainnet_20261002@4f47cbcc).
   The entry then arrives as an error of the resolver, inside `ResolverError`
   (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/universalResolver/AbstractNormalizedUniversalResolver.sol:L489-L496 @ ens_v2_mainnet_20261002@4f47cbcc).
-  A callback that reverts in either form fails the record in band as
-  `ccip_read_failed`. A remote batch gateway reports its own failed requests in
-  the same protocol, so they count the same way. Every other revert of the
-  callback has the outcome it has in a call without a gateway: an
-  `OffchainLookup` starts the next query, a `ResolverNotFound` can mean that the
-  name has no resolver, and any other error is `resolver_call_reverted`.
+  A callback that reverts with exactly this entry, in either way, fails the
+  record in band as `ccip_read_failed`. The same holds for a failed entry in the
+  answer of a remote batch gateway. Every other revert of the callback, an
+  `HttpError` of the contract's own included, has the outcome it has in a call
+  without a gateway: an `OffchainLookup` starts the next query, a
+  `ResolverNotFound` can mean that the name has no resolver, and any other error
+  is `resolver_call_reverted`.
 - **Unreachable gateway.** A refused connection, a DNS or TLS failure, a
   timeout or a connection closed early fails the record in band as
   `ccip_read_failed` when no later URL answers. The client cannot tell a

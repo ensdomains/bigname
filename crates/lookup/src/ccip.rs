@@ -49,7 +49,6 @@ mod contracts {
             bytes4 callbackFunction,
             bytes extraData
         );
-        error HttpError(uint16 status, string message);
         error ResolverError(bytes errorData);
     }
 }
@@ -138,6 +137,7 @@ pub(crate) async fn follow_ccip_read(
     };
     let mut expected_sender = expected_sender.to_owned();
     let mut gateway_budget = CCIP_READ_BUDGET;
+    let mut failed_entries = Vec::new();
     let mut steps = 0;
     loop {
         steps += 1;
@@ -167,6 +167,10 @@ pub(crate) async fn follow_ccip_read(
                     return Err(CcipReadError::gateway_failed(error));
                 }
             };
+        failed_entries.extend(gateway::failed_entries(
+            &lookup.call_data,
+            &gateway_response,
+        ));
         let callback_calldata = callback_calldata(
             lookup.callback_function,
             &gateway_response,
@@ -200,11 +204,11 @@ pub(crate) async fn follow_ccip_read(
             continue;
         }
         if let Err(error) = &callback_result.result
-            && let Some(status) = gateway_http_error_status(error)
+            && reverts_with_one_of(error, &failed_entries)
         {
-            return Err(CcipReadError::malformed(format!(
-                "CCIP-Read callback reverted with a gateway's HttpError, status {status}"
-            )));
+            return Err(CcipReadError::malformed(
+                "CCIP-Read callback reverted with the failed entry of a gateway batch",
+            ));
         }
         return Ok(Some(CcipReadOutcome {
             result: callback_result,
@@ -235,19 +239,26 @@ fn offchain_lookup_from_rpc_error(error: &JsonRpcCallError) -> Result<Option<Off
     }))
 }
 
-/// The status in the `HttpError` a callback reverts with when a gateway failed. The Universal
-/// Resolver reverts with it as it is
+/// Whether the callback reverts with one of the failed `entries` its contract was given. The
+/// Universal Resolver reverts with the entry as it is
 /// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/universalResolver/AbstractNormalizedUniversalResolver.sol:L145-L148 @ ens_v2_mainnet_20261002@4f47cbcc).
 /// For an ENSv1 name its mirror resolver made the query, so it comes inside `ResolverError`
 /// (upstream: .refs/ens_v2_mainnet_20261002/contracts/src/universalResolver/AbstractNormalizedUniversalResolver.sol:L489-L496 @ ens_v2_mainnet_20261002@4f47cbcc).
-fn gateway_http_error_status(error: &JsonRpcCallError) -> Option<u16> {
-    let data = error.data.as_ref().and_then(rpc_error_hex_data)?;
-    let revert = hex_to_bytes(data).ok()?;
-    let error = contracts::ResolverError::abi_decode_validate(&revert)
-        .map_or(revert, |wrapped| wrapped.errorData.to_vec());
-    contracts::HttpError::abi_decode_validate(&error)
+fn reverts_with_one_of(error: &JsonRpcCallError, entries: &[Bytes]) -> bool {
+    let Some(Ok(revert)) = error
+        .data
+        .as_ref()
+        .and_then(rpc_error_hex_data)
+        .map(hex_to_bytes)
+    else {
+        return false;
+    };
+    let inner = contracts::ResolverError::abi_decode_validate(&revert)
         .ok()
-        .map(|error| error.status)
+        .map(|wrapped| wrapped.errorData);
+    entries
+        .iter()
+        .any(|entry| *entry == revert || inner.as_ref() == Some(entry))
 }
 
 fn rpc_error_hex_data(value: &Value) -> Option<&str> {
