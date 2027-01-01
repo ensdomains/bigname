@@ -100,7 +100,8 @@ async fn v2_get_resolver_returns_overview_with_nested_bound_names() -> Result<()
     for removed in ["counts", "nodes", "aliases", "links", "roles", "events"] {
         assert!(first_page["data"].get(removed).is_none(), "{removed}");
     }
-    assert!(first_page["meta"].get("unsupported_fields").is_none());
+    // An ENSv1 resolver lists its registered names and leaves out the ownerless ones.
+    assert_partial_bound_names(&first_page, "binding_enumeration_not_supported");
 
     let bound_names = &first_page["data"]["bound_names"];
     assert_eq!(bound_names["page"]["cursor"], Value::Null);
@@ -565,10 +566,12 @@ async fn v2_get_resolver_excludes_ownerless_name_when_bindings_are_unsupported()
     seed_ownerless_resolver_name(&database, false).await?;
     let body = v2_resolver_payload_for_database(
         &database,
-        &format!("/v1/resolvers/1/{V2_RESOLVER_ADDRESS}"),
+        &format!("/v1/resolvers/1/{V2_RESOLVER_ADDRESS}?include=total_count"),
     )
     .await?;
     assert_eq!(body["data"]["bound_names"]["data"], json!([]));
+    assert_eq!(body["data"]["bound_names"]["page"]["total_count"], json!(0));
+    assert_partial_bound_names(&body, "binding_enumeration_not_supported");
     assert!(
         bigname_storage::families::name::assert_bound_name_pages_chain(&database.pool, "ethereum-mainnet", V2_RESOLVER_ADDRESS, None)
             .await?
@@ -594,6 +597,9 @@ async fn v2_get_resolver_includes_ownerless_name_when_bindings_are_supported() -
         ),
         vec!["ownerless.base.eth"]
     );
+    for field in ["completeness", "unsupported_fields", "unsupported_reason"] {
+        assert!(body["meta"].get(field).is_none(), "{field}: {body:#}");
+    }
     for (namespace, listed) in [
         (None, vec!["ownerless.base.eth"]),
         (Some("basenames"), vec!["ownerless.base.eth"]),
@@ -654,7 +660,7 @@ fn v2_bound_name_presentation_preserves_dictionary_precedence_and_wrapper_flags(
 }
 
 #[tokio::test]
-async fn v2_get_resolver_serves_an_unsupported_resolver_without_section_meta() -> Result<()> {
+async fn v2_get_resolver_reports_an_undeclared_resolvers_bound_names_as_partial() -> Result<()> {
     let database = TestDatabase::new_migrated().await?;
     let resolver = unsupported_resolver_current_row("ethereum-mainnet", V2_RESOLVER_ADDRESS);
     database
@@ -685,12 +691,7 @@ async fn v2_get_resolver_serves_an_unsupported_resolver_without_section_meta() -
         payload["meta"]["as_of_token"].is_string(),
         "resolver meta must preserve the snapshot token"
     );
-    // The overview no longer describes the stored sections, so their support and reasons are
-    // not reported: the collections carry their own completeness.
-    for field in ["unsupported_fields", "completeness", "unsupported_reason"] {
-        assert!(payload["meta"].get(field).is_none(), "{field}");
-    }
-    assert!(!payload.to_string().contains("resolver_family_pending"));
+    assert_partial_bound_names(&payload, "resolver_not_declared");
     assert_eq!(payload["data"]["bound_names"]["data"], json!([]));
 
     database.cleanup().await?;
@@ -1198,6 +1199,14 @@ fn v2_bound_names_cursor_binding<'a>(
         sort: "name_asc",
         at: Some(at),
     }
+}
+
+/// The overview says that `bound_names` leaves names out, and why.
+fn assert_partial_bound_names(payload: &Value, reason: &str) {
+    let meta = &payload["meta"];
+    assert_eq!(meta["completeness"], json!("partial"), "{payload:#}");
+    assert_eq!(meta["unsupported_fields"], json!(["bound_names"]));
+    assert_eq!(meta["unsupported_reason"], json!(reason));
 }
 
 fn empty_bound_names() -> crate::v2::BoundNames {

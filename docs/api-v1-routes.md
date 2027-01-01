@@ -5117,6 +5117,17 @@ For a registrar lease first identified by a later readable observation, registra
   resolver pointer names lists it in `bound_names` only where that resolver
   family's binding-enumeration capability is supported. No ENSv1 resolver
   family supports it, so no ENSv1 resolver's `bound_names` lists the name.
+  Where that capability is not supported, the response says that `bound_names`
+  can leave such names out: `meta.completeness=partial`,
+  `meta.unsupported_fields=["bound_names"]` and a `meta.unsupported_reason`.
+  The reason is `binding_enumeration_not_supported` for a declared resolver
+  whose family lacks the capability, which is every declared ENSv1 resolver and
+  every `PublicResolverV2`. A resolver bigname does not support carries its own
+  reason, such as `resolver_not_declared`. These are the reasons `/roles`
+  reports for the same resolver. The marker describes the resolver, not a count
+  of missing names: it is present on every page, also when no name is left out.
+  `bound_names.page.total_count` counts the listed names only. The three fields
+  are absent where the capability is supported.
   The overview carries no section counts and no sampled sections. A
   resolver's record links and resolver-scoped permission rows
   are the paginated `/links` and `/roles` collections below, each

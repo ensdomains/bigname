@@ -2,8 +2,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    parse_numeric_chain_id, product_resolver_reason, require_phase_target_snapshot,
-    resolver_snapshot_scope,
+    parse_numeric_chain_id, require_phase_target_snapshot, resolver_snapshot_scope,
+    unsupported_section_reason,
 };
 use crate::v2::list_cursor::{ListCursor, ListPosition};
 use crate::{
@@ -114,10 +114,9 @@ async fn collection(
         "roles" => "role_holders",
         _ => "links",
     };
-    let summary = row.declared_summary.get(summary_key);
+    let unsupported_reason = unsupported_section_reason(&row.declared_summary, summary_key)?;
+    let supported = unsupported_reason.is_none();
     let mut meta = snapshot_meta(&selected)?;
-    let supported = summary
-        .is_some_and(|summary| summary.get("status").and_then(Value::as_str) == Some("supported"));
     let (mut rows, total) = if supported {
         let height = selected
             .chain_positions
@@ -143,14 +142,7 @@ async fn collection(
     } else {
         meta.completeness = Some(crate::v2::vocab::Completeness::Unsupported);
         meta.unsupported_fields = Some(vec![section.to_owned()]);
-        meta.unsupported_reason = Some(
-            summary
-                .and_then(|s| s.get("unsupported_reason"))
-                .and_then(Value::as_str)
-                .map(product_resolver_reason)
-                .transpose()?
-                .unwrap_or_else(|| "resolver_overview_not_supported".to_owned()),
-        );
+        meta.unsupported_reason = unsupported_reason;
         (Vec::new(), 0)
     };
     let has_more = rows.len() as u64 > params.page_size;
