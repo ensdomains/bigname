@@ -75,6 +75,7 @@ impl PhaseRunner {
         &self,
         chain: &ChainConfig,
         phase: PhaseName,
+        mode: &RunMode,
         range: BlockRange,
         reject_pending_ingest: bool,
         cancellation: &CancellationToken,
@@ -97,11 +98,11 @@ impl PhaseRunner {
                 self.recover_stopped_phases(chain).await?;
             }
             self.require_readable_redo_end(chain_id, range).await?;
-            if phase == PhaseName::Verify {
-                // Verify may run beside a running Live, so its redo needs no settled Live.
-                return Ok(());
+            // Verify may run beside a running Live, so its redo needs no settled Live.
+            if phase != PhaseName::Verify {
+                self.recover_live_left_active(chain).await?;
             }
-            self.recover_live_left_active(chain).await
+            self.recover_phases_left_active(chain, phase, mode).await
         })
         .await?;
         match prepared {
@@ -171,8 +172,15 @@ impl PhaseRunner {
             .get(phase)
             .preflight(&chain.chain_id, &chain.sources, &mode)?;
         let reject_pending_ingest = matches!(phase, PhaseName::Interpret | PhaseName::Project);
-        self.prepared_for_redo(chain, phase, range, reject_pending_ingest, &cancellation)
-            .await?;
+        self.prepared_for_redo(
+            chain,
+            phase,
+            &mode,
+            range,
+            reject_pending_ingest,
+            &cancellation,
+        )
+        .await?;
         self.run_phase_with_restart(chain, phase, mode, cancellation)
             .await
     }
@@ -264,7 +272,9 @@ impl PhaseRunner {
                 .await?;
             require_all_phase_range_within_verify(&self.store, chain_id, range).await?;
             self.require_readable_redo_end(chain_id, range).await?;
-            self.recover_live_left_active(chain).await
+            self.recover_live_left_active(chain).await?;
+            self.recover_phases_left_active(chain, PhaseName::Ingest, &mode)
+                .await
         })
         .await?;
         if prepared.is_none() {

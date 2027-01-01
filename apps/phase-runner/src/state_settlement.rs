@@ -2,8 +2,9 @@ use sqlx::{PgConnection, types::time::OffsetDateTime};
 
 use crate::{
     error::{RunnerError, RunnerResult},
-    phase::PhaseName,
+    phase::{PhaseName, RunMode},
     state::PhaseStore,
+    transitions::{active_rows_blocking_start, lock_chain_phase_state},
 };
 
 impl PhaseStore {
@@ -24,6 +25,26 @@ impl PhaseStore {
         })?;
         rows.into_iter()
             .map(|(chain_id, phase, updated_at)| Ok((chain_id, phase.parse()?, updated_at)))
+            .collect()
+    }
+
+    /// The other phases whose recorded `running` or `paused` row this start cannot run beside.
+    pub(crate) async fn phases_blocking_start(
+        &self,
+        chain_id: &str,
+        phase: PhaseName,
+        mode: &RunMode,
+    ) -> RunnerResult<Vec<PhaseName>> {
+        let mut transaction = self.pool().begin().await.map_err(|error| {
+            RunnerError::database(
+                format!("failed to read the active phases of chain {chain_id}"),
+                error,
+            )
+        })?;
+        let rows = lock_chain_phase_state(&mut transaction, chain_id).await?;
+        active_rows_blocking_start(&rows, phase, mode)?
+            .into_iter()
+            .map(|row| row.phase_name.parse())
             .collect()
     }
 

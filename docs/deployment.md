@@ -1292,10 +1292,23 @@ completion the command writes one JSON object to standard output with the
 same-class and transition counts plus every stamped phase range; this report
 does not depend on `RUST_LOG`.
 
-After a normalizer-version bump (a change to the `ENS_NORMALIZER_VERSION`
-constant), run `recompute-flags` per chain over the chain's full retained range
-(`--from-block`/`--to-block` are required and a bounded range skips labels whose
-only selection arm is range-scoped), then a full-range Project redo per chain.
+A normalizer-version bump (a change to the `ENS_NORMALIZER_VERSION` constant)
+changes both content hashes, and a recompute waits until Interpret has adopted the
+new one. Finish an interrupted recompute before you install such a release,
+because the new binary refuses to resume it. All chains share their labels, so
+complete each step on every chain before you begin the next step. Stop the
+supervisor before every redo command:
+
+1. Run the full-range Interpret redo that the runner asks for. It stops at the
+   first [stale label flag](#stale-label-flags).
+2. Run `recompute-flags` over the chain's full retained range
+   (`--from-block`/`--to-block` are required and a bounded range skips labels
+   whose only selection arm is range-scoped).
+3. Finish the Interpret redo by steps 3 to 5 of
+   [Stale label flags](#stale-label-flags).
+4. Run a full-range Project redo. An earlier one can have stored names before
+   another chain's recompute changed a label in them.
+
 This is the same full-range redo the
 [rainbow-table import](storage.md#rainbow-table-preimage-import) requires:
 label verdicts gate what Project composes into served names, and a verdict flip
@@ -1320,21 +1333,7 @@ recompute completes. To recover:
 3. The completed recompute records a required Interpret redo over that whole
    range and lists it under `stamped_redo_ranges`.
 4. The next supervisor start runs that redo and the Project redo after it. An
-   operator can also run it with `--phase interpret`. An operator's Project redo
-   that was interrupted beside the recompute blocks both. A required one does not.
-
-An Interpret redo stops at a label whose flag is stale, and its error asks for
-`recompute-flags`. A bounded recompute can leave such a flag: it skips a label
-that only an earlier block showed, and a replaced block can show it again. Run
-`recompute-flags` over a range that covers the stopped redo and the earlier
-block, or over the full retained range. The recompute takes the redo over, and
-its completion records a required Interpret redo over its own range. It is
-refused beside any other unfinished Interpret redo, and while Interpret or
-Project records a manifest change or another content hash.
-
-The Interpret redo replays from the first block of the recorded range to
-Interpret's cursor. After a recompute over the full retained range that is a
-full replay.
+   operator can also run it with `--phase interpret`.
 
 An unrelated ordinary Project redo remains pending and unchanged unless a
 visibility transition expands its demanded range. There is no preliminary
@@ -1366,6 +1365,89 @@ Before these schema-v2 operator commands are first used, run
 namespace in that database. Head publication atomically marks phase lineage
 orphaned, clears affected resolution-divergence observations, and stamps
 downstream redo within that namespace.
+
+### Stale label flags
+
+Interpret stops at a label or name whose normalization flag is stale. A bounded
+recompute can leave such a flag: it skips a label that only an earlier block
+showed, and a replaced block can show it again. A new normalizer version makes
+every stored flag stale.
+
+The error asks for `recompute-flags` and stays in the Interpret row's
+`last_error`. It lists what Interpret stopped at as
+`conflicting batch rows [<row>=<id>, ...]`, where an id is a label hash or a name
+id.
+
+All chains share their labels. A recompute finds a label on the chain, and at the
+block, that observed it last. That can be another chain than the one that
+stopped.
+
+Stop the supervisor before every redo command in these steps, also after it has
+stopped at this chain. It can still be running the other chains, and a redo
+command first synchronizes the manifests, which needs the phase locks of all
+chains.
+
+1. Look up every listed id:
+
+   ```sql
+   SELECT labelhash AS id, provenance ->> 'chain_id' AS chain,
+          provenance ->> 'block_number' AS block, normalized_under_version AS verdict
+   FROM bigname_phase.label_preimages WHERE labelhash IN ('<id>')
+   UNION ALL
+   SELECT logical_name_id, chain_id, block_number::text, NULL
+   FROM bigname_phase.name_surfaces WHERE logical_name_id IN ('<id>');
+   ```
+
+2. On every chain in the result, run `recompute-flags` over a range that holds its
+   blocks. On a chain where an Interpret redo stopped at a stale flag, the range
+   also has to cover that redo. A row without a chain comes from the
+   [rainbow-table import](storage.md#rainbow-table-preimage-import). For that one,
+   any range that Interpret has completed will do, on any chain.
+3. Start the supervisor. It resumes a normal Interpret run, and it runs a required
+   Interpret redo by itself.
+4. The supervisor does not run an Interpret redo that an operator began, or one
+   that needs an attestation. If the start stops at such a redo, read its range:
+
+   ```sql
+   SELECT redo_from_block_number, redo_to_block_number
+   FROM bigname_phase.chain_phase_state
+   WHERE chain_id = '<chain>' AND phase_name = 'interpret' AND redo_in_progress;
+   ```
+
+   Rerun the Interpret redo over exactly that range. If the runner asks for
+   `--attest-watch-set-coverage`, add the token that it prints. Then start the
+   supervisor again.
+5. The error lists the ids of one batch, so the next attempt can stop at others.
+   Repeat steps 1 to 4 until no chain stops at a flag.
+6. Run the query of step 1 again for all ids. Where a label's verdict changed,
+   names that Project has stored on any chain can keep the old one. Run one
+   full-range Project redo on every chain then.
+
+If no chain has completed an Interpret batch yet, `label_preimages` holds imported
+rows only. Delete them with `DELETE FROM bigname_phase.label_preimages;` and run
+the import again.
+
+A recompute that covers a stopped Interpret redo takes the redo over. When it
+completes, it records a required Interpret redo over its own range. That redo
+replays from the first block of the range to Interpret's cursor. After a recompute
+over the full retained range that is a full replay.
+
+The runner refuses a recompute while other work on that chain has to come first.
+Finish that work, and then run the recompute again:
+
+- Ingest is not completed. Start the supervisor, which completes Ingest or prints
+  the command that does.
+- The range ends above the published head, as it can after a rewind. Start the
+  supervisor. Live fetches the missing blocks, and the chain stops at the flag
+  again.
+- Another recompute was interrupted. Rerun it over exactly the range that the
+  refusal names.
+- An Interpret redo is unfinished that did not stop at a stale flag. The refusal
+  prints its command.
+- Interpret or Project records a manifest change or another content hash. The
+  refusal names the redo that adopts it. Project does not count where a stale flag
+  stopped Interpret or a recompute was interrupted, because Project waits for
+  Interpret then.
 
 ## Verification mismatch repair
 
@@ -1896,11 +1978,13 @@ Verify (`VerificationDatabase::connect` under `phase.requires_verify()`), and up
 lock is held while the Interpret phase runs beneath it
 (`run_recompute_interpret_with_project_lock`, `apps/phase-runner/src/runner_operator_redo.rs`), and every phase run
 takes its own lock (`PhaseRunner::run_phase`, `apps/phase-runner/src/runner.rs`). The advisory locks
-let a Verify-only redo run beside a supervised runner that is running Live. A
+let a Verify-only redo run beside a supervised runner that is running Live. The
+command synchronizes the manifests first and is refused if any phase lock of the
+chain is held at that moment, so beside a runner it may have to be repeated. A
 redo of Ingest, Interpret, Project, flag recomputation or all phases is refused
 with `LockHeld` while a runner holds the Live lock and the `live` row reads
-`running` or `paused`. It is refused with `InvalidTransition` while another
-writer phase is recorded as running. Either
+`running` or `paused`. It is refused the same way while a process runs another
+phase that it cannot run beside, such as Verify for an Ingest redo. Either
 stop the supervised runner before an explicit redo, or budget `7` more for its
 duration.
 
@@ -2994,6 +3078,72 @@ from the same image settles the row, but the stop that follows leaves it
 caught up with the chain head is inside a Live attempt nearly all the time, so
 repeating the start and stop may never leave the row `completed`. The remedy
 is to run the redo from this build.
+
+### Redo after a process was killed in another phase
+
+The build that lets an operator redo settle an Ingest, Interpret, Project or
+Verify phase left `running` (TYR-275, see
+[rows left by a process that ended](storage.md#rows-left-by-a-process-that-ended))
+edits no file the [interpreter content hash](glossary.md#interpreter-content-hash)
+covers and adds no schema-migration, so it needs no redo and no historical
+ingest fetch.
+
+Before it, a redo of any other phase was refused with `cannot start phase ...
+while phase ... is running` until a supervisor had started again. A Project
+redo that a reorg had stamped before its process was killed stopped the chain
+until a build with another interpreter content hash was deployed: no supervisor
+start and no redo got past it. A rewind below the end of an unfinished Project
+redo stopped it in the same way.
+
+What changes for an operator:
+
+- The redo runs, and the stopped row reads `failed`, or `completed` when
+  Interpret or Project had saved its last checkpoint.
+- A redo of the phase directly after one that now reads `failed` is still
+  refused, because that phase is not completed. So is a Verify-only redo after a
+  stop in Project, whose row it leaves `running`. An all-phase redo is refused
+  when it reaches that phase. Start a supervisor first. This does not apply to
+  a stop in Verify.
+- A redo beside a process that is still running the other phase fails at its
+  manifest synchronization, as before. When that process took its phase lock only
+  afterwards, the redo now fails with `LockHeld`. It failed with
+  `InvalidTransition` before.
+- A redo blocked by another phase's interrupted redo names the command that
+  finishes that redo. For an Interpret redo that stopped at a stale label flag it
+  points to [Stale label flags](#stale-label-flags) instead. While Interpret
+  records another interpreter content hash, an interrupted Project redo cannot be
+  finished. The refusal then asks for the Interpret redo that has to come first.
+  At an interrupted flag recomputation it then names no command. When an
+  Interpret redo has to run and Ingest is not completed, it asks for a supervisor
+  start, which completes Ingest or prints the command that does.
+- A supervisor start that stops at an interrupted Project redo after such a
+  change asks for that Interpret redo too. It named the Project command before,
+  which was refused.
+- `recompute-flags` no longer waits for Project to adopt a manifest change or
+  another content hash where a stale label flag stopped Interpret, or where a
+  recompute was interrupted. Project waits for Interpret there, so nothing could
+  finish either of them, and no existing database could take a new normalizer
+  version.
+- After a reorg or a rewind, the supervisor finishes an interrupted operator
+  Project redo itself when Interpret also has to be repaired.
+- An interrupted operator Verify redo no longer refuses an Ingest redo. It stays
+  the operator's to finish, with any mismatch it recorded.
+- A Verify redo that stopped between its last batch and its completion can be
+  finished with its own command. The command failed with `verification cursor ...
+  is above target ...` before.
+- A Verify redo that compares with a reference starts over from its first block
+  when another process reruns it, or when its range has another watch plan by
+  then. Before, it went on at its checkpoint. A redo of the whole extent then got
+  the level of the new reference, whatever the first process had compared with. A
+  long redo that is stopped now loses its progress.
+- Such a Verify redo is refused while contracts that Interpret discovered can be
+  missing: beside an unfinished Interpret redo or flag recomputation that starts
+  at or below the end of its range, and before Interpret has adopted a manifest
+  change. An attempt that is already comparing goes on with the contracts it
+  began with. Before, it could confirm a history that misses the logs of such a
+  contract.
+- A rewind no longer waits for a required Interpret redo whose process was
+  killed. The next supervisor start returns that redo to pending.
 
 ### History record attribution indexes
 

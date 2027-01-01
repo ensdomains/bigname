@@ -225,6 +225,84 @@ async fn surface_less_verdict_flip_updates_child_text_and_survives_project_redo(
     scratch.cleanup().await
 }
 
+/// A recomputation changes a label for every chain, and only a Project redo brings the change into
+/// the names that another chain has stored (docs/deployment.md § Stale label flags).
+#[tokio::test]
+async fn a_verdict_from_another_chain_reaches_a_stored_name_by_a_project_redo() -> Result<()> {
+    const OBSERVER: &str = "label-observer";
+    let scratch = ScratchDatabase::create("production_verdict_from_another_chain").await?;
+    let pool = scratch.pool();
+    seed_children_fixture(pool, &["Alice"]).await?;
+    sqlx::query(
+        "INSERT INTO label_preimages (
+             labelhash, raw_label, decoded_label, normalizer_version, normalized_under_version,
+             source_kind, source_priority, provenance
+         ) VALUES ($1, 'Alice', 'Alice', 'stale-version', true, 'test', $2,
+                   jsonb_build_object('chain_id', $3::text, 'block_number', 1))",
+    )
+    .bind(labelhash_hex("Alice"))
+    .bind(CHAIN_OBSERVED_PRIORITY)
+    .bind(OBSERVER)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO chain_lineage (
+             chain_id, block_hash, parent_hash, block_number, block_timestamp, canonicality_state
+         )
+         SELECT $1, block_hash, parent_hash, block_number, block_timestamp, canonicality_state
+         FROM chain_lineage WHERE chain_id = $2",
+    )
+    .bind(OBSERVER)
+    .bind(CHAIN)
+    .execute(pool)
+    .await?;
+    let stored = || {
+        sqlx::query_scalar::<_, String>("SELECT display_name FROM project_child_listing")
+            .fetch_all(pool)
+    };
+    run_project(pool, None, RunMode::Normal, 0, 3).await?;
+    assert_eq!(stored().await?, ["Alice.eth"]);
+
+    InterpretEngine::new(pool.clone())
+        .run_batch(InterpretBatchRequest {
+            chain_id: OBSERVER.into(),
+            from_block: 0,
+            to_block: 1,
+            resume_current: None,
+            mode: InterpretRunMode::RecomputeFlags,
+        })
+        .await?;
+    let normalized: bool =
+        sqlx::query_scalar("SELECT normalized_under_version FROM label_preimages")
+            .fetch_one(pool)
+            .await?;
+    assert!(!normalized);
+    assert_eq!(stored().await?, ["Alice.eth"]);
+
+    PhaseStore::new(pool.clone())
+        .initialize_chain(CHAIN)
+        .await?;
+    seed_completed_project_extent(pool, 3).await?;
+    sqlx::query(
+        "INSERT INTO chain_heads (chain_id, latest_block_hash, latest_block_number)
+         VALUES ($1, $2, 3)",
+    )
+    .bind(CHAIN)
+    .bind(block_hash(3))
+    .execute(pool)
+    .await?;
+    production_runner(&scratch, "verdict-from-another-chain")?
+        .redo(
+            &chain_config()?,
+            RedoPhase::Phase(PhaseName::Project),
+            BlockRange::new(0, 3)?,
+            CancellationToken::new(),
+        )
+        .await?;
+    assert_eq!(stored().await?, [placeholder("Alice")]);
+    scratch.cleanup().await
+}
+
 #[tokio::test]
 async fn chain_observed_unnormalized_label_serves_the_placeholder() -> Result<()> {
     let scratch = ScratchDatabase::create("production_chain_observed_verdict_gate").await?;
@@ -405,6 +483,63 @@ async fn rainbow_rows_are_reachable_by_recompute_flags_after_a_version_bump() ->
     .await?;
     assert_eq!(upgraded.1, CHAIN_OBSERVED_PRIORITY);
     assert_ne!(upgraded.0, ENS_RAINBOW_SOURCE_KIND);
+    scratch.cleanup().await
+}
+
+/// Without a completed Interpret batch no range can be recomputed, so docs/deployment.md § Stale
+/// label flags has the operator repeat the import.
+#[tokio::test]
+async fn stale_imported_labels_are_imported_again_before_the_first_interpret_batch() -> Result<()> {
+    let scratch = ScratchDatabase::create("production_rainbow_import_again").await?;
+    let pool = scratch.pool();
+    seed_registrar_fixture(pool, "alice").await?;
+    seed_ens_names(pool, &[("alice", "alice")]).await?;
+    import_label_preimages_from_ens_names_table(pool, None, None).await?;
+    sqlx::query("UPDATE label_preimages SET normalizer_version = 'stale-version'")
+        .execute(pool)
+        .await?;
+    PhaseStore::new(pool.clone())
+        .initialize_chain(CHAIN)
+        .await?;
+    seed_completed_phases(pool, 1, &["ingest"]).await?;
+    let runner = production_runner(&scratch, "rainbow-import-again")?;
+    let configured = chain_config()?;
+    let stopped = runner
+        .run_chain(&configured, CancellationToken::new())
+        .await
+        .expect_err("the first batch meets a stale flag");
+    assert!(
+        stopped
+            .to_string()
+            .contains(NORMALIZATION_STATE_REPAIR_REASON),
+        "{stopped}"
+    );
+    let range = BlockRange::new(0, 1)?;
+    let refused = runner
+        .redo(
+            &configured,
+            RedoPhase::RecomputeFlags,
+            range,
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("Interpret has completed no range");
+    assert!(
+        refused
+            .to_string()
+            .contains("has no recorded processed extent"),
+        "{refused}"
+    );
+
+    let delete = include_str!("../../../docs/deployment.md")
+        .split_once("`label_preimages` holds imported")
+        .and_then(|(_, rest)| rest.split_once("Delete them with `"))
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .expect("the documented statement")
+        .0;
+    sqlx::raw_sql(delete).execute(pool).await?;
+    import_label_preimages_from_ens_names_table(pool, None, None).await?;
+    run_interpret(pool, 0, 1).await?;
     scratch.cleanup().await
 }
 
@@ -724,6 +859,10 @@ async fn seed_registrar_manifest_and_log(pool: &PgPool, label: &str) -> Result<(
 }
 
 async fn seed_completed_project_extent(pool: &PgPool, head: i64) -> Result<()> {
+    seed_completed_phases(pool, head, &["ingest", "interpret", "project"]).await
+}
+
+async fn seed_completed_phases(pool: &PgPool, head: i64, phases: &[&str]) -> Result<()> {
     let hash = block_hash(head);
     sqlx::query(
         "UPDATE chain_phase_state
@@ -743,13 +882,14 @@ async fn seed_completed_project_extent(pool: &PgPool, head: i64) -> Result<()> {
              started_at = now(),
              finished_at = now()
          WHERE chain_id = $1
-           AND phase_name IN ('ingest', 'interpret', 'project')",
+           AND phase_name = ANY($6)",
     )
     .bind(CHAIN)
     .bind(head)
     .bind(&hash)
     .bind(INTERPRETER_CONTENT_HASH)
     .bind(PROJECTION_CONTENT_HASH)
+    .bind(phases)
     .execute(pool)
     .await?;
     sqlx::query(
@@ -767,6 +907,24 @@ async fn seed_completed_project_extent(pool: &PgPool, head: i64) -> Result<()> {
     .execute(pool)
     .await?;
     Ok(())
+}
+
+fn production_runner(
+    scratch: &ScratchDatabase,
+    name: &str,
+) -> phase_runner::error::RunnerResult<PhaseRunner> {
+    let phases = PhaseSet::with_ingest_interpret_and_project(
+        Arc::new(LoopbackPhase::new(PhaseName::Ingest)),
+        Arc::new(InterpretPhase::new(scratch.pool().clone())),
+        Arc::new(ProjectPhase::new(scratch.pool().clone())),
+    )?;
+    PhaseRunner::new(
+        scratch.runner(),
+        phases,
+        CapacityGuard::system(CapacityConfig::default()),
+        name,
+        test_timing(),
+    )
 }
 
 fn chain_config() -> phase_runner::error::RunnerResult<ChainConfig> {

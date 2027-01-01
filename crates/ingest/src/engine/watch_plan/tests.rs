@@ -5,7 +5,10 @@ use bigname_test_support::{TestDatabase, TestDatabaseConfig};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::test_chain::{self, Tamper, TestChain, TestLog, WATCHED_ADDRESS};
+use crate::{
+    load_watch_filter,
+    test_chain::{self, Tamper, TestChain, TestLog, WATCHED_ADDRESS},
+};
 
 const CHAIN: &str = "test-chain";
 const TRANSFER: &str = "Transfer(address,address,uint256)";

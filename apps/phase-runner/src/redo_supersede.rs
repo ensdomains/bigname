@@ -61,19 +61,7 @@ pub(crate) async fn supersede(
     chain_id: &str,
     project: &PhaseStateRow,
 ) -> RunnerResult<Superseded> {
-    let free: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0::bigint))",
-    )
-    .bind(crate::phase_lock::lock_name(chain_id, PhaseName::Project))
-    .fetch_one(&mut **transaction)
-    .await
-    .map_err(|error| {
-        RunnerError::database(
-            format!("failed to probe the Project lock of chain {chain_id}"),
-            error,
-        )
-    })?;
-    if !free {
+    if !crate::phase_lock::try_in_transaction(transaction, chain_id, PhaseName::Project).await? {
         return Err(RunnerError::new(
             ErrorKind::LockHeld,
             format!(

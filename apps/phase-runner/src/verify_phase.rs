@@ -27,6 +27,8 @@ use crate::{
 mod completed;
 #[path = "verify_reference_retry.rs"]
 mod reference_retry;
+#[path = "verify_resume.rs"]
+mod resume;
 #[path = "verify_source.rs"]
 mod source_roles;
 pub(crate) use completed::provider_trusted_verify_required;
@@ -85,6 +87,7 @@ impl VerificationSource {
 pub struct VerifyPhase {
     store: VerificationStore,
     reference: Arc<dyn VerificationReferenceProvider>,
+    compared: resume::Compared<WatchFilter>,
 }
 
 impl VerifyPhase {
@@ -103,6 +106,7 @@ impl VerifyPhase {
         Self {
             store: VerificationStore::new(database),
             reference,
+            compared: resume::Compared::default(),
         }
     }
 }
@@ -129,14 +133,22 @@ impl Phase for VerifyPhase {
     fn run_batch(&self, context: PhaseContext) -> PhaseFuture<'_> {
         Box::pin(async move {
             let verification = verification_plan(&context.chain_id, &context.sources)?;
+            let watched = match &verification {
+                VerificationPlan::Compared(_) => {
+                    self.compared.watched(&context, &self.store).await?
+                }
+                VerificationPlan::ProviderTrusted { .. } => None,
+            };
+            let checkpoint = self.compared.checkpoint(&context, watched.as_ref());
+            let cross_check_through = verification.cross_check_through();
             let plan =
-                BatchPlan::new(&context, verification.cross_check_through(), &self.store).await?;
+                BatchPlan::new(&context, checkpoint, cross_check_through, &self.store).await?;
             let reported_level = if let Some(range) = context.mode.range() {
                 self.store
                     .level_for_redo(&context.chain_id, range, verification.verification_level())
                     .await?
             } else {
-                normal_extent_level(&context, verification.verification_level())?
+                resume::normal_extent_level(&context, verification.verification_level())?
             };
             let completes_target = plan.to == plan.target.number;
             let end = match &verification {
@@ -160,7 +172,7 @@ impl Phase for VerifyPhase {
                 VerificationPlan::Compared(source) => {
                     let stored = self
                         .store
-                        .load_batch(&context.chain_id, plan.from, plan.to)
+                        .load_batch(&context.chain_id, plan.from, plan.to, watched.as_deref())
                         .await?;
                     let reference = reference_retry::fetch_matching(
                         self.reference.as_ref(),
@@ -181,6 +193,7 @@ impl Phase for VerifyPhase {
                         reference_rpc_request_count = reference.rpc_request_count,
                         "stored history verification batch matched its reference"
                     );
+                    self.compared.record(&context, plan.to, watched);
                     stored.end
                 }
             };
@@ -231,6 +244,7 @@ struct BatchPlan {
 impl BatchPlan {
     async fn new(
         context: &PhaseContext,
+        checkpoint: Option<&BlockMarker>,
         cross_check_through: Option<i64>,
         store: &VerificationStore,
     ) -> RunnerResult<Self> {
@@ -282,17 +296,15 @@ impl BatchPlan {
                 ),
             ));
         }
-        let from = context
-            .resume
-            .current
-            .as_ref()
-            .map(|marker| {
-                marker.number.checked_add(1).ok_or_else(|| {
-                    RunnerError::data_integrity("verification cursor block number overflowed")
-                })
-            })
-            .transpose()?
-            .unwrap_or(start);
+        let from = match checkpoint {
+            // A redo that stopped between its last batch and its completion repeats the last block.
+            // `completed_phase_recovery` has a normal run in this place.
+            Some(current) if range.is_some() && *current == target => target.number,
+            Some(current) => current.number.checked_add(1).ok_or_else(|| {
+                RunnerError::data_integrity("verification cursor block number overflowed")
+            })?,
+            None => start,
+        };
         if from > target.number {
             return Err(RunnerError::data_integrity(format!(
                 "verification cursor {from} for chain {} is above target {}",
@@ -304,23 +316,6 @@ impl BatchPlan {
             .unwrap_or(i64::MAX)
             .min(target.number);
         Ok(Self { from, to, target })
-    }
-}
-
-fn normal_extent_level(
-    context: &PhaseContext,
-    source_level: VerificationLevel,
-) -> RunnerResult<VerificationLevel> {
-    match (
-        context.resume.current.as_ref(),
-        context.resume.verification_level,
-    ) {
-        (None, _) => Ok(source_level),
-        (Some(_), Some(retained)) => Ok(crate::verify_level::weakest_level(retained, source_level)),
-        (Some(current), None) => Err(RunnerError::data_integrity(format!(
-            "verification resume for chain {} at block {} has no retained verification level",
-            context.chain_id, current.number
-        ))),
     }
 }
 

@@ -3,7 +3,7 @@
 use crate::{
     config::ChainConfig,
     error::{RunnerError, RunnerResult},
-    phase::PhaseName,
+    phase::{PhaseName, RunMode},
     phase_lock::PhaseLock,
     state::PhaseStatus,
 };
@@ -51,6 +51,27 @@ impl PhaseRunner {
         }
     }
 
+    /// The same for the finite phases, for the rows that this redo cannot run beside. A
+    /// row whose lock is free was left by a process that ended.
+    pub(super) async fn recover_phases_left_active(
+        &self,
+        chain: &ChainConfig,
+        phase: PhaseName,
+        mode: &RunMode,
+    ) -> RunnerResult<()> {
+        for blocking in self
+            .store
+            .phases_blocking_start(&chain.chain_id, phase, mode)
+            .await?
+        {
+            if blocking != PhaseName::Live {
+                self.recover_stopped_finite_phase(chain, blocking, true)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn recover_stopped_phases(&self, chain: &ChainConfig) -> RunnerResult<()> {
         for phase in [
             PhaseName::Ingest,
@@ -58,45 +79,98 @@ impl PhaseRunner {
             PhaseName::Project,
             PhaseName::Verify,
         ] {
-            let mut phase_lock =
-                PhaseLock::acquire(self.database.connect_options(), &chain.chain_id, phase).await?;
-            let result =
-                resolve_stopped_phase(phase_lock.connection(), &chain.chain_id, phase).await;
-            let release = phase_lock.release().await;
-            match (result, release) {
-                (Ok(()), Ok(())) => {}
-                (Ok(()), Err(error)) | (Err(error), Ok(())) => return Err(error),
-                (Err(error), Err(release_error)) => {
-                    return Err(error.with_secondary(
-                        "release stopped finite-phase lock during runner restart",
-                        release_error,
-                    ));
-                }
-            }
+            self.recover_stopped_finite_phase(chain, phase, false)
+                .await?;
         }
         self.recover_stopped_live(chain).await
     }
+
+    async fn recover_stopped_finite_phase(
+        &self,
+        chain: &ChainConfig,
+        phase: PhaseName,
+        settle_ingest_run: bool,
+    ) -> RunnerResult<()> {
+        let mut phase_lock =
+            PhaseLock::acquire(self.database.connect_options(), &chain.chain_id, phase).await?;
+        let result = resolve_stopped_phase(
+            phase_lock.connection(),
+            &chain.chain_id,
+            phase,
+            settle_ingest_run,
+        )
+        .await;
+        let release = phase_lock.release().await;
+        match (result, release) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Ok(()), Err(error)) | (Err(error), Ok(())) => Err(error),
+            (Err(error), Err(release_error)) => {
+                Err(error.with_secondary("release stopped finite-phase lock", release_error))
+            }
+        }
+    }
 }
 
+/// Resolve what a process that ended left on `phase`, whose lock the caller holds. A
+/// supervisor start resumes a normal Ingest run itself, so only a redo of another phase
+/// asks for it to be settled.
 async fn resolve_stopped_phase(
     lock_connection: &mut sqlx::PgConnection,
     chain_id: &str,
     phase: PhaseName,
+    settle_ingest_run: bool,
 ) -> RunnerResult<()> {
-    if matches!(phase, PhaseName::Ingest | PhaseName::Project) {
-        crate::redo_stamp::return_to_pending(lock_connection, chain_id, phase)
-            .await
-            .map_err(|error| {
-                RunnerError::lock_connection_lost(format!(
-                    "advisory-lock connection was lost while settling a stopped required {phase} \
-                     redo for chain {chain_id}; stopping this attempt so the next one rechecks \
-                     durable phase state: {error}"
-                ))
-            })?;
+    crate::redo_stamp::return_to_pending(lock_connection, chain_id, phase)
+        .await
+        .map_err(|error| lock_connection_lost(chain_id, phase, &error))?;
+    hand_blocked_redo_to_the_runner(lock_connection, chain_id, phase).await?;
+    if phase != PhaseName::Ingest || settle_ingest_run {
+        settle_stopped_run(lock_connection, chain_id, phase).await?;
     }
-    if phase == PhaseName::Ingest {
+    Ok(())
+}
+
+/// An operator's Project redo cannot be rerun while Interpret carries a required redo, and its
+/// row keeps that required redo from starting. The runner takes it over as required work, which
+/// waits its turn. A Verify redo stays the operator's, who alone knows the reference it is to be
+/// compared with.
+async fn hand_blocked_redo_to_the_runner(
+    lock_connection: &mut sqlx::PgConnection,
+    chain_id: &str,
+    phase: PhaseName,
+) -> RunnerResult<()> {
+    if phase != PhaseName::Project {
         return Ok(());
     }
+    sqlx::query(
+        "UPDATE chain_phase_state
+         SET last_error = $2 || COALESCE('; last attempt failed: ' || last_error, ''),
+             updated_at = now()
+         WHERE chain_id = $1 AND phase_name = 'project' AND redo_in_progress
+           AND COALESCE(last_error NOT LIKE $3, true)
+           AND EXISTS (
+               SELECT 1 FROM chain_phase_state interpret
+               WHERE interpret.chain_id = $1 AND interpret.phase_name = 'interpret'
+                 AND interpret.redo_in_progress AND interpret.last_error LIKE $3
+           )",
+    )
+    .bind(chain_id)
+    .bind(format!(
+        "{}an operator's redo stopped while interpret had a required redo",
+        crate::redo_stamp::REQUIRED_REDO_PREFIX
+    ))
+    .bind(crate::redo_stamp::required_redo_owner_pattern())
+    .execute(lock_connection)
+    .await
+    .map(|_| ())
+    .map_err(|error| lock_connection_lost(chain_id, phase, &error))
+}
+
+async fn settle_stopped_run(
+    lock_connection: &mut sqlx::PgConnection,
+    chain_id: &str,
+    phase: PhaseName,
+) -> RunnerResult<()> {
     sqlx::query(
         "UPDATE chain_phase_state
          SET phase_status = CASE
@@ -104,7 +178,7 @@ async fn resolve_stopped_phase(
                    AND current_block_number = target_block_number
                    AND current_block_hash IS NOT NULL
                    AND current_block_hash = target_block_hash
-                   AND phase_name <> 'verify'
+                   AND phase_name NOT IN ('ingest', 'verify')
                  THEN 'completed'
                  ELSE 'failed'
              END,
@@ -113,7 +187,7 @@ async fn resolve_stopped_phase(
                    AND current_block_number = target_block_number
                    AND current_block_hash IS NOT NULL
                    AND current_block_hash = target_block_hash
-                   AND phase_name <> 'verify'
+                   AND phase_name NOT IN ('ingest', 'verify')
                  THEN NULL
                  WHEN phase_name = 'verify'
                    AND current_block_number IS NOT NULL
@@ -136,14 +210,16 @@ async fn resolve_stopped_phase(
     .bind(crate::error::COMPLETED_VALIDATION_FAILURE_PREFIX)
     .execute(lock_connection)
     .await
-    .map_err(|error| {
-        RunnerError::lock_connection_lost(format!(
-            "advisory-lock connection was lost while resolving stopped phase {phase} for chain \
-             {chain_id}; stopping this attempt so the next one rechecks durable phase state: \
-             {error}"
-        ))
-    })?;
-    Ok(())
+    .map(|_| ())
+    .map_err(|error| lock_connection_lost(chain_id, phase, &error))
+}
+
+fn lock_connection_lost(chain_id: &str, phase: PhaseName, error: &sqlx::Error) -> RunnerError {
+    RunnerError::lock_connection_lost(format!(
+        "advisory-lock connection was lost while resolving stopped phase {phase} for chain \
+         {chain_id}; stopping this attempt so the next one rechecks durable phase state: \
+         {error}"
+    ))
 }
 
 #[cfg(test)]

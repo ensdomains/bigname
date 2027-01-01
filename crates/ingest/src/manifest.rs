@@ -481,7 +481,7 @@ pub async fn load_persisted_watch_filter(
         FROM watched_intervals
         WHERE active_from_block_number <= $3
           AND active_to_block_number >= $2
-        ORDER BY address, 2, 3, watch_manifest_id
+        ORDER BY address, 2, 3, watch_manifest_id, watch_role
         ",
     )
     .bind(chain_id)

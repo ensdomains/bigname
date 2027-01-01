@@ -56,8 +56,3 @@ path = "tools/benchmark-gate/src/database.rs"
 loc = 1046
 justification = "Read-only and disposable-copy connection preflights, per-connection instance pinning, marker authorization, and their database-backed safety tests remain co-located for one reviewable connection boundary."
 review_justification = "Reviewed as non-serving release tooling: the file is below the 1200 LOC ceiling and most of its length is focused refusal-path coverage for the two connection modes rather than additional production responsibilities."
-
-[[files]]
-path = "apps/phase-runner/src/verify_phase.rs"
-loc = 605
-justification = "Verify reference selection carries the startup-recorded genesis into the reference provider's RPC chain check beside the plan selection and provider cache it belongs to; the file remains well below the review threshold."

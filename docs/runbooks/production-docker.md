@@ -1166,10 +1166,12 @@ in the same step.
    `--source` for every configured intake-capable source key; the exact persisted
    cursor-key set is required.
    If the stopped supervisor was killed and left a phase `running` outside a
-   redo, this redo settles that row under its advisory lock first when a
-   required Ingest redo is pending, as supervisor start-up does; do not edit
+   redo, this redo settles that row under its advisory lock first, as
+   supervisor start-up does; do not edit
    `chain_phase_state` by hand. It refuses while another process
    still holds that phase's lock.
+   An operator's interrupted Verify redo does not refuse it. The supervisor
+   started in step 9 stops at that redo and prints the command that finishes it.
    A stop that landed while Live was polling leaves the `live` row `running`.
    Every redo in steps 6 to 8 records that row `completed` before it starts,
    while holding the Live advisory lock. It fails with a `LockHeld` error naming
@@ -1765,7 +1767,7 @@ edit cursors, or lower the range end to force it through. If the refusal asks yo
 to let the runner complete Ingest or Project, start the runner with the chain's
 configured sources. Finish any redo that the refusal or the runner asks for on
 the way. Then stop the runner and retry.
-Required Ingest work and a pending required Interpret redo otherwise keep their
+Required Ingest work and a required Interpret redo otherwise keep their
 documented [Live recovery path](../chain-intake.md#redo-and-rewind) when rewind
 moves their end above the readable head.
 

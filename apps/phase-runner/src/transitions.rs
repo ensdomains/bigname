@@ -3,6 +3,8 @@ use sqlx::{FromRow, Postgres, Transaction};
 use crate::{
     error::{ErrorKind, RunnerError, RunnerResult},
     phase::{BlockRange, PhaseName, RunMode},
+    redo_extent::waits_for_a_recompute,
+    redo_rerun::{InterpretRerun, interpret_rerun},
     state::PhaseStatus,
 };
 
@@ -144,9 +146,9 @@ pub(crate) async fn require_start(
     phase: PhaseName,
     mode: &RunMode,
 ) -> RunnerResult<()> {
-    require_no_interrupted_redo(rows, chain_id, phase, mode)?;
+    require_no_interrupted_redo(transaction, rows, chain_id, phase, mode).await?;
     require_completed_ingest_redo(rows, chain_id, phase, mode)?;
-    require_compatible_active_phase(rows, chain_id, phase, mode)?;
+    require_compatible_active_phase(transaction, rows, chain_id, phase, mode).await?;
     require_prerequisite(rows, chain_id, phase)?;
     if phase.writes_derived_data()
         && let Some(stale) = stale_content_hash(rows, phase, mode)?
@@ -163,7 +165,8 @@ pub(crate) async fn require_start(
     Ok(())
 }
 
-fn require_no_interrupted_redo(
+async fn require_no_interrupted_redo(
+    transaction: &mut Transaction<'_, Postgres>,
     rows: &[PhaseStateRow],
     chain_id: &str,
     phase: PhaseName,
@@ -176,17 +179,20 @@ fn require_no_interrupted_redo(
     if !row.redo_in_progress {
         return Ok(());
     }
-    let instruction = redo_rerun_instruction(
-        chain_id,
-        phase,
-        row.redo_mode.as_deref(),
-        row.requested_redo_range(),
-    );
+    // The Interpret redo that this refusal asks for supersedes the interrupted Project redo.
+    if phase == PhaseName::Project
+        && let Some(stale) = current(rows, PhaseName::Interpret)?
+    {
+        let refusal =
+            crate::content_hash_refusal::refusal(transaction, rows, chain_id, phase, stale);
+        return Err(refusal.await?);
+    }
+    let way_out = way_out(transaction, chain_id, rows, row, "; ").await?;
     Err(RunnerError::new(
         ErrorKind::InvalidTransition,
         format!(
             "cannot resume normal phase {phase} for chain {chain_id}: an explicit redo was \
-             interrupted; {instruction}"
+             interrupted{way_out}"
         ),
     ))
 }
@@ -272,24 +278,84 @@ pub(crate) fn redo_rerun_options(rerun: RedoRerun) -> &'static str {
     }
 }
 
-fn require_compatible_active_phase(
+async fn require_compatible_active_phase(
+    transaction: &mut Transaction<'_, Postgres>,
     rows: &[PhaseStateRow],
     chain_id: &str,
     phase: PhaseName,
     mode: &RunMode,
 ) -> RunnerResult<()> {
+    let blocking = active_rows_blocking_start(rows, phase, mode)?;
+    let Some(row) = blocking.iter().find(|row| !is_unfinished_verify_redo(row)) else {
+        return Ok(());
+    };
+    Err(blocked_by(transaction, rows, chain_id, phase, row).await?)
+}
+
+pub(crate) async fn blocked_by(
+    transaction: &mut Transaction<'_, Postgres>,
+    rows: &[PhaseStateRow],
+    chain_id: &str,
+    phase: PhaseName,
+    row: &PhaseStateRow,
+) -> RunnerResult<RunnerError> {
+    // The row does not say whether a process still runs its redo, so neither does this.
+    let lead = "; its redo is unfinished, so if no process is running it, finish it first: ";
+    let way_out = way_out(transaction, chain_id, rows, row, lead).await?;
+    Ok(RunnerError::new(
+        ErrorKind::InvalidTransition,
+        format!(
+            "cannot start phase {phase} for chain {chain_id} while phase {} is {}{way_out}",
+            row.phase_name, row.phase_status
+        ),
+    ))
+}
+
+/// An interrupted Verify redo refuses no start. An Ingest redo widens it and clears its progress
+/// as it begins, and may have to fetch the logs that it misses.
+fn is_unfinished_verify_redo(row: &PhaseStateRow) -> bool {
+    row.redo_in_progress && row.phase_name == PhaseName::Verify.as_str()
+}
+
+/// A Verify redo can begin after the command that starts an Ingest redo has looked at its lock,
+/// and would lose its attempt to that redo. This transaction keeps the lock, so none begins before
+/// the Ingest redo is on record and refuses it.
+pub(crate) async fn require_no_running_verify_redo(
+    transaction: &mut Transaction<'_, Postgres>,
+    rows: &[PhaseStateRow],
+    chain_id: &str,
+) -> RunnerResult<()> {
+    let phase = PhaseName::Verify;
+    if is_unfinished_verify_redo(row_for(rows, phase)?)
+        && !crate::phase_lock::try_in_transaction(transaction, chain_id, phase).await?
+    {
+        return Err(crate::phase_lock::held(chain_id, phase));
+    }
+    Ok(())
+}
+
+/// What an Interpret redo waits for beside an Ingest that is not completed. The start runs a
+/// required Ingest redo that the runner owns, fetches blocks again that a rewind took back, and
+/// checks a failed Ingest again. It prints the command of a redo that an operator has to run.
+pub(crate) const INGEST_FIRST: &str =
+    "let a supervisor start complete Ingest first, or print the command that does";
+
+/// The other phases' `running` or `paused` rows that this start cannot run beside.
+pub(crate) fn active_rows_blocking_start<'a>(
+    rows: &'a [PhaseStateRow],
+    phase: PhaseName,
+    mode: &RunMode,
+) -> RunnerResult<Vec<&'a PhaseStateRow>> {
     let required_ingest_recovery = matches!(phase, PhaseName::Ingest | PhaseName::Live)
         && is_required_downstream_redo(row_for(rows, PhaseName::Ingest)?);
     // An Interpret redo starting an interpreter content-hash rotation supersedes a Project redo of
     // another projection content hash.
     let superseded = crate::redo_supersede::superseded_project_redo(rows, phase, mode)?;
+    let mut blocking = Vec::new();
     for row in rows {
         let other: PhaseName = row.phase_name.parse()?;
-        if other == phase {
-            continue;
-        }
-        let status = row.status()?;
-        if matches!(status, PhaseStatus::Running | PhaseStatus::Paused)
+        if other != phase
+            && matches!(row.status()?, PhaseStatus::Running | PhaseStatus::Paused)
             && !verify_live_work_pair(phase, other)
             && !is_pending_required_downstream_redo(row)
             && !required_ingest_recovery_can_precede_interrupted_derived(
@@ -301,19 +367,67 @@ fn require_compatible_active_phase(
             && !crate::completed_phase_recovery::rechecks_ingest(rows, phase, mode)
             && superseded.is_none_or(|superseded| superseded.phase_name != row.phase_name)
         {
-            return Err(RunnerError::new(
-                ErrorKind::InvalidTransition,
-                format!(
-                    "cannot start phase {phase} for chain {chain_id} while phase {other} is \
-                     {status}{}",
-                    crate::content_hash_refusal::stale_project_redo_instruction(
-                        chain_id, rows, row
-                    )
-                ),
-            ));
+            blocking.push(row);
         }
     }
-    Ok(())
+    Ok(blocking)
+}
+
+/// The end of a refusal that stops at `row`: `lead` and the command that finishes its unfinished
+/// redo, or why the runner would accept none now.
+async fn way_out(
+    transaction: &mut Transaction<'_, Postgres>,
+    chain_id: &str,
+    rows: &[PhaseStateRow],
+    row: &PhaseStateRow,
+    lead: &str,
+) -> RunnerResult<String> {
+    if !row.redo_in_progress {
+        return Ok(String::new());
+    }
+    let phase = row.phase_name.parse()?;
+    let mut stale = None;
+    if phase == PhaseName::Project {
+        if is_required_downstream_redo(row_for(rows, PhaseName::Interpret)?) {
+            return Ok(
+                "; its redo waits for the required Interpret redo, so let a supervisor start run \
+                 both"
+                    .to_owned(),
+            );
+        }
+        // The Interpret redo that adopts the new hash supersedes the Project redo.
+        stale = current(rows, PhaseName::Interpret)?;
+    }
+    if (phase == PhaseName::Interpret || stale.is_some())
+        && row_for(rows, PhaseName::Ingest)?.status()? != PhaseStatus::Completed
+    {
+        return Ok(format!(
+            "; its redo waits for a completed Ingest, so {INGEST_FIRST}"
+        ));
+    }
+    if let Some(stale) = stale {
+        let refusal =
+            crate::content_hash_refusal::refusal(transaction, rows, chain_id, phase, stale);
+        return Ok(format!("; {}", refusal.await?));
+    }
+    if phase == PhaseName::Interpret {
+        return Ok(
+            match interpret_rerun(transaction, chain_id, rows, row).await? {
+                InterpretRerun::Command { text, caution, .. } => format!("{lead}{text}{caution}"),
+                InterpretRerun::Refused(reason) => format!("; {reason}"),
+            },
+        );
+    }
+    if phase == PhaseName::Project {
+        let stale =
+            crate::content_hash_refusal::stale_project_redo_instruction(chain_id, rows, row);
+        if !stale.is_empty() {
+            return Ok(stale);
+        }
+    }
+    let mode = row.redo_mode.as_deref();
+    let command = redo_rerun_instruction(chain_id, phase, mode, row.requested_redo_range());
+    Ok(format!("{lead}{command}"))
 }
 
 fn required_ingest_recovery_can_precede_interrupted_derived(
@@ -412,6 +526,12 @@ pub(crate) fn stale_content_hash(
         RunMode::Redo(_) if phase == PhaseName::Interpret => Ok(None),
         RunMode::Redo(_) if phase == PhaseName::Project => current(rows, PhaseName::Interpret),
         RunMode::Redo(_) if phase == PhaseName::Live => both(),
+        // Project waits for Interpret then, so its hash cannot be adopted before the recomputation.
+        RunMode::RecomputeFlags(_)
+            if waits_for_a_recompute(row_for(rows, PhaseName::Interpret)?) =>
+        {
+            current(rows, PhaseName::Interpret)
+        }
         RunMode::RecomputeFlags(_) => both(),
         RunMode::Normal if phase == PhaseName::Interpret => different(rows, PhaseName::Interpret),
         RunMode::Normal if phase == PhaseName::Project => {

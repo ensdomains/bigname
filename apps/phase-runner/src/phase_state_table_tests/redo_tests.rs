@@ -1,7 +1,7 @@
-//! `docs/phase-state.md` § Transitions, an explicit redo's life: begin (`redo_state.rs:212`),
+//! `docs/phase-state.md` § Transitions, an explicit redo's life: begin (`redo_state.rs:222`),
 //! progress (`state_persistence.rs:168`), failure (`redo_failure.rs:20`), the widened completion
-//! (`redo_completion.rs:140`), finish (`redo_state.rs:467`) and the supersede of a Project redo
-//! (`redo_supersede.rs:97`).
+//! (`redo_completion.rs:140`), finish (`redo_state.rs:477`) and the supersede of a Project redo
+//! (`redo_supersede.rs:85`).
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -12,11 +12,12 @@ use super::{
     required_active, required_pending, running, seed, unchanged_except, with_redo_progress, writes,
 };
 use crate::{
-    error::RunnerError,
+    error::{ErrorKind, RunnerError},
     phase::{
         BlockRange, PhaseName, PhaseProgress, RedoAttemptFence, RunMode, SourceProgress,
         VerificationLevel,
     },
+    phase_lock::PhaseLock,
     redo_completion::CompletionCoverage,
     redo_state::{RedoOutcome, RedoSession},
     state::PhaseStore,
@@ -590,7 +591,7 @@ async fn supersede_restores_a_project_redo_like_a_finish() -> Result<()> {
     let project = PhaseName::Project;
 
     // The restore keeps the saved finish time where a finish of a completed row writes now
-    // (`redo_state.rs:499`), and keeps the cursor and content hash a finish rewrites.
+    // (`redo_state.rs:509`), and keeps the cursor and content hash a finish rewrites.
     for (chain, row, status, error) in [
         (
             "supersede-completed",
@@ -872,6 +873,92 @@ async fn a_recompute_takes_over_the_interpret_redo_that_asks_for_it() -> Result<
     scratch.cleanup().await
 }
 
+/// A flag recomputation waits until Interpret and Project record this binary's content hashes.
+/// Project's does not count where Project waits for the recomputation: a stale label flag stopped
+/// Interpret, or the recomputation was interrupted.
+#[tokio::test]
+async fn a_recompute_does_not_wait_for_a_project_that_waits_for_it() -> Result<()> {
+    let scratch = Scratch::create("phase_state_recompute_project_hash").await?;
+    let (pool, store) = (scratch.pool(), scratch.store());
+    let interpret = PhaseName::Interpret;
+    let asks = bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON;
+    let taken_over = format!("{}{asks}", crate::redo_stamp::REQUIRED_REDO_ACTIVE_PREFIX);
+    let stopped = |row: Row| row.set("last_error", json!(asks));
+    let interrupted = |chain, error| redo(completed(chain, interpret), "recompute_flags", error);
+    let old = json!("old-content-hash");
+    for (chain, row, begins) in [
+        (
+            "hash-stopped-redo",
+            stopped(operator_redo("hash-stopped-redo", interpret)),
+            true,
+        ),
+        (
+            "hash-stopped-run",
+            stopped(failed("hash-stopped-run", interpret)),
+            true,
+        ),
+        (
+            "hash-taken-over",
+            interrupted("hash-taken-over", Some(taken_over.as_str())),
+            true,
+        ),
+        (
+            "hash-interrupted",
+            interrupted("hash-interrupted", None),
+            true,
+        ),
+        (
+            "hash-interrupted-both",
+            interrupted("hash-interrupted-both", None).set("input_content_hash", old.clone()),
+            false,
+        ),
+        (
+            "hash-completed",
+            completed("hash-completed", interpret),
+            false,
+        ),
+        (
+            "hash-both",
+            stopped(operator_redo("hash-both", interpret)).set("input_content_hash", old.clone()),
+            false,
+        ),
+    ] {
+        let rows = [
+            completed(chain, PhaseName::Ingest),
+            row,
+            completed(chain, PhaseName::Project).set("input_content_hash", old.clone()),
+        ];
+        seed(pool, chain, &rows).await?;
+        let project = read(pool, chain, PhaseName::Project).await?;
+        // The cursor of a failed run is inside RANGE.
+        let failed_run = chain == "hash-stopped-run";
+        let mode = RunMode::RecomputeFlags(if failed_run { LOW } else { RANGE });
+        let begun = store
+            .begin_redo(
+                chain,
+                interpret,
+                &mode,
+                &[],
+                None,
+                "phase-state-table",
+                false,
+            )
+            .await;
+        if begins {
+            begun?;
+            expect_state(&read(pool, chain, interpret).await?, State::RecomputeRedo)?;
+        } else {
+            let refused = refusal(begun, chain)?;
+            ensure!(
+                refused.kind() == ErrorKind::ContentHashMismatch,
+                "{refused}"
+            );
+        }
+        expect_unchanged(&project, &read(pool, chain, PhaseName::Project).await?)?;
+    }
+    scratch.cleanup().await
+}
+
 #[tokio::test]
 async fn an_interpret_redo_runs_to_its_cursor_and_a_recompute_runs_its_request() -> Result<()> {
     let scratch = Scratch::create("phase_state_interpret_range").await?;
@@ -929,6 +1016,37 @@ async fn an_interpret_redo_runs_to_its_cursor_and_a_recompute_runs_its_request()
         );
         unchanged_except(&before, &after, writes::REDO_BEGIN)?;
     }
+    scratch.cleanup().await
+}
+
+/// The command that starts the Ingest redo has looked at Verify's lock before, and a Verify redo
+/// can begin in between.
+#[tokio::test]
+async fn an_ingest_redo_is_refused_when_a_verify_redo_runs_at_its_begin() -> Result<()> {
+    let scratch = Scratch::create("phase_state_ingest_beside_verify").await?;
+    let (pool, store) = (scratch.pool(), scratch.store());
+    let (ingest, verify) = (PhaseName::Ingest, PhaseName::Verify);
+    let chain = "ingest-beside-verify";
+    seed(pool, chain, &verify_chain(chain, completed(chain, verify))).await?;
+    begin(&store, chain, verify, RANGE).await?;
+    let options = pool.connect_options().as_ref().clone();
+    let running = PhaseLock::acquire(options, chain, verify).await?;
+    let before = (
+        read(pool, chain, ingest).await?,
+        read(pool, chain, verify).await?,
+    );
+
+    let Err(refused) = begin(&store, chain, ingest, RANGE).await else {
+        bail!("an Ingest redo began beside a running Verify redo");
+    };
+    ensure!(refused.kind() == ErrorKind::LockHeld, "{refused}");
+    expect_unchanged(&before.0, &read(pool, chain, ingest).await?)?;
+    expect_unchanged(&before.1, &read(pool, chain, verify).await?)?;
+
+    running.release().await?;
+    begin(&store, chain, ingest, RANGE).await?;
+    let widened = read(pool, chain, verify).await?;
+    ensure!(widened["redo_attempt_generation"] != before.1["redo_attempt_generation"]);
     scratch.cleanup().await
 }
 

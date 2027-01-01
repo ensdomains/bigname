@@ -1,9 +1,29 @@
 use sqlx::PgPool;
 
-use super::{WatchFilter, announcements};
+use super::{WatchFilter, announcements, load_watch_filter};
 use crate::Result;
 
 impl WatchFilter {
+    /// The filter of one window of the range this persisted plan was loaded for. Only the plan's
+    /// intervals are reused: creation announcements still take their ordinary path.
+    pub async fn for_window(
+        &self,
+        pool: &PgPool,
+        chain_id: &str,
+        from: i64,
+        to: i64,
+    ) -> Result<Self> {
+        let mut filter = self.clipped(from, to);
+        if !filter.has_queries() {
+            // Preserve the window loader's empty-admission validation and diagnostics.
+            return load_watch_filter(pool, chain_id, from, to).await;
+        }
+        filter
+            .supplement_creation_announcements(pool, chain_id, from, to)
+            .await?;
+        Ok(filter)
+    }
+
     /// Restricts a prepared watch plan to one fetch window without widening any interval.
     pub(crate) fn clipped(&self, from: i64, to: i64) -> Self {
         let mut filter = self.clone();

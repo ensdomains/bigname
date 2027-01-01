@@ -96,13 +96,13 @@ impl ManifestAuthorityAttestation {
 /// The invalidation token an Interpret redo has to attest now, in the order `preflight` checks it:
 /// the one of a recorded marker, or else the one the interrupted redo was begun with.
 pub(crate) async fn token_to_attest(
-    pool: &PgPool,
+    transaction: &mut Transaction<'_, Postgres>,
     chain_id: &str,
     recorded_input_hash: Option<&str>,
 ) -> RunnerResult<Option<String>> {
     match recorded_input_hash.filter(|hash| has_marker_prefix(hash)) {
         Some(marker) => Ok(Some(parse_marker(chain_id, marker)?.generation_token)),
-        None => crate::redo_manifest_audit::pending_generation(pool, chain_id).await,
+        None => crate::redo_manifest_audit::pending_generation_locked(transaction, chain_id).await,
     }
 }
 

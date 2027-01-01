@@ -3,7 +3,8 @@ use sqlx::{Postgres, Transaction};
 use crate::{
     error::{RunnerError, RunnerResult},
     phase::{BlockRange, PhaseName, RunMode},
-    transitions::{PhaseStateRow, redo_rerun_instruction},
+    redo_rerun::{InterpretRerun, interpret_rerun},
+    transitions::{PhaseStateRow, redo_rerun_instruction, row_for},
 };
 
 pub(crate) async fn require_recorded_extent(
@@ -62,25 +63,51 @@ pub(crate) async fn require_recorded_extent(
     Ok(())
 }
 
+/// Whether Interpret cannot go on without a flag recomputation: a stale label flag stopped it, or the
+/// recomputation itself was interrupted.
+pub(crate) fn waits_for_a_recompute(interpret: &PhaseStateRow) -> bool {
+    interpret.redo_mode.as_deref() == Some("recompute_flags") || names_a_stale_flag(interpret)
+}
+
+fn names_a_stale_flag(interpret: &PhaseStateRow) -> bool {
+    interpret
+        .last_error
+        .as_deref()
+        .is_some_and(|error| error.contains(bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON))
+}
+
+/// Whether the last failure on an Interpret redo's row is a stale label flag, at which a rerun would
+/// stop again. A required redo's row keeps its earlier failures too.
+pub(crate) fn stopped_at_a_stale_flag(interpret: &PhaseStateRow) -> bool {
+    let last_failure = interpret
+        .last_error
+        .as_deref()
+        .and_then(|error| error.rsplit("last attempt failed: ").next());
+    interpret.redo_mode.as_deref() == Some("redo")
+        && last_failure.is_some_and(|error| {
+            error.contains(bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON)
+        })
+}
+
 /// Whether this is a flag recomputation over an Interpret redo that stopped at a stale label flag.
 /// That redo asks for it, so the recomputation takes the redo over, and records it as required work
 /// when it completes.
 pub(crate) fn recompute_takes_over(mode: &RunMode, previous: &PhaseStateRow) -> bool {
     matches!(mode, RunMode::RecomputeFlags(_))
         && previous.redo_mode.as_deref() == Some("redo")
-        && previous.last_error.as_deref().is_some_and(|error| {
-            error.contains(bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON)
-        })
+        && names_a_stale_flag(previous)
 }
 
-pub(crate) fn require_interrupted_redo_coverage(
+pub(crate) async fn require_interrupted_redo_coverage(
+    transaction: &mut Transaction<'_, Postgres>,
+    rows: &[PhaseStateRow],
     chain_id: &str,
     phase: PhaseName,
     redo_mode: &str,
-    previous: &PhaseStateRow,
     takes_over: bool,
     range: BlockRange,
 ) -> RunnerResult<()> {
+    let previous = row_for(rows, phase)?;
     if !previous.redo_in_progress {
         return Ok(());
     }
@@ -90,14 +117,23 @@ pub(crate) fn require_interrupted_redo_coverage(
     if covered && (takes_over || previous.redo_mode.as_deref() == Some(redo_mode)) {
         return Ok(());
     }
+    let then = " before starting a different redo";
     let instruction = match interrupted {
         Some(BlockRange { from, to }) if takes_over => {
-            format!("run recompute-flags over a range that covers {from}..={to}")
+            format!("run recompute-flags over a range that covers {from}..={to}{then}")
         }
-        _ => redo_rerun_instruction(chain_id, phase, previous.redo_mode.as_deref(), interrupted),
+        _ if phase == PhaseName::Interpret => {
+            match interpret_rerun(transaction, chain_id, rows, previous).await? {
+                InterpretRerun::Command { text, caution, .. } => format!("{text}{then}{caution}"),
+                InterpretRerun::Refused(reason) => reason,
+            }
+        }
+        _ => {
+            let mode = previous.redo_mode.as_deref();
+            redo_rerun_instruction(chain_id, phase, mode, interrupted) + then
+        }
     };
     Err(RunnerError::data_integrity(format!(
-        "chain {chain_id} phase {phase} has an interrupted redo; {instruction} before starting a \
-         different redo"
+        "chain {chain_id} phase {phase} has an interrupted redo; {instruction}"
     )))
 }

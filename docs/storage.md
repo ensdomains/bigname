@@ -1631,17 +1631,16 @@ requires both Ingest and Verify to remain completed.
 
 At runner startup, and before a `--phase ingest` redo begins while a required Ingest
 redo is pending, a `running` or `paused` Interpret, Project, or Verify row with no
-explicit redo is resolved only while its advisory lock remains held. A required Ingest
+explicit redo is resolved only while its advisory lock remains held. A required
 redo whose `last_error` begins with `required downstream redo active:` and outlived its
 advisory-lock session is changed back to `required downstream redo:` while the next
-runner holds that lock. Its `redo_from_block_number`, `redo_to_block_number`,
+runner holds that lock. A Project one is changed back only while Interpret carries a
+required redo. Its `redo_from_block_number`, `redo_to_block_number`,
 `redo_current_block_number`, `redo_current_block_hash`, `redo_target_block_number`,
 `redo_target_block_hash`, `redo_source_boundary_markers`, and
 `redo_manifest_authority_fingerprint` remain unchanged for the exact-range retry.
-A required Project redo is changed back in the same way, but only while Interpret
-has a required redo too, which has to run first. Pool-backed progress for a
-required Ingest redo also requires the active `last_error` prefix, so a delayed
-write from the abandoned attempt cannot change those fields.
+Pool-backed progress for a required Ingest redo also requires the active `last_error`
+prefix, so a delayed write from the abandoned attempt cannot change those fields.
 A saved Interpret or Project final checkpoint is recorded as `completed`; an
 earlier checkpoint is recorded as `failed` so ordinary phase execution can
 resume it. A saved Verify final checkpoint stays `failed` until current
@@ -1727,9 +1726,9 @@ depends on the redo:
   recorded range. While that range ends above the published head the rerun is
   refused, and a supervisor start first lets Live fetch the missing blocks. The
   recomputation derives nothing again, so its completion records a
-  required Interpret redo over that range. The next supervisor start runs it.
-  An interrupted operator Project redo recorded beside it blocks that start, as
-  described below for Project.
+  required Interpret redo over that range. The next supervisor start runs it,
+  and after it an operator Project redo that was interrupted beside it
+  ([rows left by a process that ended](#rows-left-by-a-process-that-ended)).
 - An operator Verify redo is rerun after the Interpret and Project repairs
   have completed. Until then it is refused because Project is not completed.
   The completion error says so.
@@ -1774,31 +1773,144 @@ redo:
 
 - Interpret is completed. The redo is rerun with the printed command.
 - Interpret carries a required redo and the Project redo is an operator's.
-  Project waits for Interpret's repair, and Interpret is refused while the
-  Project redo is recorded as running. An operator Project redo in that state
-  has no command that completes Interpret. A supervisor start, an Interpret
-  redo, an all-phase redo and a flag recomputation are all refused, and a
-  rewind only stamps. The completion error says so in place of the rerun
-  command.
+  Project waits for Interpret's repair. The next supervisor start, or an
+  operator Interpret redo, turns the Project redo into a pending required one,
+  as [the next section](#rows-left-by-a-process-that-ended) describes. The
+  Interpret repair then runs, and the Project one after it.
 - Interpret carries a required redo and the Project redo is itself a required
   one. The failure returns it to a pending required redo, which blocks no
   other phase. The next supervisor start runs the Interpret repair and then
   the Project one.
 
-The second case also follows a refusal at a progress write. A later build
-with another interpreter content hash gets out of it: the Interpret redo that
-adopts the new hash supersedes the Project redo. A build that changes only the
-projection content hash does not, because no Interpret redo supersedes a
-Project redo while Interpret records the build's interpreter content hash.
+The second case also follows a refusal at a progress write, and a process
+killed after the stamp.
 
 The redo holds the Live lock only while it settles a stale row. A supervisor
 that starts at that instant and tries to take the Live lock during the hold
 stops that chain with `LockHeld`. Start it again.
 
-A Verify-only redo skips this step and settles no row, because Verify may run
-beside a running Live phase. The other redos settle Live alone. They do not
-settle an Ingest, Interpret, Project or Verify row left `running` outside a
-redo, except through the required Ingest case above.
+A Verify-only redo skips this step, because Verify may run beside a running
+Live phase.
+
+#### Rows left by a process that ended
+
+A process killed in Ingest, Interpret, Project or Verify leaves that row
+`running` too. After its range checks, an operator redo takes the lock of each
+such row that it cannot run beside. An Interpret or Project redo can run beside
+Verify, so it leaves that row alone. A held lock refuses the redo with `LockHeld`
+and leaves the row unchanged. The command synchronizes the manifests first, which
+any held phase lock of the chain refuses, so this concerns only a lock taken
+since. A free lock shows that the process has ended, and the row then decides. An
+all-phase redo is refused beside any unfinished redo, so only the normal runs in
+this table concern it:
+
+| Row | What the redo does |
+| --- | --- |
+| A normal run of Interpret, Project or Verify | Settles it as a supervisor start does |
+| A normal run of Ingest | Records it `failed` with `phase stopped before completion; ...`. The next supervisor start resumes it. |
+| A required Ingest, Interpret or Verify redo that had begun | Returns it to pending, with its range and progress |
+| A required Project redo that had begun, while Interpret carries a required redo | The same |
+| An operator's Project redo while Interpret carries a required redo | Makes it a pending required redo |
+| An operator's Verify redo | Leaves it, and runs |
+| Any other interrupted redo | Leaves it, and is refused with `InvalidTransition` and the command that finishes that redo, except as described below |
+
+A supervisor start applies the same table to every phase except in two rows.
+It resumes a normal Ingest run instead of settling it. It leaves any other
+interrupted redo, and a phase that this redo blocks is refused with the same
+command when it starts. It runs a required Project redo itself. At an operator's
+Verify redo it stops once Project has completed, and prints the command that
+finishes the redo.
+
+After a release that changes the [interpreter content
+hash](glossary.md#interpreter-content-hash), an interrupted Project redo or
+flag recomputation cannot be rerun until Interpret records the new hash. At the
+Project redo the refusal asks for the full-range Interpret redo that adopts the
+new hash, which supersedes the Project redo. An interrupted flag recomputation
+refuses that Interpret redo too, and the refusal names no command, so finish it
+before such a release. Beside an interrupted Interpret redo the refusal names
+the full range, whatever the redo began with. When the release also changed the
+manifests it names the range on record. The runner may refuse that one, and then
+names the full range.
+
+An Interpret redo that stopped at a label with a stale flag would stop there
+again. The refusal then names no command. [Stale label
+flags](deployment.md#stale-label-flags) says how to repair the flag and finish
+the redo.
+
+An interrupted Interpret redo or flag recomputation needs a completed Ingest. So
+does the Interpret redo that has to come before an interrupted Project redo.
+While Ingest is not completed, the refusal names no command and asks for a
+supervisor start. One with the right sources does this although the redo is
+unfinished, and then stops and prints what has to come next:
+
+- It checks an Ingest again that a start with another source list recorded as
+  failed.
+- It runs a required Ingest redo by itself that a newly discovered contract asked
+  for.
+- It prints the command of a required Ingest redo that an operator has to run. If
+  a rewind took back blocks of its range, Live fetches them again first.
+
+The row that changes the owner ends a standstill. A reorg stamps Interpret and
+Project together. The operator's Project redo cannot be rerun until Interpret
+has been repaired, and its row would refuse that repair. As a required redo it
+blocks nothing, and the runner runs it in its turn without the operator. Its
+recorded range is kept. A supervisor whose own discovery repair leaves Interpret
+the required redo stops at the Project redo instead, and asks for another start.
+
+An operator's Verify redo keeps its owner. A mismatch that it found stays
+recorded, and the runner cannot know which reference the operator compared with.
+For the same reason a Verify redo that compares with a reference resumes at its
+checkpoint only in the process that compared the blocks up to it, and only while
+the contracts and events watched over its range are the same. Otherwise it starts
+over from its first block. A redo without a reference compares nothing and
+reports `quick_synced` at most, so it always resumes there.
+
+One attempt of a Verify redo with a reference reads the watched contracts and
+events once and compares all of its batches with that reading. It is refused
+while contracts that Interpret discovered can be missing from them, and the
+refusal says what has to come first:
+
+- An unfinished Interpret redo that starts at or below the end of Verify's
+  range. It starts by taking back the contracts that it discovered in its range
+  and finds them again block by block.
+- An unfinished flag recomputation that starts there, because it can have taken
+  over such a redo.
+- A manifest change that Interpret has not adopted. A discovered contract is
+  watched while the manifest version that found it is active, so Interpret has
+  to find it again under a new version. When the change also widened the watch
+  plan, the Ingest redo that it requires comes first.
+
+When one of the first two begins just before the attempt reads the list, the
+attempt fails and its retry gets that refusal.
+
+An interrupted Verify redo refuses no Ingest redo, because the logs that Verify
+misses can be the ones that redo fetches. When an Ingest redo reaches blocks at or
+below the end of Verify's recorded extent, it widens the Verify redo over them as
+it begins and clears its progress. The Verify redo then compares all of its range
+again.
+
+A running Verify redo refuses an operator's Ingest redo with `LockHeld`. The
+Ingest redo tries Verify's lock again in the transaction that records it, so a
+Verify redo that began after the first look refuses it too.
+
+An Ingest redo that the runner starts itself, for a contract it has discovered,
+takes no lock but its own. It can overtake a Verify redo that still runs. That
+redo then ends like one that a reorg stamps, as described above: with an error,
+or without one when it had only its completion left and its range was widened. In
+both cases it stays in progress, and has to be rerun over the range on its row.
+
+A process that lost only its lock connection leaves the lock free as well. It
+can write until its next probe fails, as described for Live above.
+
+A redo still needs the phase before it to be completed, and a redo does not
+complete a stopped normal run. After a stop in Ingest, or in Interpret below its
+target, a redo of the phase directly after it is refused with
+`prerequisite ... is not completed`. So is a Verify-only redo after any stop in
+Project, because it does not settle that row. An all-phase redo is refused when
+it reaches the phase after the stopped one. Start a supervisor to complete the
+stopped phase first.
+
+#### Project redo ranges
 
 Project redo retains its requested invalidation in
 `redo_requested_from_block_number` and `redo_requested_to_block_number`.
@@ -2394,10 +2506,10 @@ record, permission, or primary-name fact by itself. The verdict gates how the
 decoded text is consumed: Project reads it at build time and composes the text
 into name-typed output only when the verdict is true. A later verdict change
 does not reach projections by itself — a recompute-flags verdict flip stamps a
-redo only for a surface visibility-class transition, so a flip on a label with
-no name surface propagates through the full-range Project redo the
-[recompute-flags runbook](deployment.md) requires after a normalizer-version
-bump, not automatically. A false or error verdict keeps the proven bytes in the
+redo only for a surface visibility-class transition on its own chain, so any
+other flip propagates through the full-range Project redo on every chain that the
+[recompute-flags runbook](deployment.md#stale-label-flags) requires, not
+automatically. A false or error verdict keeps the proven bytes in the
 store but withholds the text from names, so serving falls back to the
 documented [non-name forms](glossary.md#non-name-form) — the escape-encoded raw
 bytes when the label does not decode, the labelhash placeholder when it does.

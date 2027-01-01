@@ -223,7 +223,7 @@ pub(crate) fn retained_completion(chain: &str, phase: PhaseName) -> Row {
 }
 
 /// `base` with a redo marker over `RANGE`, holding `base`'s lifecycle in the `redo_previous_*`
-/// columns as a redo begin saves it (`redo_state.rs:212`).
+/// columns as a redo begin saves it (`redo_state.rs:222`).
 pub(crate) fn redo(base: Row, mode: &str, last_error: Option<&str>) -> Row {
     let project = base.phase_name() == json!("project");
     let previous_status = base.get("phase_status");
@@ -422,7 +422,7 @@ pub(crate) mod writes {
         "finished_at",
         "settled_while_unconfigured",
     ];
-    pub(crate) const RECOVERY_INGEST: &[&str] = &["last_error"];
+    pub(crate) const RECOVERY_REDO_OWNER: &[&str] = &["last_error"];
     pub(crate) const RECOVERY: &[&str] = &["phase_status", "last_error", "finished_at"];
     pub(crate) const REDO_BEGIN: &[&str] = &[
         "phase_status",

@@ -5,9 +5,11 @@ use crate::{
     error::{RunnerError, RunnerResult},
     phase::{BlockRange, PhaseName, PhaseProgress, RedoAttemptFence, RunMode},
     redo_manifest_audit::{ManifestAuthorityAttestationAudit, matches_active_redo},
+    redo_verify::require_discovered_contracts,
     state::PhaseStatus,
     transitions::{
-        PhaseStateRow, invalid_transition, lock_chain_phase_state, require_start, row_for,
+        PhaseStateRow, invalid_transition, lock_chain_phase_state, require_no_running_verify_redo,
+        require_start, row_for,
     },
 };
 
@@ -55,10 +57,16 @@ pub(crate) async fn begin(
     })?;
     let rows = lock_chain_phase_state(&mut transaction, chain_id).await?;
     require_start(&mut transaction, &rows, chain_id, phase, mode).await?;
+    if phase == PhaseName::Ingest && !automatic_discovery_ingest {
+        require_no_running_verify_redo(&mut transaction, &rows, chain_id).await?;
+    }
     let mut previous = row_for(&rows, phase)?.clone();
     let range = mode.range().ok_or_else(|| {
         RunnerError::data_integrity("explicit redo transition is missing its block range")
     })?;
+    if phase == PhaseName::Verify {
+        require_discovered_contracts(&mut transaction, &rows, chain_id, range, sources).await?;
+    }
     if automatic_discovery_ingest {
         crate::redo_discovery_authorization::require_locked(chain_id, phase, range, &previous)?;
     }
@@ -148,17 +156,19 @@ pub(crate) async fn begin(
     }
     let redo_mode = redo_mode(mode)?;
     crate::redo_extent::require_interrupted_redo_coverage(
+        &mut transaction,
+        &rows,
         chain_id,
         phase,
         redo_mode,
-        &previous,
         takes_over,
         if phase == PhaseName::Project {
             range
         } else {
             execution_range
         },
-    )?;
+    )
+    .await?;
     if !status.can_transition_to(PhaseStatus::Running, true) {
         return Err(invalid_transition(
             chain_id,

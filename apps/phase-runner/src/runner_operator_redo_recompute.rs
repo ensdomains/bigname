@@ -23,8 +23,15 @@ impl PhaseRunner {
         self.phases
             .get(PhaseName::Interpret)
             .preflight(&chain.chain_id, &chain.sources, &mode)?;
-        self.prepared_for_redo(chain, PhaseName::Interpret, range, true, &cancellation)
-            .await?;
+        self.prepared_for_redo(
+            chain,
+            PhaseName::Interpret,
+            &mode,
+            range,
+            true,
+            &cancellation,
+        )
+        .await?;
 
         // Keep Project out while Interpret updates normalization metadata and atomically
         // records any visibility transitions for ordinary Interpret and Project replay.

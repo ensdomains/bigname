@@ -274,7 +274,7 @@ impl PhaseRunner {
                     &chain.chain_id,
                     phase_name,
                     &mode,
-                    chain.intake_sources().as_ref(),
+                    context::phase_sources(chain, phase_name).as_ref(),
                     supplied_manifest_authority_generation.as_deref(),
                     &self.instance_id,
                     automatic_discovery_ingest,

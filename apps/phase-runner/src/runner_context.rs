@@ -3,7 +3,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    config::ChainConfig,
+    config::{ChainConfig, SourceConfig},
     error::{RunnerError, RunnerResult},
     heads::{HeadMarkers, load_available_heads, load_marker},
     phase::{Phase, PhaseContext, PhaseName, RedoAttemptFence, RunMode},
@@ -17,6 +17,15 @@ use super::{PhaseRunner, chain::bounded_recovery};
 
 pub(super) type BeforePhaseContext =
     Arc<dyn Fn(PhaseName) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// The sources a phase works with. Only Verify also gets the verification-only source.
+pub(super) fn phase_sources(chain: &ChainConfig, phase: PhaseName) -> Arc<[SourceConfig]> {
+    if phase == PhaseName::Verify {
+        Arc::clone(&chain.sources)
+    } else {
+        chain.intake_sources()
+    }
+}
 
 impl PhaseRunner {
     #[doc(hidden)]
@@ -413,11 +422,7 @@ impl PhaseRunner {
             phase,
             mode,
             redo_attempt,
-            sources: if phase == PhaseName::Verify {
-                Arc::clone(&chain.sources)
-            } else {
-                chain.intake_sources()
-            },
+            sources: phase_sources(chain, phase),
             available_heads,
             live_handoff,
             resume,
