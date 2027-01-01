@@ -4361,10 +4361,11 @@ content hash rotates, so no redo is needed.
 
 ### The runner analyzes Project's tables when they have no statistics
 
-A new database, or one a restore has just loaded, has no planner statistics
-until autovacuum or an operator analyzes it. PostgreSQL then plans Project's
-joins from default guesses. A rebuild can then scan a whole index of
-`normalized_events` again for every name.
+A new database, or one that `pg_restore` has just loaded, has no planner
+statistics until autovacuum or an operator analyzes it. A restored storage
+snapshot or filesystem-level backup keeps the statistics it had. Without
+statistics PostgreSQL plans Project's joins from default guesses. A rebuild can
+then scan a whole index of `normalized_events` again for every name.
 
 The phase runner now runs `ANALYZE` on a table that has no statistics before
 Project's batch starts. It looks at these tables:
@@ -4386,15 +4387,16 @@ It looks before the first Project batch of each chain in a process, and before
 each batch that starts a rebuild or a redo. A table counts as having no
 statistics when it holds data and PostgreSQL stores no column statistics for
 it. The row count in `pg_class.reltuples` is not enough, because the index
-builds that end a restore set it. A table that has statistics is left alone,
-however old they are. So a restore still needs its own `ANALYZE` when the copy
-serves the API before the runner starts.
+builds that end a `pg_restore` set it. A table that has statistics is left
+alone, however old they are. A copy that serves the API before the runner starts
+still needs its own `ANALYZE` after a `pg_restore`.
 
 Each `ANALYZE` has a transaction of its own with a `lock_timeout` of 10 seconds
 and a `statement_timeout` of 120 seconds, and blocks no read and no write. The
 batch starts when all tables have been looked at. The phase heartbeat keeps
-moving between two tables. Two chains that both have to look analyze one table
-at a time between them. A chain that already follows the head does not wait.
+moving between two tables. Two chains of one runner that both have to look
+analyze one table at a time between them. A chain that has had its look and
+follows the head does not wait for them.
 
 A stop ends the wait at once, and the batch does not start. The tables that are
 done keep their statistics, and the next start looks again. PostgreSQL can
@@ -4403,8 +4405,9 @@ finish the statement that was running after the process has exited.
 The runner logs `project analyzed a table that had no planner statistics` with
 `chain_id`, `table` and `duration_ms`. A failure logs the warning
 `project could not give a table planner statistics`, and the batch goes on. A
-table that the runner's login does not own gets the same warning, because
-PostgreSQL skips it. The login owns the tables when it ran `init-schema`. The
+table that the runner's login may not analyze gets the same warning, because
+PostgreSQL skips it. The login may analyze the tables it owns, which are all of
+them when it ran `init-schema`. The
 runner looks again at the next rebuild or redo, or after a restart. If the
 warning appears during a rebuild, run `ANALYZE` on the table it names by hand.
 There is no setting and no metric.
