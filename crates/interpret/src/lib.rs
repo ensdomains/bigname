@@ -3,6 +3,8 @@
 mod engine;
 mod error;
 mod load;
+#[cfg(test)]
+mod log_capture;
 mod recompute;
 mod write;
 

@@ -231,7 +231,7 @@ async fn a_stop_overrun_after_a_chain_failure_is_the_stop_time_failure() -> Resu
     .execute(&mut *holder)
     .await?;
     release.notify_one();
-    wait_for_a_blocked_row_write(scratch.pool()).await?;
+    lock_waiter(scratch.pool(), "UPDATE chain_phase_state").await?;
     let report = run.stop().await?;
 
     assert_eq!(report.stopped_chains.len(), 2);
@@ -386,11 +386,7 @@ async fn a_required_redo_read_blip_after_live_runs_the_chain_again() -> Result<(
         .execute(&mut *holder)
         .await?;
     resume.add_permits(1);
-    let (pid, query) = waiting_query(scratch.pool()).await?;
-    assert!(
-        query.contains("redo_requested_from_block_number"),
-        "the first statement to wait was not the required-redo read: {query}"
-    );
+    let pid = lock_waiter(scratch.pool(), "redo_requested_from_block_number").await?;
     let cancelled: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
         .bind(pid)
         .fetch_one(scratch.pool())
@@ -487,11 +483,7 @@ async fn a_stop_inside_a_held_start_up_lock_attempt_is_clean() -> Result<()> {
     sqlx::query("LOCK TABLE chain_phase_state IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *holder)
         .await?;
-    let (_, query) = waiting_query(scratch.pool()).await?;
-    assert!(
-        query.contains("INSERT INTO chain_phase_state"),
-        "the attempt waited somewhere else: {query}"
-    );
+    lock_waiter(scratch.pool(), "INSERT INTO chain_phase_state").await?;
     run.cancellation.cancel();
     holder.rollback().await?;
     let report = run.stop().await?;
@@ -553,25 +545,32 @@ async fn fail_once(pool: &sqlx::PgPool, name: &str, timing: &str, condition: &st
     Ok(())
 }
 
-async fn waiting_query(pool: &sqlx::PgPool) -> Result<(i32, String)> {
+/// Waits until a statement containing `statement` waits for a lock, and returns its backend's pid.
+/// PostgreSQL reads `wait_event_type` live but `state` and `query` from an earlier copy, so a new
+/// waiter can still show its connection's previous statement. Such a row is read again.
+async fn lock_waiter(pool: &sqlx::PgPool, statement: &str) -> Result<i32> {
+    let mut last_seen = Vec::new();
     tokio::time::timeout(STOP_DEADLINE, async {
         loop {
-            let waiting: Option<(i32, String)> = sqlx::query_as(
-                "SELECT pid, query FROM pg_stat_activity
+            let waiting: Vec<(i32, Option<String>, String)> = sqlx::query_as(
+                "SELECT pid, state, query FROM pg_stat_activity
                  WHERE datname = current_database() AND wait_event_type = 'Lock'
-                   AND backend_type = 'client backend' AND pid <> pg_backend_pid()
-                 LIMIT 1",
+                   AND backend_type = 'client backend' AND pid <> pg_backend_pid()",
             )
-            .fetch_optional(pool)
+            .fetch_all(pool)
             .await?;
-            if let Some(waiting) = waiting {
-                return Ok::<_, anyhow::Error>(waiting);
+            let expected = waiting.iter().find(|(_, state, query)| {
+                state.as_deref() == Some("active") && query.contains(statement)
+            });
+            if let Some((pid, ..)) = expected {
+                return Ok::<_, anyhow::Error>(*pid);
             }
+            last_seen = waiting;
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .context("no statement waited on the held table")?
+    .with_context(|| format!("no {statement:?} waited for a lock, last seen: {last_seen:?}"))?
 }
 
 fn assert_completed_after_a_retry(report: &SupervisorReport, logs: &CapturedLogs, cause: &str) {
@@ -652,26 +651,6 @@ fn failing_ingest() -> RunnerResult<PhaseSet> {
             handler: Arc::new(|_| Err(RunnerError::data_integrity("bad source count"))),
         }),
     )
-}
-
-async fn wait_for_a_blocked_row_write(pool: &sqlx::PgPool) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'
-                   AND query LIKE '%chain_phase_state%'",
-            )
-            .fetch_one(pool)
-            .await?;
-            if waiting >= 1 {
-                return Ok::<_, anyhow::Error>(());
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .context("no row write blocked on the held row")?
 }
 
 async fn scrape(address: SocketAddr) -> Result<String> {

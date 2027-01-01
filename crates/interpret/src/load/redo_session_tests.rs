@@ -96,7 +96,7 @@ async fn normal_resumes_from_the_session_a_completed_redo_leaves() -> TestResult
                 move || logs.clone()
             })
             .finish();
-        let _logs = tracing::subscriber::set_default(subscriber);
+        let _logs = crate::log_capture::capture_logs(subscriber);
 
         let normal = walk_normal(&engine, None, redo_to).await?;
         let mut redo = None;

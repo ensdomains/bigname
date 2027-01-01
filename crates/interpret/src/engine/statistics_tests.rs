@@ -232,7 +232,7 @@ fn capture() -> (Logs, tracing::subscriber::DefaultGuard) {
             move || logs.clone()
         })
         .finish();
-    (logs.clone(), tracing::subscriber::set_default(subscriber))
+    (logs.clone(), crate::log_capture::capture_logs(subscriber))
 }
 
 const REFRESHED: &str = "interpret refreshed normalized_events statistics";
