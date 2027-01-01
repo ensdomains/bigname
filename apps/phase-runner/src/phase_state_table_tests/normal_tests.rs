@@ -141,7 +141,7 @@ async fn start_phase_moves_each_from_state() -> Result<()> {
     ensure!(error.kind() == ErrorKind::InvalidTransition, "{error}");
     expect_unchanged(&before, &read(pool, chain, ingest).await?)?;
 
-    // A redo marker refuses a normal start (`transitions.rs:167`).
+    // A redo marker refuses a normal start (`transitions.rs:168`).
     let chain = "start-operator-redo";
     seed(pool, chain, &[operator_redo(chain, ingest)]).await?;
     let before = read(pool, chain, ingest).await?;

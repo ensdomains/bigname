@@ -63,6 +63,19 @@ pub(crate) async fn require_recorded_extent(
     Ok(())
 }
 
+/// Whether Interpret cannot go on without a flag recomputation: a stale label flag stopped it, or the
+/// recomputation itself was interrupted.
+pub(crate) fn waits_for_a_recompute(interpret: &PhaseStateRow) -> bool {
+    interpret.redo_mode.as_deref() == Some("recompute_flags") || names_a_stale_flag(interpret)
+}
+
+fn names_a_stale_flag(interpret: &PhaseStateRow) -> bool {
+    interpret
+        .last_error
+        .as_deref()
+        .is_some_and(|error| error.contains(bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON))
+}
+
 /// Whether the last failure on an Interpret redo's row is a stale label flag, at which a rerun would
 /// stop again. A required redo's row keeps its earlier failures too.
 pub(crate) fn stopped_at_a_stale_flag(interpret: &PhaseStateRow) -> bool {
@@ -82,9 +95,7 @@ pub(crate) fn stopped_at_a_stale_flag(interpret: &PhaseStateRow) -> bool {
 pub(crate) fn recompute_takes_over(mode: &RunMode, previous: &PhaseStateRow) -> bool {
     matches!(mode, RunMode::RecomputeFlags(_))
         && previous.redo_mode.as_deref() == Some("redo")
-        && previous.last_error.as_deref().is_some_and(|error| {
-            error.contains(bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON)
-        })
+        && names_a_stale_flag(previous)
 }
 
 pub(crate) async fn require_interrupted_redo_coverage(

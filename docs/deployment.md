@@ -1292,10 +1292,18 @@ completion the command writes one JSON object to standard output with the
 same-class and transition counts plus every stamped phase range; this report
 does not depend on `RUST_LOG`.
 
-After a normalizer-version bump (a change to the `ENS_NORMALIZER_VERSION`
-constant), run `recompute-flags` per chain over the chain's full retained range
-(`--from-block`/`--to-block` are required and a bounded range skips labels whose
-only selection arm is range-scoped), then a full-range Project redo per chain.
+A normalizer-version bump (a change to the `ENS_NORMALIZER_VERSION` constant)
+changes both content hashes, and a recompute waits until Interpret has adopted the
+new one. So per chain:
+
+1. Run the full-range Interpret redo that the runner asks for. It stops at the
+   first [stale label flag](#stale-label-flags).
+2. Run `recompute-flags` over the chain's full retained range
+   (`--from-block`/`--to-block` are required and a bounded range skips labels
+   whose only selection arm is range-scoped).
+3. Finish the Interpret redo as [Stale label flags](#stale-label-flags) describes.
+4. Run a full-range Project redo.
+
 This is the same full-range redo the
 [rainbow-table import](storage.md#rainbow-table-preimage-import) requires:
 label verdicts gate what Project composes into served names, and a verdict flip
@@ -1355,15 +1363,19 @@ downstream redo within that namespace.
 
 ### Stale label flags
 
-An Interpret redo stops at a label or name whose normalization flag is stale. A
-bounded recompute can leave such a flag: it skips a label that only an earlier
-block showed, and a replaced block can show it again. The error asks for
-`recompute-flags` and stays in the Interpret row's `last_error`. It lists what
-the redo stopped at as `conflicting batch rows [<row>=<id>, ...]`, where an id is
-a label hash or a name id.
+Interpret stops at a label or name whose normalization flag is stale. A bounded
+recompute can leave such a flag: it skips a label that only an earlier block
+showed, and a replaced block can show it again. A new normalizer version makes
+every stored flag stale.
+
+The error asks for `recompute-flags` and stays in the Interpret row's
+`last_error`. It lists what Interpret stopped at as
+`conflicting batch rows [<row>=<id>, ...]`, where an id is a label hash or a name
+id.
 
 All chains share their labels. A recompute finds a label on the chain, and at the
-block, that observed it last. That can be another chain than the redo's own.
+block, that observed it last. That can be another chain than the one that
+stopped.
 
 1. Look up the chain and block of every listed id:
 
@@ -1375,30 +1387,47 @@ block, that observed it last. That can be another chain than the redo's own.
    FROM bigname_phase.name_surfaces WHERE logical_name_id IN ('<id>');
    ```
 
-2. On every other chain in the result, run `recompute-flags` over a range that
-   holds its blocks.
-3. If the result has the redo's own chain, or a row without a chain, run
-   `recompute-flags` on the redo's chain. The range has to cover the stopped redo
-   and the blocks listed for that chain. The recompute takes the redo over, and
-   its completion records a required Interpret redo over its own range, which the
-   next supervisor start runs. A row without a chain comes from the
-   [rainbow-table import](storage.md#rainbow-table-preimage-import).
-4. Otherwise rerun the stopped redo.
+2. Stop the supervisor, because it can still be running the other chains. On every
+   chain in the result, run `recompute-flags` over a range that holds its blocks. A
+   row without a chain comes from the
+   [rainbow-table import](storage.md#rainbow-table-preimage-import). For that one,
+   any range on the chain that stopped will do. On a chain where an Interpret redo
+   stopped at a stale flag, the range also has to cover that redo.
+3. Start the supervisor. It runs a required Interpret redo by itself.
+4. The supervisor does not run an Interpret redo that an operator began, or one
+   that needs an attestation. If the start stops at such a redo, read its range:
+
+   ```sql
+   SELECT redo_from_block_number, redo_to_block_number
+   FROM bigname_phase.chain_phase_state
+   WHERE chain_id = '<chain>' AND phase_name = 'interpret' AND redo_in_progress;
+   ```
+
+   Rerun the Interpret redo over exactly that range. If the runner asks for
+   `--attest-watch-set-coverage`, add the token that it prints. Then start the
+   supervisor again.
 
 The error lists the ids of one batch, so the next attempt can stop at others.
 Repeat the steps then.
 
-A recompute is refused on a chain in one of these states:
+A recompute that covers a stopped Interpret redo takes the redo over. When it
+completes, it records a required Interpret redo over its own range. That redo
+replays from the first block of the range to Interpret's cursor. After a recompute
+over the full retained range that is a full replay.
 
-- Ingest is not completed.
-- A recompute was interrupted there, and the new range does not cover the
-  interrupted one. The refusal names that range.
-- Another unfinished Interpret redo did not stop at a stale flag.
-- Interpret or Project records a manifest change or another content hash.
+The runner refuses a recompute while other work on that chain has to come first.
+Finish that work, and then run the recompute again:
 
-An Interpret redo replays from the first block of its recorded range to
-Interpret's cursor. After a recompute over the full retained range that is a full
-replay.
+- Ingest is not completed. Start the supervisor, which completes Ingest or prints
+  the command that does.
+- Another recompute was interrupted. Rerun it over exactly the range that the
+  refusal names.
+- An Interpret redo is unfinished that did not stop at a stale flag. The refusal
+  prints its command.
+- Interpret or Project records a manifest change or another content hash. The
+  refusal names the redo that adopts it. Project does not count where a stale flag
+  stopped Interpret or a recompute was interrupted, because Project waits for
+  Interpret then.
 
 ## Verification mismatch repair
 
@@ -3061,15 +3090,20 @@ What changes for an operator:
   `InvalidTransition` before.
 - A redo blocked by another phase's interrupted redo names the command that
   finishes that redo. For an Interpret redo that stopped at a stale label flag it
-  first asks to [recompute the flags](#stale-label-flags). While Interpret
+  points to [Stale label flags](#stale-label-flags) instead. While Interpret
   records another interpreter content hash, an interrupted Project redo cannot be
   finished. The refusal then asks for the Interpret redo that has to come first.
-  At an interrupted flag recomputation it names no command. When an Interpret
-  redo has to run and Ingest is not completed, it asks for a supervisor start,
-  which completes Ingest or prints the command that does.
+  At an interrupted flag recomputation it then names no command. When an
+  Interpret redo has to run and Ingest is not completed, it asks for a supervisor
+  start, which completes Ingest or prints the command that does.
 - A supervisor start that stops at an interrupted Project redo after such a
   change asks for that Interpret redo too. It named the Project command before,
   which was refused.
+- `recompute-flags` no longer waits for Project to adopt a manifest change or
+  another content hash where a stale label flag stopped Interpret, or where a
+  recompute was interrupted. Project waits for Interpret there, so nothing could
+  finish either of them, and no existing database could take a new normalizer
+  version.
 - After a reorg or a rewind, the supervisor finishes an interrupted operator
   Project redo itself when Interpret also has to be repaired.
 - An interrupted operator Verify redo no longer refuses an Ingest redo. It stays

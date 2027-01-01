@@ -3,6 +3,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 use crate::{
     error::{ErrorKind, RunnerError, RunnerResult},
     phase::{BlockRange, PhaseName, RunMode},
+    redo_extent::waits_for_a_recompute,
     redo_rerun::{InterpretRerun, interpret_rerun},
     state::PhaseStatus,
 };
@@ -525,6 +526,12 @@ pub(crate) fn stale_content_hash(
         RunMode::Redo(_) if phase == PhaseName::Interpret => Ok(None),
         RunMode::Redo(_) if phase == PhaseName::Project => current(rows, PhaseName::Interpret),
         RunMode::Redo(_) if phase == PhaseName::Live => both(),
+        // Project waits for Interpret then, so its hash cannot be adopted before the recomputation.
+        RunMode::RecomputeFlags(_)
+            if waits_for_a_recompute(row_for(rows, PhaseName::Interpret)?) =>
+        {
+            current(rows, PhaseName::Interpret)
+        }
         RunMode::RecomputeFlags(_) => both(),
         RunMode::Normal if phase == PhaseName::Interpret => different(rows, PhaseName::Interpret),
         RunMode::Normal if phase == PhaseName::Project => {

@@ -36,17 +36,13 @@ pub(crate) async fn interpret_rerun(
         |range| redo_rerun_instruction(chain_id, PhaseName::Interpret, redo_mode, Some(range));
     let recorded_hash = interpret.input_content_hash.as_deref();
     let is_current = recorded_hash == Some(expected_content_hash(PhaseName::Interpret));
-    // Another content hash has to be adopted before flags can be recomputed.
+    // A rerun would stop there again. Another content hash comes first.
     if is_current && stopped_at_a_stale_flag(interpret) {
-        return Ok(InterpretRerun::Command {
-            text: format!(
-                "recompute label flags as docs/deployment.md § Stale label flags describes, \
-                 because that redo stopped at a stale one, and then {}",
-                command(recorded_range)
-            ),
-            attests: false,
-            caution: "",
-        });
+        return Ok(InterpretRerun::Refused(
+            "the Interpret redo stopped at a stale label flag, and docs/deployment.md § Stale \
+             label flags says how to repair the flag and finish the redo"
+                .to_owned(),
+        ));
     }
     if redo_mode == Some("recompute_flags") {
         let mode = RunMode::RecomputeFlags(recorded_range);

@@ -6270,29 +6270,27 @@ async fn an_unfinished_interpret_redo_refuses_a_verify_redo_with_a_reference() -
         (
             "redo",
             None,
-            "rerun `phase-runner redo --chain CHAIN --phase interpret RANGE`",
+            "FIRST: rerun `phase-runner redo --chain CHAIN --phase interpret RANGE`",
         ),
         // A rerun would stop at the same label.
         (
             "redo",
             Some(stale_flag),
-            "recompute label flags as docs/deployment.md § Stale label flags describes, because \
-             that redo stopped at a stale one, and then rerun `phase-runner redo --chain CHAIN \
-             --phase interpret RANGE`",
+            "the Interpret redo stopped at a stale label flag, and docs/deployment.md § Stale \
+             label flags says how to repair the flag and finish the redo",
         ),
         // The recomputation took over a redo that had not found all of its contracts again.
         (
             "recompute_flags",
             Some(taken_over.as_str()),
-            "rerun `phase-runner redo --chain CHAIN --phase recompute-flags RANGE`",
+            "FIRST: rerun `phase-runner redo --chain CHAIN --phase recompute-flags RANGE`",
         ),
     ] {
         let range = format!("--from-block 0 --to-block {MULTI_BATCH_VERIFY_TARGET}");
-        let way_out = format!(
-            "while phase interpret is running; its redo is unfinished, so if no process is \
-             running it, finish it first: {}",
-            command.replace("CHAIN", SEPOLIA).replace("RANGE", &range)
-        );
+        let first = "its redo is unfinished, so if no process is running it, finish it first";
+        let way_out = command.replace("CHAIN", SEPOLIA).replace("RANGE", &range);
+        let way_out = way_out.replace("FIRST", first);
+        let way_out = format!("while phase interpret is running; {way_out}");
         // It is refused at its start, or by the retry when the other work begins a moment later.
         for (before_batch, unfinished) in [(None, false), (Some(1), true)] {
             let beside =

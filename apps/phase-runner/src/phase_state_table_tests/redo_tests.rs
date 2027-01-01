@@ -873,6 +873,92 @@ async fn a_recompute_takes_over_the_interpret_redo_that_asks_for_it() -> Result<
     scratch.cleanup().await
 }
 
+/// A flag recomputation waits until Interpret and Project record this binary's content hashes.
+/// Project's does not count where Project waits for the recomputation: a stale label flag stopped
+/// Interpret, or the recomputation was interrupted.
+#[tokio::test]
+async fn a_recompute_does_not_wait_for_a_project_that_waits_for_it() -> Result<()> {
+    let scratch = Scratch::create("phase_state_recompute_project_hash").await?;
+    let (pool, store) = (scratch.pool(), scratch.store());
+    let interpret = PhaseName::Interpret;
+    let asks = bigname_interpret::NORMALIZATION_STATE_REPAIR_REASON;
+    let taken_over = format!("{}{asks}", crate::redo_stamp::REQUIRED_REDO_ACTIVE_PREFIX);
+    let stopped = |row: Row| row.set("last_error", json!(asks));
+    let interrupted = |chain, error| redo(completed(chain, interpret), "recompute_flags", error);
+    let old = json!("old-content-hash");
+    for (chain, row, begins) in [
+        (
+            "hash-stopped-redo",
+            stopped(operator_redo("hash-stopped-redo", interpret)),
+            true,
+        ),
+        (
+            "hash-stopped-run",
+            stopped(failed("hash-stopped-run", interpret)),
+            true,
+        ),
+        (
+            "hash-taken-over",
+            interrupted("hash-taken-over", Some(taken_over.as_str())),
+            true,
+        ),
+        (
+            "hash-interrupted",
+            interrupted("hash-interrupted", None),
+            true,
+        ),
+        (
+            "hash-interrupted-both",
+            interrupted("hash-interrupted-both", None).set("input_content_hash", old.clone()),
+            false,
+        ),
+        (
+            "hash-completed",
+            completed("hash-completed", interpret),
+            false,
+        ),
+        (
+            "hash-both",
+            stopped(operator_redo("hash-both", interpret)).set("input_content_hash", old.clone()),
+            false,
+        ),
+    ] {
+        let rows = [
+            completed(chain, PhaseName::Ingest),
+            row,
+            completed(chain, PhaseName::Project).set("input_content_hash", old.clone()),
+        ];
+        seed(pool, chain, &rows).await?;
+        let project = read(pool, chain, PhaseName::Project).await?;
+        // The cursor of a failed run is inside RANGE.
+        let failed_run = chain == "hash-stopped-run";
+        let mode = RunMode::RecomputeFlags(if failed_run { LOW } else { RANGE });
+        let begun = store
+            .begin_redo(
+                chain,
+                interpret,
+                &mode,
+                &[],
+                None,
+                "phase-state-table",
+                false,
+            )
+            .await;
+        if begins {
+            begun?;
+            expect_state(&read(pool, chain, interpret).await?, State::RecomputeRedo)?;
+        } else {
+            let refused = refusal(begun, chain)?;
+            ensure!(
+                refused.kind() == ErrorKind::ContentHashMismatch,
+                "{refused}"
+            );
+        }
+        expect_unchanged(&project, &read(pool, chain, PhaseName::Project).await?)?;
+    }
+    scratch.cleanup().await
+}
+
 #[tokio::test]
 async fn an_interpret_redo_runs_to_its_cursor_and_a_recompute_runs_its_request() -> Result<()> {
     let scratch = Scratch::create("phase_state_interpret_range").await?;

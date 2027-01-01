@@ -1833,8 +1833,9 @@ manifests it names the range on record. The runner may refuse that one, and then
 names the full range.
 
 An Interpret redo that stopped at a label with a stale flag would stop there
-again. The refusal then asks to
-[recompute the flags](deployment.md#stale-label-flags) before the rerun.
+again. The refusal then names no command. [Stale label
+flags](deployment.md#stale-label-flags) says how to repair the flag and finish
+the redo.
 
 An interrupted Interpret redo or flag recomputation needs a completed Ingest. So
 does the Interpret redo that has to come before an interrupted Project redo.

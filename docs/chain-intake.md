@@ -804,10 +804,10 @@ For an Interpret redo the refusal says what the runner asks of that redo now:
   range. No other range adopts the new hash.
 - After a manifest change the command names the range on record. The runner can
   refuse that one as too short, and then names the full range.
-- After either change, or a change of the projection content hash, the runner
-  refuses to resume a flag recomputation. The rewind then names no command. No
-  redo and no supervised run of that binary gets past such a recomputation, with
-  or without a rewind.
+- After either change the runner refuses to resume a flag recomputation. The
+  rewind then names no command. No redo and no supervised run of that binary gets
+  past such a recomputation, with or without a rewind. A change of the projection
+  content hash alone does not stop it.
 
 A rewind below a block that Interpret has read leaves Interpret a required redo,
 and only Live fetches the blocks of that redo again. Live starts after Project

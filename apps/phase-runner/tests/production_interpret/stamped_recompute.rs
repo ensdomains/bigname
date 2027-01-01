@@ -1,3 +1,5 @@
+use phase_runner::phase::{PhaseBatchOutcome, PhaseProgress};
+
 use super::*;
 
 async fn tampered(pool: &PgPool, chain: &str) -> Result<i64> {
@@ -166,12 +168,10 @@ async fn a_recompute_takes_over_the_interpret_redo_that_a_stale_label_stopped() 
             let blocked = redo(RedoPhase::Phase(PhaseName::Ingest), 2, 2)
                 .await
                 .expect_err("the stopped redo blocks an Ingest redo");
-            let first = format!(
-                "finish it first: recompute label flags as docs/deployment.md § Stale label flags \
-                 describes, because that redo stopped at a stale one, and then rerun \
-                 `phase-runner redo --chain {chain} --phase interpret --from-block 2 --to-block 2`"
-            );
-            assert!(blocked.to_string().contains(&first), "{blocked}");
+            let first = "while phase interpret is running; the Interpret redo stopped at a stale \
+                         label flag, and docs/deployment.md § Stale label flags says how to repair \
+                         the flag and finish the redo";
+            assert!(blocked.to_string().contains(first), "{blocked}");
         }
         let short = redo(RedoPhase::RecomputeFlags, 0, 1)
             .await
@@ -210,94 +210,330 @@ async fn a_recompute_takes_over_the_interpret_redo_that_a_stale_label_stopped() 
     Ok(())
 }
 
-/// All chains share their labels, so another chain can be the one that observed a stale label last.
-/// Only its own recomputation finds the label then.
+/// What makes the repair of a stale label flag more than one recomputation. The other chain observed
+/// one of the labels last, except where only the stopped chain did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stopped {
+    AtTheOtherChainsLabel,
+    AtLabelsOfBothChains,
+    AfterAttestingAManifestChange,
+    BesideAnInterruptedRecompute,
+    UnderAnotherProjectHash,
+    UnderANewNormalizer,
+}
+
+const OTHER_HASH: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
 #[tokio::test]
-async fn the_documented_steps_repair_the_stale_labels_of_every_chain() -> Result<()> {
-    let documented = include_str!("../../../../docs/deployment.md")
-        .split_once("### Stale label flags\n")
-        .and_then(|(_, section)| section.split_once("```sql\n")?.1.split_once("```"))
-        .expect("the section has a query")
-        .0;
-    let (chain, other) = ("interpret-stale-labels", "interpret-other-chain");
-    for own_label_too in [false, true] {
-        let scratch = ScratchDatabase::create("production_interpret_stale_labels").await?;
-        let pool = scratch.pool();
-        seed_fixture(pool, chain, &[(1, "bob"), (2, "carol"), (3, "dave")]).await?;
-        seed_fixture(pool, other, &[(1, "erin")]).await?;
-        for (chain, head) in [(chain, 3), (other, 1)] {
-            run_engine(pool, chain, 0, head, InterpretRunMode::Normal).await?;
-            initialize_completed_recompute_extent(pool, chain, head).await?;
-        }
+async fn a_stale_label_of_another_chain_is_repaired_as_documented() -> Result<()> {
+    repair_as_documented(Stopped::AtTheOtherChainsLabel).await
+}
+
+#[tokio::test]
+async fn stale_labels_of_two_chains_are_repaired_as_documented() -> Result<()> {
+    repair_as_documented(Stopped::AtLabelsOfBothChains).await
+}
+
+#[tokio::test]
+async fn an_attested_redo_at_a_stale_label_is_finished_as_documented() -> Result<()> {
+    repair_as_documented(Stopped::AfterAttestingAManifestChange).await
+}
+
+#[tokio::test]
+async fn a_stale_label_is_repaired_as_documented_beside_an_interrupted_recompute() -> Result<()> {
+    repair_as_documented(Stopped::BesideAnInterruptedRecompute).await
+}
+
+#[tokio::test]
+async fn a_stale_label_is_repaired_as_documented_under_another_projection_hash() -> Result<()> {
+    repair_as_documented(Stopped::UnderAnotherProjectHash).await
+}
+
+#[tokio::test]
+async fn a_new_normalizer_is_adopted_as_documented() -> Result<()> {
+    repair_as_documented(Stopped::UnderANewNormalizer).await
+}
+
+/// Follows docs/deployment.md § Stale label flags word for word, with the queries that it prints.
+async fn repair_as_documented(stopped: Stopped) -> Result<()> {
+    const CHAIN: &str = "interpret-stale-labels";
+    const OTHER: &str = "interpret-other-chain";
+    let interpret = RedoPhase::Phase(PhaseName::Interpret);
+    let scratch = ScratchDatabase::create("production_interpret_stale_labels").await?;
+    let pool = scratch.pool();
+    seed_fixture(pool, CHAIN, &[(1, "bob"), (2, "carol"), (3, "dave")]).await?;
+    seed_fixture(pool, OTHER, &[(1, "erin"), (2, "frank")]).await?;
+    for (chain, head) in [(CHAIN, 3), (OTHER, 2)] {
+        run_engine(pool, chain, 0, head, InterpretRunMode::Normal).await?;
+        initialize_completed_recompute_extent(pool, chain, head).await?;
+        // Without a published head, a start runs Live before a required redo.
+        sqlx::query(
+            "INSERT INTO chain_heads (chain_id, latest_block_hash, latest_block_number)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(chain)
+        .bind(block_hash(chain, head))
+        .bind(head)
+        .execute(pool)
+        .await?;
+    }
+    if stopped != Stopped::UnderAnotherProjectHash {
+        // The chains share the label, not the name.
         sqlx::query(
             "INSERT INTO label_preimages (
                  labelhash, raw_label, decoded_label, normalizer_version, normalized_under_version,
-                 normalization_error, source_kind, source_priority, provenance
+                 source_kind, source_priority, provenance
              )
-             VALUES ($1, 'alice', 'alice', 'stale-version', false, 'stale flag', 'test', 100,
-                     jsonb_build_object('chain_id', $2::text, 'block_number', 1))",
+             SELECT $1, 'alice', 'alice', normalizer_version, true, source_kind, source_priority,
+                    provenance
+             FROM label_preimages WHERE decoded_label = 'erin'",
         )
         .bind(format!("{:#x}", keccak256(b"alice")))
-        .bind(other)
         .execute(pool)
         .await?;
-        if own_label_too {
-            sqlx::query(
-                "UPDATE label_preimages
-                 SET normalizer_version = 'stale-version', normalized_under_version = false,
-                     normalization_error = 'stale flag'
-                 WHERE decoded_label = 'bob'",
-            )
-            .execute(pool)
-            .await?;
+    }
+    let stale: &[&str] = match stopped {
+        Stopped::AtLabelsOfBothChains => &["alice", "bob"],
+        Stopped::UnderAnotherProjectHash => &["bob"],
+        Stopped::UnderANewNormalizer => &["alice", "bob", "carol", "dave", "erin", "frank"],
+        _ => &["alice"],
+    };
+    sqlx::query(
+        "UPDATE label_preimages
+         SET normalizer_version = 'stale-version', normalized_under_version = false,
+             normalization_error = 'stale flag'
+         WHERE decoded_label = ANY($1)",
+    )
+    .bind(stale)
+    .execute(pool)
+    .await?;
+    replace_registered_label(pool, CHAIN, 2, "alice").await?;
+    replace_registered_label(pool, CHAIN, 3, "bob").await?;
+    let marker = format!("manifest-authority:{}:the-token", "b".repeat(64));
+    let hashes: &[(&str, &str, &str)] = match stopped {
+        Stopped::AfterAttestingAManifestChange => {
+            &[(CHAIN, "interpret", &marker), (CHAIN, "project", &marker)]
         }
-        replace_registered_label(pool, chain, 2, "alice").await?;
-        replace_registered_label(pool, chain, 3, "bob").await?;
-        let runner = recompute_runner(&scratch, chain, "stale-labels-runner")?;
-        let redo = async |chain, phase, from, to| {
-            let range = BlockRange::new(from, to).expect("fixed range");
-            let configured = chain_config(chain)?;
-            let stop = CancellationToken::new();
-            runner.redo(&configured, phase, range, stop).await
-        };
-        let interpret = RedoPhase::Phase(PhaseName::Interpret);
+        Stopped::UnderAnotherProjectHash => &[(CHAIN, "project", OTHER_HASH)],
+        Stopped::BesideAnInterruptedRecompute => &[(OTHER, "project", OTHER_HASH)],
+        Stopped::UnderANewNormalizer => &[
+            (CHAIN, "interpret", OTHER_HASH),
+            (CHAIN, "project", OTHER_HASH),
+            (OTHER, "interpret", OTHER_HASH),
+            (OTHER, "project", OTHER_HASH),
+        ],
+        _ => &[],
+    };
+    for (chain, phase, hash) in hashes {
+        sqlx::query(
+            "UPDATE chain_phase_state SET input_content_hash = $3
+             WHERE chain_id = $1 AND phase_name = $2",
+        )
+        .bind(chain)
+        .bind(phase)
+        .bind(hash)
+        .execute(pool)
+        .await?;
+    }
+    if stopped == Stopped::BesideAnInterruptedRecompute {
+        sqlx::query(
+            "UPDATE chain_phase_state
+             SET phase_status = 'running', redo_in_progress = true, redo_mode = 'recompute_flags',
+                 redo_previous_phase_status = 'completed', redo_previous_started_at = started_at,
+                 redo_previous_finished_at = finished_at, finished_at = NULL,
+                 redo_attempt_generation = redo_attempt_generation + 1,
+                 redo_from_block_number = 2, redo_to_block_number = 2
+             WHERE chain_id = $1 AND phase_name = 'interpret'",
+        )
+        .bind(OTHER)
+        .execute(pool)
+        .await?;
+    }
+    let run = async |chain: &'static str, phase, from, to, token: Option<&str>| {
+        let mut runner = recompute_runner(&scratch, chain, "stale-labels-runner")
+            .expect("the runner is configured");
+        if let Some(token) = token {
+            runner = runner.with_watch_set_coverage_attestation(chain, token);
+        }
+        let range = BlockRange::new(from, to).expect("a range");
+        let configured = chain_config(chain)?;
+        let stop = CancellationToken::new();
+        runner.redo(&configured, phase, range, stop).await
+    };
 
-        let stopped = redo(chain, interpret, 2, 3)
-            .await
-            .expect_err("a label that the redo observes has a stale flag")
-            .to_string();
-        let ids = stopped
+    if stopped == Stopped::UnderAnotherProjectHash {
+        let refused = run(CHAIN, RedoPhase::RecomputeFlags, 0, 3, None).await;
+        let refused = refused.expect_err("no flag has stopped Interpret, so Project comes first");
+        assert!(refused.to_string().contains("--phase project"), "{refused}");
+    }
+    let adopts = hashes.iter().any(|(chain, ..)| *chain == CHAIN);
+    let from = if adopts { 0 } else { 2 };
+    let token = (stopped == Stopped::AfterAttestingAManifestChange).then_some("the-token");
+    run(CHAIN, interpret, from, 3, token)
+        .await
+        .expect_err("a label that the redo observes has a stale flag");
+    let blocked = run(CHAIN, RedoPhase::Phase(PhaseName::Ingest), 2, 2, None)
+        .await
+        .expect_err("the stopped redo blocks an Ingest redo")
+        .to_string();
+    assert!(
+        blocked.contains("docs/deployment.md § Stale label flags"),
+        "{blocked}"
+    );
+    assert!(!blocked.contains("phase-runner redo"), "{blocked}");
+
+    let documented = include_str!("../../../../docs/deployment.md")
+        .split_once("### Stale label flags\n")
+        .expect("the section")
+        .1;
+    let mut queries = documented.split("```sql\n").skip(1);
+    let mut query = || {
+        Some(
+            queries
+                .next()?
+                .split_once("```")?
+                .0
+                .trim_end()
+                .trim_end_matches(';'),
+        )
+    };
+    let (observers, unfinished) = (query().expect("step 1"), query().expect("step 4"));
+    let unfinished = unfinished.replace("<chain>", CHAIN);
+    for _ in 0..3 {
+        let error: Option<String> = sqlx::query_scalar(
+            "SELECT last_error FROM chain_phase_state
+             WHERE chain_id = $1 AND phase_name = 'interpret' AND redo_in_progress",
+        )
+        .bind(CHAIN)
+        .fetch_optional(pool)
+        .await?
+        .flatten();
+        let Some(error) = error else { break };
+        let ids = error
             .split_once("conflicting batch rows [")
             .and_then(|(_, rest)| rest.split_once(']'))
-            .expect("the error lists what it stopped at")
+            .context("the row lists what it stopped at")?
             .0
             .split(", ")
-            .map(|row| format!("'{}'", row.split_once('=').expect("a row and an id").1))
-            .collect::<Vec<_>>();
-        let mut observed: Vec<(String, String)> =
-            sqlx::query_as(&documented.replace("'<id>'", &ids.join(", ")))
-                .fetch_all(pool)
+            .filter_map(|row| row.split_once('='))
+            .map(|(_, id)| format!("'{id}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let observed: Vec<(String, String)> = sqlx::query_as(&observers.replace("'<id>'", &ids))
+            .fetch_all(pool)
+            .await?;
+        for chain in [OTHER, CHAIN] {
+            let blocks = observed.iter().filter(|(observer, _)| observer == chain);
+            let blocks = blocks.map(|(_, block)| block.parse::<i64>());
+            let mut blocks = blocks.collect::<std::result::Result<Vec<_>, _>>()?;
+            if blocks.is_empty() {
+                continue;
+            }
+            for _ in 0..3 {
+                let stopped_redo: Option<(i64, i64)> = sqlx::query_as(
+                    "SELECT redo_from_block_number, redo_to_block_number FROM chain_phase_state
+                     WHERE chain_id = $1 AND phase_name = 'interpret' AND redo_mode = 'redo'",
+                )
+                .bind(chain)
+                .fetch_optional(pool)
                 .await?;
-        observed.sort();
-        let on = |chain: &str| (chain.to_owned(), "1".to_owned());
-        if own_label_too {
-            assert_eq!(observed, [on(other), on(chain)]);
-            redo(other, RedoPhase::RecomputeFlags, 1, 1).await?;
-            redo(chain, RedoPhase::RecomputeFlags, 1, 3).await?;
-            redo(chain, interpret, 1, 3).await?;
-        } else {
-            assert_eq!(observed, [on(other)]);
-            redo(other, RedoPhase::RecomputeFlags, 1, 1).await?;
-            redo(chain, interpret, 2, 3).await?;
+                blocks.extend(stopped_redo.into_iter().flat_map(|(from, to)| [from, to]));
+                let (from, to) = (*blocks.iter().min().unwrap(), *blocks.iter().max().unwrap());
+                let recompute = run(chain, RedoPhase::RecomputeFlags, from, to, None).await;
+                let Err(refused) = recompute else { break };
+                let refused = refused.to_string();
+                if let Some((_, exact)) = refused.split_once("rerun the exact persisted range ") {
+                    let (from, to) = exact.split_once("..=").context("a range")?;
+                    let (from, to) = (from.parse()?, to.parse()?);
+                    run(chain, RedoPhase::RecomputeFlags, from, to, None).await?;
+                    continue;
+                }
+                let head = if chain == CHAIN { 3 } else { 2 };
+                if refused.contains("a full-range Interpret redo") {
+                    run(chain, interpret, 0, head, None)
+                        .await
+                        .expect_err("it adopts the new hash and stops at a stale flag");
+                } else {
+                    assert!(refused.contains("--phase project"), "{refused}");
+                    run(chain, RedoPhase::Phase(PhaseName::Project), 0, head, None).await?;
+                }
+            }
         }
-        assert_no_interpret_project_redo(pool, chain).await?;
-        let stale: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM label_preimages WHERE normalizer_version = 'stale-version'",
-        )
-        .fetch_one(pool)
-        .await?;
-        assert_eq!(stale, 0);
-        scratch.cleanup().await?;
+        let started = start_supervisor(&scratch, CHAIN);
+        let started = tokio::time::timeout(Duration::from_secs(120), started)
+            .await
+            .context("the start does not end")?;
+        let range: Option<(i64, i64)> = sqlx::query_as(&unfinished).fetch_optional(pool).await?;
+        let Some((from, to)) = range else { break };
+        let started = started
+            .expect_err("the start stops at the operator's redo")
+            .to_string();
+        assert!(
+            started.contains("an explicit redo was interrupted"),
+            "{started}"
+        );
+        if let Err(refused) = run(CHAIN, interpret, from, to, None).await {
+            let refused = refused.to_string();
+            let token = refused.split_once("--attest-watch-set-coverage ");
+            let token = token.map(|(_, rest)| rest.split(' ').next().unwrap_or(rest));
+            if token.is_some() {
+                run(CHAIN, interpret, from, to, token).await?;
+            }
+        }
     }
-    Ok(())
+    let unfinished: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT last_error FROM chain_phase_state
+         WHERE chain_id = $1 AND phase_name = 'interpret' AND redo_in_progress",
+    )
+    .bind(CHAIN)
+    .fetch_optional(pool)
+    .await?;
+    assert_eq!(unfinished, None, "{stopped:?}");
+    if adopts {
+        run(CHAIN, RedoPhase::Phase(PhaseName::Project), 0, 3, None).await?;
+    }
+    assert_no_interpret_project_redo(pool, CHAIN).await?;
+    let stale: Vec<String> = sqlx::query_scalar(
+        "SELECT decoded_label FROM label_preimages
+         WHERE normalizer_version = 'stale-version' AND decoded_label = ANY($1)",
+    )
+    .bind(["alice", "bob"])
+    .fetch_all(pool)
+    .await?;
+    assert!(stale.is_empty(), "{stale:?}");
+    scratch.cleanup().await
+}
+
+/// Starts the supervisor with the real Interpret and Project. Its Live ends at once.
+async fn start_supervisor(
+    scratch: &ScratchDatabase,
+    chain: &str,
+) -> phase_runner::error::RunnerResult<()> {
+    struct EndedLive;
+    impl Phase for EndedLive {
+        fn name(&self) -> PhaseName {
+            PhaseName::Live
+        }
+        fn run_batch(&self, _context: PhaseContext) -> PhaseFuture<'_> {
+            Box::pin(async { Ok(PhaseBatchOutcome::Complete(PhaseProgress::default())) })
+        }
+    }
+    let phases = PhaseSet::new([
+        Arc::new(LoopbackPhase::new(PhaseName::Ingest)) as Arc<dyn Phase>,
+        Arc::new(InterpretPhase::new(scratch.pool().clone())),
+        Arc::new(ProjectPhase::new(scratch.pool().clone())),
+        Arc::new(LoopbackPhase::new(PhaseName::Verify)),
+        Arc::new(EndedLive),
+    ])?;
+    let mut configured = chain_config(chain)?;
+    configured.verify_before_live = true;
+    PhaseRunner::new(
+        scratch.runner(),
+        phases,
+        CapacityGuard::system(CapacityConfig::default()),
+        "stale-labels-supervisor",
+        test_timing(),
+    )?
+    .run_chain(&configured, CancellationToken::new())
+    .await
 }
