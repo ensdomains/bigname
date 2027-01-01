@@ -289,7 +289,7 @@ mod refused_gateway_abi {
 
 /// `addr:60` reverts with an `OffchainLookup` from the Universal Resolver whose only gateway URL
 /// is a loopback literal on a port nothing listens on. Dialled, it is a refused connection, which
-/// fails the whole request. Judged first, it is a refused destination.
+/// is another failure reason. Judged first, it is a refused destination.
 fn refused_gateway_lookup(_: &str) -> Value {
     let lookup = refused_gateway_abi::OffchainLookup {
         sender: "0xeeeeeeee14d718c2b47d9923deab1335e144eeee"

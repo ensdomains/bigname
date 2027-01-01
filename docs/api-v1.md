@@ -2834,27 +2834,34 @@ Rules:
   `408` responses. Provider connect-phase timeouts and other transport failures
   during verified record resolution return whole-request `500 internal_error`;
   no execution outcome is cached for any v2 lookup. Verified record resolution
-  and ENS/60 primary-name verification use the same transport
-  split with their CCIP-Read gateway leg: configured provider or gateway response
-  timeouts, and the shared CCIP-Read gateway budget running out in whatever
-  phase the in-flight gateway request was in, remain in-band failures for that
-  response, while provider or gateway
-  connect-phase timeouts, DNS failures, TLS failures, connection resets, and
-  other transport failures within a request's own timeouts return
-  whole-request `500 internal_error`. A gateway that answers `4xx` fails the
-  record at once. A redirect, another non-`2xx` status or an undecodable body
-  fails it when no later URL answers. On a direct gateway fetch both fail it in
-  band with `failure_reason=ccip_read_failed`. A connect, DNS or TLS failure or
-  a connection reset on any URL tried takes precedence over those, and the
-  request then fails whole with `500 internal_error`, unless a later URL
-  answers. When the Universal Resolver batches its gateway queries locally
-  (`x-batch-gateway:true`), each inner request follows its own URL list the same
-  way. A status or decode failure of an inner request goes back to the contract
-  as a failed batch entry, and the callback's revert answers
-  `failure_reason=resolver_call_reverted` in band instead. A connect, DNS or TLS
-  failure or a connection reset that an inner request ends on is not a batch
-  entry. It fails the whole request with `500 internal_error`, even when the
-  other inner requests answered. An `OffchainLookup` from any sender but the
+  and ENS/60 primary-name verification use the same split. The split covers the
+  provider only. A CCIP-Read gateway belongs to a third party, so its outage is
+  never a whole-request `500`. On a direct gateway fetch these failures fail that
+  one record in band with `failure_reason=ccip_read_failed`, and the other
+  requested records are still answered, unless the wait for the gateway passes
+  the request deadline and the read answers `408`:
+  - a refused connection, a DNS or TLS failure, or a connection closed early
+  - a connect or response timeout, and the shared CCIP-Read gateway budget
+    running out
+  - a `4xx`, a redirect, another non-`2xx` status, or a body that is too long or
+    cannot be decoded
+
+  A `4xx` or a spent budget fails the record at once. After any other of these
+  the next URL is tried, up to the fourth, and an answer from it serves the
+  record. A provider failure at the
+  callback that follows the gateway keeps the provider's split: a configured
+  response timeout is `failure_reason=resolver_call_failed` in band, and a
+  connect-phase timeout or other transport failure is a whole-request
+  `500 internal_error`. When the Universal Resolver batches its gateway queries
+  locally (`x-batch-gateway:true`), each inner request follows its own URL list
+  the same way, and all of them share the budget. When none of its URLs answers,
+  the failures decide. A spent budget fails the record with
+  `failure_reason=ccip_read_failed` before the callback. So does a timeout, a
+  connect, DNS or TLS failure or a connection closed early on any URL tried,
+  even when the other inner requests answered. Status and body failures alone
+  go back to the contract as a failed batch entry, and the callback's revert
+  answers `failure_reason=resolver_call_reverted` in band instead. An
+  `OffchainLookup` from any sender but the
   called contract and a callback still reverting with `OffchainLookup` after
   four steps fail the record in band with `failure_reason=ccip_read_failed` on
   either path. A gateway URL whose host is a literal address, or resolves to any

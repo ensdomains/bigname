@@ -112,26 +112,6 @@ async fn ens_offchain_lookup_is_followed_served_and_never_persisted() -> AnyResu
 }
 
 #[tokio::test]
-async fn ens_gateway_connect_refusal_fails_the_whole_request() -> AnyResult<()> {
-    let (rpc_url, rpc_handle) = spawn_mock_rpc(ccip_chain_responses(
-        vec![ens_offchain_lookup(vec![closed_port_url().await?])?],
-        None,
-    ))
-    .await?;
-    let fixture = ens_fixture(true).await?;
-
-    let error = run_lookup(&fixture, &rpc_url)
-        .await
-        .expect_err("a refused gateway connection is a transport failure");
-    assert_eq!(error.kind(), ErrorKind::Transport);
-    assert_eq!(ledger_count(fixture.pool()).await?, 0);
-
-    fixture.cleanup().await?;
-    assert_eq!(join_rpc(rpc_handle).await?.len(), 1, "no callback may run");
-    Ok(())
-}
-
-#[tokio::test]
 async fn ens_hanging_gateways_fail_in_band_within_the_ccip_read_budget() -> AnyResult<()> {
     let (first_url, first_handle) = spawn_hanging_rpc().await?;
     let (second_url, second_handle) = spawn_hanging_rpc().await?;
@@ -151,7 +131,7 @@ async fn ens_hanging_gateways_fail_in_band_within_the_ccip_read_budget() -> AnyR
     assert_eq!(record.status, LookupRecordStatus::ExecutionFailed);
     assert_eq!(
         record.failure_reason.as_deref(),
-        Some("resolver_call_failed"),
+        Some("ccip_read_failed"),
         "{record:?}"
     );
     // One stalled URL alone would take the 1500 ms per-request timeout.
@@ -497,10 +477,13 @@ async fn ens_gateway_url_list_stops_after_four_unreachable_urls() -> AnyResult<(
         spawn_mock_rpc(ccip_chain_responses(vec![ens_offchain_lookup(urls)?], None)).await?;
     let fixture = ens_fixture(true).await?;
 
-    let error = run_lookup(&fixture, &rpc_url)
-        .await
-        .expect_err("four refused gateway connections are a transport failure");
-    assert_eq!(error.kind(), ErrorKind::Transport);
+    let response = run_lookup(&fixture, &rpc_url).await?;
+    let record = &response.records[0];
+    assert_eq!(
+        record.failure_reason.as_deref(),
+        Some("ccip_read_failed"),
+        "{record:?}"
+    );
     assert_eq!(
         fifth_hits.load(Ordering::SeqCst),
         0,

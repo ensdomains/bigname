@@ -20,7 +20,7 @@ pub use destination::{
     install_gateway_refusal_observer,
 };
 #[cfg(test)]
-pub(crate) use gateway::encode_batch_query_for_test;
+pub(crate) use gateway::{encode_batch_query_for_test, fetch as fetch_gateway_for_test};
 
 const MAX_CCIP_REDIRECTS: usize = 4;
 /// Gateway time one CCIP-Read resolution may spend in total, summed over every
@@ -84,6 +84,7 @@ impl CcipReadError {
         }
     }
 
+    /// A failure of the JSON-RPC provider at the callback. A gateway failure is never one.
     fn transport(message: impl Into<String>, configured_timeout: bool) -> Self {
         Self {
             message: message.into(),
@@ -93,7 +94,6 @@ impl CcipReadError {
         }
     }
 
-    /// A gateway failure that is not a transport failure, served in band.
     fn gateway_failed(error: gateway::GatewayError) -> Self {
         let destination_refused = error.refusal().is_some();
         Self {
@@ -148,27 +148,15 @@ pub(crate) async fn follow_ccip_read(
         let gateway_started = tokio::time::Instant::now();
         let gateway_response =
             match tokio::time::timeout(gateway_budget, gateway::fetch(&lookup)).await {
-                // Budget expiry is a configured timeout of the lookup whatever
-                // phase the in-flight request was in; a connect that had not
-                // completed when the budget ran out fails in band too.
                 Err(_elapsed) => {
-                    return Err(CcipReadError::transport(
-                        format!(
-                            "CCIP-Read gateway budget of {} ms exhausted",
-                            CCIP_READ_BUDGET.as_millis()
-                        ),
-                        true,
-                    ));
+                    return Err(CcipReadError::malformed(format!(
+                        "CCIP-Read gateway budget of {} ms exhausted",
+                        CCIP_READ_BUDGET.as_millis()
+                    )));
                 }
                 Ok(Ok(response)) => {
                     gateway_budget = gateway_budget.saturating_sub(gateway_started.elapsed());
                     response
-                }
-                Ok(Err(error)) if error.is_transport_failure() => {
-                    return Err(CcipReadError::transport(
-                        error.to_string(),
-                        error.is_timeout(),
-                    ));
                 }
                 Ok(Err(error)) => {
                     if let Some(class) = error.refusal() {

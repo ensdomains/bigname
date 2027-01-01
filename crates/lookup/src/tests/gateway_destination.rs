@@ -43,7 +43,7 @@ async fn spawn_unadmitted_gateway(bind: &str) -> AnyResult<Unadmitted> {
 
 /// Scripts the answers for a new, unique `*.gateway.test` name and returns it. `label` must be
 /// lowercase, because URL parsing lowercases the host the resolver is asked for.
-fn script_host(label: &str, answers: Vec<Vec<SocketAddr>>) -> String {
+pub(super) fn script_host(label: &str, answers: Vec<Vec<SocketAddr>>) -> String {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let host = format!(
         "{label}-{}.gateway.test",
@@ -67,7 +67,7 @@ fn gateway_peer(url: &str) -> AnyResult<SocketAddr> {
 /// Reads `text:url` on the ENS fixture through one `OffchainLookup` revert, with `callback`
 /// answering the callback when given. Returns the served record and the refusal classes the
 /// lookup reported, after checking that only the expected calls ran and nothing was written.
-async fn ens_read_lookup(
+pub(super) async fn ens_read_lookup(
     fixture: &Fixture,
     offchain_data: String,
     callback: Option<RpcResponse>,
@@ -95,7 +95,7 @@ async fn ens_read(
 }
 
 /// An `x-batch-gateway:true` lookup from the Universal Resolver with one inner request per URL.
-fn ens_batch_lookup(urls: Vec<String>) -> AnyResult<String> {
+pub(super) fn ens_batch_lookup(urls: Vec<String>) -> AnyResult<String> {
     let sender = Address::from_str(UNIVERSAL_RESOLVER)?;
     let requests = urls
         .into_iter()
@@ -111,24 +111,8 @@ fn ens_batch_lookup(urls: Vec<String>) -> AnyResult<String> {
     ))
 }
 
-/// Reads through `urls` and returns the whole-request error the read fails with.
-async fn ens_read_error(
-    fixture: &Fixture,
-    urls: Vec<String>,
-) -> AnyResult<(crate::LookupError, Vec<Class>)> {
-    let (rpc_url, rpc_handle) =
-        spawn_mock_rpc(ccip_chain_responses(vec![ens_offchain_lookup(urls)?], None)).await?;
-    let (response, refusals) = seam::capture_refusals(run_lookup(fixture, &rpc_url)).await;
-    let Err(error) = response else {
-        bail!("the read must fail the whole request");
-    };
-    assert_eq!(join_rpc(rpc_handle).await?.len(), 1, "no callback may run");
-    Ok((error, refusals))
-}
-
 /// Reads through `url` and checks that the filter judged the peer `judged` admitted and refused
-/// nothing. The peer is unroutable, but a middlebox may answer for it, so the read may fail in
-/// band for another reason or fail the request as a transport error. Either is accepted.
+/// nothing. The peer is unroutable, so the read fails in band for another reason.
 async fn assert_not_refused(fixture: &Fixture, url: &str, judged: SocketAddr) -> AnyResult<()> {
     let offchain_data = ens_offchain_lookup(vec![url.to_owned()])?;
     let (rpc_url, rpc_handle) =
@@ -136,22 +120,18 @@ async fn assert_not_refused(fixture: &Fixture, url: &str, judged: SocketAddr) ->
     let ((response, refusals), judged_admitted) =
         seam::capture_judged_admitted(seam::capture_refusals(run_lookup(fixture, &rpc_url))).await;
     assert!(refusals.is_empty(), "{url}: {refusals:?}");
-    match response {
-        Ok(response) => {
-            let record = &response.records[0];
-            assert_eq!(
-                record.status,
-                LookupRecordStatus::ExecutionFailed,
-                "{url}: {record:?}"
-            );
-            assert_ne!(
-                record.failure_reason.as_deref(),
-                Some(REFUSED),
-                "{url}: {record:?}"
-            );
-        }
-        Err(error) => assert_eq!(error.kind(), ErrorKind::Transport, "{url}: {error}"),
-    }
+    let response = response.with_context(|| format!("{url}: the read must answer in band"))?;
+    let record = &response.records[0];
+    assert_eq!(
+        record.status,
+        LookupRecordStatus::ExecutionFailed,
+        "{url}: {record:?}"
+    );
+    assert_eq!(
+        record.failure_reason.as_deref(),
+        Some("ccip_read_failed"),
+        "{url}: {record:?}"
+    );
     assert_eq!(
         judged_admitted,
         vec![judged],
@@ -183,7 +163,7 @@ fn assert_refused(record: &LookupRecordResult, refusals: &[Class], class: Class,
 }
 
 #[track_caller]
-fn assert_served(record: &LookupRecordResult, refusals: &[Class], case: &str) {
+pub(super) fn assert_served(record: &LookupRecordResult, refusals: &[Class], case: &str) {
     assert_eq!(
         record.status,
         LookupRecordStatus::Success,
@@ -212,28 +192,28 @@ fn cases(literals: &[(&str, Class)]) -> Vec<(String, Class)> {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum VerifiedPath {
+pub(super) enum VerifiedPath {
     Basenames,
     Ens,
     PrimaryName,
 }
 
-const PATHS: [VerifiedPath; 3] = [
+pub(super) const PATHS: [VerifiedPath; 3] = [
     VerifiedPath::Basenames,
     VerifiedPath::Ens,
     VerifiedPath::PrimaryName,
 ];
 
-struct PathOutcome {
-    failed: bool,
-    failure_reason: Option<String>,
-    ccip_read: bool,
-    refusals: Vec<Class>,
+pub(super) struct PathOutcome {
+    pub(super) failed: bool,
+    pub(super) failure_reason: Option<String>,
+    pub(super) ccip_read: bool,
+    pub(super) refusals: Vec<Class>,
 }
 
 /// Runs one read on `path` through an `OffchainLookup` carrying `urls`: Basenames records at the
 /// L1 resolver, ENS verified records and the ENS/60 forward leg at the Universal Resolver.
-async fn read_on(path: VerifiedPath, urls: Vec<String>) -> AnyResult<PathOutcome> {
+pub(super) async fn read_on(path: VerifiedPath, urls: Vec<String>) -> AnyResult<PathOutcome> {
     let sender = match path {
         VerifiedPath::Basenames => BASE_L1_RESOLVER,
         VerifiedPath::Ens | VerifiedPath::PrimaryName => UNIVERSAL_RESOLVER,
@@ -637,16 +617,6 @@ async fn batch_gateway_query_with_one_refused_inner_request_is_refused_whole() -
     Ok(())
 }
 
-// Row 23. A refused connection to an admitted peer stays a whole-request transport failure.
-#[tokio::test]
-async fn connect_refusal_from_an_admitted_peer_is_still_a_transport_failure() -> AnyResult<()> {
-    let fixture = ens_fixture(true).await?;
-    let (error, refusals) = ens_read_error(&fixture, vec![closed_port_url().await?]).await?;
-    assert_eq!(error.kind(), ErrorKind::Transport, "{error}");
-    assert!(refusals.is_empty(), "{refusals:?}");
-    fixture.cleanup().await
-}
-
 // Row 24. Redirects stay unfollowed, so the refused target is never judged or contacted.
 #[tokio::test]
 async fn redirect_to_a_refused_literal_is_an_unsuccessful_status() -> AnyResult<()> {
@@ -673,8 +643,7 @@ async fn redirect_to_a_refused_literal_is_an_unsuccessful_status() -> AnyResult<
 }
 
 // Row 28. Batch results are taken in request order. A transport failure is held back while the
-// rest are read, and a refusal returns at once, so the refusal wins in either order and the
-// record never fails the whole request.
+// rest are read, and a refusal returns at once, so the refusal wins in either order.
 #[tokio::test]
 async fn batch_refusal_outranks_an_inner_transport_failure_in_either_order() -> AnyResult<()> {
     let fixture = ens_fixture(true).await?;
@@ -690,9 +659,9 @@ async fn batch_refusal_outranks_an_inner_transport_failure_in_either_order() -> 
 }
 
 // Row 29. A transport failure on an earlier URL is held back while later URLs are tried, so a
-// refused later URL is served in band rather than as a whole-request failure.
+// refused later URL decides the reason.
 #[tokio::test]
-async fn refusal_after_an_earlier_transport_failure_is_served_in_band() -> AnyResult<()> {
+async fn refusal_after_an_earlier_transport_failure_is_served_as_the_refusal() -> AnyResult<()> {
     let fixture = ens_fixture(true).await?;
     let urls = vec![closed_port_url().await?, "http://10.0.0.1/".to_owned()];
     let (record, refusals) = ens_read(&fixture, urls, None).await?;
