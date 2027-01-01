@@ -338,7 +338,7 @@ fn primary_name_rpc(rpc_urls: &ChainRpcUrls, chain_id: &str) -> Result<JsonRpcHt
             "ENS primary-name RPC provider for {chain_id} is not configured"
         ))
     })?;
-    JsonRpcHttpClient::new_for_rpc_urls(endpoint, rpc_urls).map_err(|error| {
+    JsonRpcHttpClient::new_for_chain(endpoint, chain_id, rpc_urls).map_err(|error| {
         LookupError::configuration(format!(
             "ENS primary-name RPC provider is invalid: {error:#}"
         ))
@@ -436,6 +436,11 @@ async fn eth_call_with_gas(
         Ok(response) => response,
         Err(error) if rpc.is_configured_timeout(&error) => {
             return Err(PrimaryCallError::InBand("resolver_call_failed"));
+        }
+        Err(_) if let Some(refusal) = rpc.chain_refusal() => {
+            return Err(PrimaryCallError::Lookup(LookupError::configuration(
+                refusal,
+            )));
         }
         Err(error) => {
             return Err(PrimaryCallError::Lookup(LookupError::transport(format!(

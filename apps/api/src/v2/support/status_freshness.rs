@@ -215,15 +215,11 @@ impl StatusFreshness {
         for (chain_id, endpoint) in chain_rpc_urls.iter() {
             let chain_id = chain_id.to_owned();
             let endpoint = endpoint.to_owned();
+            let chain_rpc_urls = chain_rpc_urls.clone();
             let timeout = self.config.provider_timeout;
             probes.spawn(async move {
-                let result = tokio::time::timeout(
-                    timeout,
-                    bigname_lookup::fetch_network_head_block_number(&endpoint),
-                )
-                .await
-                .map_err(|_| ())
-                .and_then(|result| result.map_err(|_| ()));
+                let result =
+                    read_network_head(&chain_rpc_urls, &chain_id, &endpoint, timeout).await;
                 (chain_id, result)
             });
         }
@@ -248,12 +244,13 @@ impl StatusFreshness {
                         observed_at: OffsetDateTime::now_utc(),
                     });
                 }
-                Err(()) => {
+                Err(chain_check_error) => {
                     entry.latest_attempt_failed = true;
                     warn!(
                         service = "api",
                         chain_id,
                         probe = "network_head",
+                        chain_check_error,
                         "network-head refresh failed or timed out"
                     );
                 }
@@ -366,6 +363,28 @@ impl StatusFreshness {
             },
         );
     }
+}
+
+/// Reads the head once the endpoint has passed the RPC chain check. An open check has its own
+/// time, one `timeout` for each of its two requests, so that a slow endpoint can still pass it.
+/// The error is the check's message, or `None` when the head read itself failed.
+async fn read_network_head(
+    chain_rpc_urls: &ChainRpcUrls,
+    chain_id: &str,
+    endpoint: &str,
+    timeout: Duration,
+) -> std::result::Result<i64, Option<String>> {
+    tokio::time::timeout(2 * timeout, chain_rpc_urls.ensure_chain_checked(chain_id))
+        .await
+        .map_err(|_| Some("the RPC chain check timed out".to_owned()))?
+        .map_err(|error| Some(error.to_string()))?;
+    tokio::time::timeout(
+        timeout,
+        bigname_lookup::fetch_network_head_block_number(endpoint),
+    )
+    .await
+    .map_err(|_| None)?
+    .map_err(|_| None)
 }
 
 fn empty_comparison(status: NetworkHeadStatus) -> NetworkHeadComparison {

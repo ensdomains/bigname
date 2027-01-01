@@ -1,30 +1,86 @@
 //! The RPC chain check for lookup endpoints: does an endpoint serve the chain it is configured for?
 
-use std::fmt;
+use std::{
+    fmt,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use bigname_domain::vocabulary::ChainId;
 use serde_json::Value;
 
-use crate::rpc::{ChainRpcUrls, JsonRpcHttpClient};
+use crate::rpc::{ChainRpcUrls, JsonRpcHttpClient, is_response_timeout};
 
 /// Why a configured endpoint failed the RPC chain check.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum RpcChainCheckError {
     /// The endpoint answered for another chain, or is not a valid endpoint.
     Refused(String),
     /// The endpoint could not be asked. The text names the failure class, never the URL.
-    Unreachable(String),
+    Unreachable {
+        message: String,
+        response_timeout: bool,
+    },
 }
 
 impl fmt::Display for RpcChainCheckError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Refused(message) | Self::Unreachable(message) => formatter.write_str(message),
+            Self::Refused(message) | Self::Unreachable { message, .. } => {
+                formatter.write_str(message)
+            }
         }
     }
 }
 
 impl std::error::Error for RpcChainCheckError {}
+
+/// The check still open for an endpoint that could not be asked at startup. It repeats before
+/// each lookup until the endpoint passes once.
+#[derive(Debug)]
+pub(crate) struct UnreachedChain {
+    chain: String,
+    expected_chain_id: u64,
+    check_genesis: bool,
+    passed: AtomicBool,
+}
+
+impl UnreachedChain {
+    pub(crate) fn new(chain: &str, expected_chain_id: u64, check_genesis: bool) -> Self {
+        Self {
+            chain: chain.to_owned(),
+            expected_chain_id,
+            check_genesis,
+            passed: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) async fn ensure_checked(
+        &self,
+        client: &JsonRpcHttpClient,
+    ) -> Result<(), RpcChainCheckError> {
+        if self.passed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        verify_chain(
+            client,
+            &self.chain,
+            self.expected_chain_id,
+            self.check_genesis,
+        )
+        .await?;
+        self.passed.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
+impl PartialEq for UnreachedChain {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.chain, self.expected_chain_id, self.check_genesis)
+            == (&other.chain, other.expected_chain_id, other.check_genesis)
+    }
+}
+
+impl Eq for UnreachedChain {}
 
 /// Compares `eth_chainId` of the endpoint configured for `chain` with `expected_chain_id` and,
 /// with `check_genesis`, its block 0 hash with the chain's pinned genesis. A chain with no pinned
@@ -36,15 +92,31 @@ pub async fn verify_chain_rpc_url(
     expected_chain_id: u64,
     check_genesis: bool,
 ) -> Result<(), RpcChainCheckError> {
+    let client = configured_client(rpc_urls, chain)?;
+    verify_chain(&client, chain, expected_chain_id, check_genesis).await
+}
+
+pub(crate) fn configured_client(
+    rpc_urls: &ChainRpcUrls,
+    chain: &str,
+) -> Result<JsonRpcHttpClient, RpcChainCheckError> {
     let endpoint = rpc_urls.url_for(chain).ok_or_else(|| {
         RpcChainCheckError::Refused(format!("chain {chain} has no configured RPC endpoint"))
     })?;
-    let client = JsonRpcHttpClient::new_for_rpc_urls(endpoint, rpc_urls).map_err(|_| {
+    JsonRpcHttpClient::new_for_rpc_urls(endpoint, rpc_urls).map_err(|_| {
         RpcChainCheckError::Refused(format!(
             "the RPC endpoint for chain {chain} is not a valid URL"
         ))
-    })?;
-    let observed_chain_id = read(&client, chain, "eth_chainId", Vec::new())
+    })
+}
+
+async fn verify_chain(
+    client: &JsonRpcHttpClient,
+    chain: &str,
+    expected_chain_id: u64,
+    check_genesis: bool,
+) -> Result<(), RpcChainCheckError> {
+    let observed_chain_id = read(client, chain, "eth_chainId", Vec::new())
         .await?
         .and_then(|value| u64::from_str_radix(value.as_str()?.strip_prefix("0x")?, 16).ok());
     if observed_chain_id != Some(expected_chain_id) {
@@ -58,7 +130,7 @@ pub async fn verify_chain_rpc_url(
         return Ok(());
     }
     let observed_genesis = read(
-        &client,
+        client,
         chain,
         "eth_getBlockByNumber",
         vec![Value::String("0x0".to_owned()), Value::Bool(false)],
@@ -98,21 +170,18 @@ async fn read(
     method: &str,
     params: Vec<Value>,
 ) -> Result<Option<Value>, RpcChainCheckError> {
-    match client.call(method, params).await {
+    match client.call_unchecked(method, params).await {
         Ok(response) => Ok(response.result.ok().filter(|value| !value.is_null())),
         Err(error) => {
-            let class = if error.chain().any(|cause| {
-                cause
-                    .downcast_ref::<reqwest::Error>()
-                    .is_some_and(reqwest::Error::is_timeout)
-            }) {
-                "timed out"
-            } else {
-                "failed"
-            };
-            Err(RpcChainCheckError::Unreachable(format!(
-                "{method} to the RPC endpoint for chain {chain} {class}"
-            )))
+            let timeout = error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<reqwest::Error>())
+                .filter(|error| error.is_timeout());
+            let class = timeout.map_or("failed", |_| "timed out");
+            Err(RpcChainCheckError::Unreachable {
+                message: format!("{method} to the RPC endpoint for chain {chain} {class}"),
+                response_timeout: timeout.is_some_and(is_response_timeout),
+            })
         }
     }
 }
@@ -263,7 +332,7 @@ mod tests {
 
     #[tokio::test]
     async fn dead_endpoints_are_unreachable_without_the_url() {
-        let Err(RpcChainCheckError::Unreachable(message)) =
+        let Err(RpcChainCheckError::Unreachable { message, .. }) =
             check("ethereum-mainnet", "http://127.0.0.1:1/secret-key", false).await
         else {
             panic!("a closed port is unreachable");

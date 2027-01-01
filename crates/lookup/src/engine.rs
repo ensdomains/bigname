@@ -169,13 +169,17 @@ impl LookupEngine {
                     snapshot.entrypoint_chain_id
                 ))
             })?;
-        let rpc =
-            JsonRpcHttpClient::new_for_rpc_urls(endpoint, &self.rpc_urls).map_err(|error| {
-                LookupError::configuration(format!(
-                    "lookup RPC provider for {} is invalid: {error:#}",
-                    snapshot.entrypoint_chain_id
-                ))
-            })?;
+        let rpc = JsonRpcHttpClient::new_for_chain(
+            endpoint,
+            &snapshot.entrypoint_chain_id,
+            &self.rpc_urls,
+        )
+        .map_err(|error| {
+            LookupError::configuration(format!(
+                "lookup RPC provider for {} is invalid: {error:#}",
+                snapshot.entrypoint_chain_id
+            ))
+        })?;
         let context = RecordCallContext {
             dns_name: &snapshot.dns_name,
             node: snapshot.node,
@@ -194,7 +198,11 @@ impl LookupEngine {
             let outcomes = join_all(calls)
                 .await
                 .into_iter()
-                .collect::<Result<Vec<_>>>()?;
+                .collect::<Result<Vec<_>>>()
+                .map_err(|error| {
+                    rpc.chain_refusal()
+                        .map_or(error, LookupError::configuration)
+                })?;
             records.extend(outcomes);
         }
 

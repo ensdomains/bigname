@@ -1,14 +1,23 @@
-use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use alloy_json_rpc::{Id, Request as JsonRpcRequest, RequestPacket};
 use alloy_transport_http::Http;
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::Url;
 use serde_json::Value;
+use tokio::sync::OnceCell;
 use tower::Service;
 
-use crate::json_rpc_envelope::classify_response;
 pub(crate) use crate::json_rpc_envelope::{JsonRpcCallError, JsonRpcCallResult};
+use crate::{
+    RpcChainCheckError,
+    json_rpc_envelope::classify_response,
+    rpc_chain_check::{UnreachedChain, configured_client},
+};
 
 static JSON_RPC_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
 
@@ -71,6 +80,7 @@ impl Eq for ConfiguredRpcHttpClient {}
 pub struct ChainRpcUrls {
     urls: BTreeMap<String, String>,
     configured_http_client: Option<ConfiguredRpcHttpClient>,
+    unreached_chains: BTreeMap<String, Arc<UnreachedChain>>,
 }
 
 impl ChainRpcUrls {
@@ -98,6 +108,7 @@ impl ChainRpcUrls {
         Ok(Self {
             urls,
             configured_http_client: None,
+            unreached_chains: BTreeMap::new(),
         })
     }
 
@@ -124,6 +135,34 @@ impl ChainRpcUrls {
             timeouts,
         });
         Ok(self)
+    }
+
+    /// Holds back lookups on `chain`, whose endpoint could not be asked yet, until it passes the
+    /// RPC chain check. Clones made afterwards share the outcome.
+    #[must_use]
+    pub fn with_unreached_chain(
+        mut self,
+        chain: &str,
+        expected_chain_id: u64,
+        check_genesis: bool,
+    ) -> Self {
+        self.unreached_chains.insert(
+            chain.to_owned(),
+            Arc::new(UnreachedChain::new(chain, expected_chain_id, check_genesis)),
+        );
+        self
+    }
+
+    /// Runs the RPC chain check that is still open for `chain`, if there is one.
+    pub async fn ensure_chain_checked(
+        &self,
+        chain: &str,
+    ) -> std::result::Result<(), RpcChainCheckError> {
+        let Some(unreached) = self.unreached_chains.get(chain) else {
+            return Ok(());
+        };
+        let client = configured_client(self, chain)?;
+        unreached.ensure_checked(&client).await
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -165,6 +204,13 @@ fn parse_quantity_i64(value: &Value) -> Result<i64> {
 pub(crate) struct JsonRpcHttpClient {
     transport: Http<reqwest::Client>,
     has_configured_timeouts: bool,
+    unreached_chain: Option<Arc<UnreachedChain>>,
+    chain_check: OnceCell<std::result::Result<(), RpcChainCheckError>>,
+}
+
+/// The endpoint was reached and did not answer in time.
+pub(crate) fn is_response_timeout(error: &reqwest::Error) -> bool {
+    error.is_timeout() && !error.is_connect()
 }
 
 impl JsonRpcHttpClient {
@@ -176,6 +222,27 @@ impl JsonRpcHttpClient {
         match &rpc_urls.configured_http_client {
             Some(config) => Self::with_client(endpoint, config.client.clone(), true),
             None => Self::new(endpoint),
+        }
+    }
+
+    /// As `new_for_rpc_urls`, but the first request to a chain the startup check could not reach
+    /// runs that check. All requests of this client, which serves one lookup, share the outcome.
+    pub(crate) fn new_for_chain(
+        endpoint: &str,
+        chain: &str,
+        rpc_urls: &ChainRpcUrls,
+    ) -> Result<Self> {
+        Ok(Self {
+            unreached_chain: rpc_urls.unreached_chains.get(chain).cloned(),
+            ..Self::new_for_rpc_urls(endpoint, rpc_urls)?
+        })
+    }
+
+    /// Why this client refused a request, when its endpoint serves another chain.
+    pub(crate) fn chain_refusal(&self) -> Option<&str> {
+        match self.chain_check.get() {
+            Some(Err(RpcChainCheckError::Refused(message))) => Some(message),
+            _ => None,
         }
     }
 
@@ -196,19 +263,41 @@ impl JsonRpcHttpClient {
         Ok(Self {
             transport: Http::with_client(client, endpoint),
             has_configured_timeouts,
+            unreached_chain: None,
+            chain_check: OnceCell::new(),
         })
     }
 
     pub(crate) fn is_configured_timeout(&self, error: &anyhow::Error) -> bool {
         self.has_configured_timeouts
             && error.chain().any(|cause| {
-                cause
-                    .downcast_ref::<reqwest::Error>()
-                    .is_some_and(|error| error.is_timeout() && !error.is_connect())
+                cause.downcast_ref().is_some_and(is_response_timeout)
+                    || matches!(
+                        cause.downcast_ref(),
+                        Some(RpcChainCheckError::Unreachable {
+                            response_timeout: true,
+                            ..
+                        })
+                    )
             })
     }
 
     pub(crate) async fn call(&self, method: &str, params: Vec<Value>) -> Result<JsonRpcCallResult> {
+        if let Some(unreached) = &self.unreached_chain {
+            self.chain_check
+                .get_or_init(|| unreached.ensure_checked(self))
+                .await
+                .clone()?;
+        }
+        self.call_unchecked(method, params).await
+    }
+
+    /// Sends without the chain check, for the check itself.
+    pub(crate) async fn call_unchecked(
+        &self,
+        method: &str,
+        params: Vec<Value>,
+    ) -> Result<JsonRpcCallResult> {
         let request = JsonRpcRequest::new(method.to_owned(), Id::Number(1), params)
             .serialize()
             .context("failed to encode JSON-RPC request")?;

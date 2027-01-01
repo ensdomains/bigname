@@ -62,7 +62,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
     bigname_lookup::install_gateway_refusal_observer(metrics::observe_gateway_destination_refusal);
     state::configure_publication_lag_tolerance_blocks(args.publication_lag_tolerance_blocks)?;
     let chain_rpc_urls = args.effective_lookup_chain_rpc_urls()?;
-    startup_preflight::ensure_rpc_chains(
+    let chain_rpc_urls = startup_preflight::ensure_rpc_chains(
         &chain_rpc_urls,
         args.rpc_chain_check == cli::RpcChainCheck::Full,
     )
