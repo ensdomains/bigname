@@ -2,13 +2,18 @@ groups:
   - name: bigname-phase-runner
     interval: 15s
     rules:
-      # A failed scrape ends the series at once, which would restart the 2 minutes. The last value of
-      # 3 minutes outlasts every gap that is too short for BignamePhaseRunnerDown.
+      # A failed scrape ends the series at once, which would restart the 2 minutes. So while up is 0 the
+      # last value counts. 3 minutes outlast every gap that is too short for BignamePhaseRunnerDown.
+      # A removed target has no up, and an image without the series is scraped with up at 1.
       - alert: BignamePhaseFailed
         expr: |
+          phase_runner_phase_status{job="bigname-phase-runner",status="failed"} == 1
+          or
           last_over_time(
             phase_runner_phase_status{job="bigname-phase-runner",status="failed"}[3m]
           ) == 1
+          and on (job, instance)
+          up{job="bigname-phase-runner"} == 0
         for: 2m
         labels:
           severity: page
@@ -23,6 +28,8 @@ groups:
           max_over_time(
             phase_runner_phase_status{job="bigname-phase-runner",status="failed"}[10m]
           ) == 1
+          and on (job, instance)
+          up{job="bigname-phase-runner"}
           unless on (job, instance, chain, phase)
           ALERTS{alertname="BignamePhaseFailed",alertstate="firing"}
         for: 25m
@@ -34,9 +41,15 @@ groups:
 
       - alert: BignamePhaseRunnerChainRetrying
         expr: |
-          last_over_time(
-            phase_runner_chain_consecutive_retries{job="bigname-phase-runner"}[3m]
-          ) >= 3
+          (
+            phase_runner_chain_consecutive_retries{job="bigname-phase-runner"} >= 3
+            or
+            last_over_time(
+              phase_runner_chain_consecutive_retries{job="bigname-phase-runner"}[3m]
+            ) >= 3
+            and on (job, instance)
+            up{job="bigname-phase-runner"} == 0
+          )
           and
           changes(
             phase_runner_chain_consecutive_retries{job="bigname-phase-runner"}[10m]
