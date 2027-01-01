@@ -2,18 +2,26 @@ groups:
   - name: bigname-phase-runner
     interval: 15s
     rules:
-      # A failed scrape ends the series at once, which would restart the 2 minutes. So while up is 0 the
-      # last value counts. 3 minutes outlast every gap that is too short for BignamePhaseRunnerDown.
-      # A removed target has no up, and an image without the series is scraped with up at 1.
+      # The next three rules need a value that counts now. That is the value of the last scrape. While
+      # scrapes of a target fail, up is 0 and the last value counts for 3 minutes, so a failed scrape
+      # does not restart a timer. 3 minutes outlast every gap too short for BignamePhaseRunnerDown.
+      # present_over_time is for a restarted Prometheus. It leaves what ended meanwhile without an end
+      # mark, and the last value of an ended series or a removed target would count for 5 minutes.
       - alert: BignamePhaseFailed
         expr: |
           phase_runner_phase_status{job="bigname-phase-runner",status="failed"} == 1
+          and
+          present_over_time(
+            phase_runner_phase_status{job="bigname-phase-runner",status="failed"}[1m]
+          )
           or
           last_over_time(
             phase_runner_phase_status{job="bigname-phase-runner",status="failed"}[3m]
           ) == 1
           and on (job, instance)
           up{job="bigname-phase-runner"} == 0
+          and on (job, instance)
+          present_over_time(up{job="bigname-phase-runner"}[1m])
         for: 2m
         labels:
           severity: page
@@ -28,8 +36,22 @@ groups:
           max_over_time(
             phase_runner_phase_status{job="bigname-phase-runner",status="failed"}[10m]
           ) == 1
-          and on (job, instance)
-          up{job="bigname-phase-runner"}
+          and
+          (
+            phase_runner_phase_status{job="bigname-phase-runner",status="failed"}
+            and
+            present_over_time(
+              phase_runner_phase_status{job="bigname-phase-runner",status="failed"}[1m]
+            )
+            or
+            last_over_time(
+              phase_runner_phase_status{job="bigname-phase-runner",status="failed"}[3m]
+            )
+            and on (job, instance)
+            up{job="bigname-phase-runner"} == 0
+            and on (job, instance)
+            present_over_time(up{job="bigname-phase-runner"}[1m])
+          )
           unless on (job, instance, chain, phase)
           ALERTS{alertname="BignamePhaseFailed",alertstate="firing"}
         for: 25m
@@ -43,12 +65,18 @@ groups:
         expr: |
           (
             phase_runner_chain_consecutive_retries{job="bigname-phase-runner"} >= 3
+            and
+            present_over_time(
+              phase_runner_chain_consecutive_retries{job="bigname-phase-runner"}[1m]
+            )
             or
             last_over_time(
               phase_runner_chain_consecutive_retries{job="bigname-phase-runner"}[3m]
             ) >= 3
             and on (job, instance)
             up{job="bigname-phase-runner"} == 0
+            and on (job, instance)
+            present_over_time(up{job="bigname-phase-runner"}[1m])
           )
           and
           changes(

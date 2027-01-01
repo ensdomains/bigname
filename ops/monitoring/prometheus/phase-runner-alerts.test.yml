@@ -269,6 +269,30 @@ tests:
               status: failed
             exp_annotations: *phase_retrying_annotations
 
+  - name: a phase retried without end pages although a scrape fails now and then
+    interval: 15s
+    input_series:
+      # The phase fails once in 9 minutes. A scrape fails about every 6 minutes.
+      - series: 'phase_runner_phase_status{job="bigname-phase-runner",instance="phase-runner:9465",chain="ethereum-mainnet",phase="interpret",status="failed"}'
+        values: '0 1 0x17 stale 0x15 1 0x4 stale 0x21 stale 0x5 1 0x14 stale 0x18 1 0x1 stale 0x6'
+      - series: 'up{job="bigname-phase-runner",instance="phase-runner:9465"}'
+        values: '1x19 0 1x21 0 1x21 0 1x21 0 1x21 0 1x6'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: BignamePhaseRunnerPhaseRetrying
+        exp_alerts: []
+      - eval_time: 25m15s
+        alertname: BignamePhaseRunnerPhaseRetrying
+        exp_alerts:
+          - exp_labels:
+              chain: ethereum-mainnet
+              instance: phase-runner:9465
+              job: bigname-phase-runner
+              phase: interpret
+              severity: page
+              status: failed
+            exp_annotations: *phase_retrying_annotations
+
   - name: a chain retried without end pages although a scrape fails now and then
     interval: 15s
     input_series:
@@ -307,6 +331,71 @@ tests:
         exp_alerts: []
       - eval_time: 3m
         alertname: BignamePhaseFailed
+        exp_alerts: []
+      - eval_time: 26m15s
+        alertname: BignamePhaseRunnerPhaseRetrying
+        exp_alerts: []
+      - eval_time: 28m
+        alertname: BignamePhaseRunnerPhaseRetrying
+        exp_alerts: []
+
+  # A restarted Prometheus does not mark what ended while it was down. Here the samples just stop.
+  - name: what ended while Prometheus restarted does not page
+    interval: 15s
+    input_series:
+      # The target was removed after a scrape that saw the phase fail.
+      - series: 'phase_runner_phase_status{job="bigname-phase-runner",instance="one-shot-redo:9465",chain="ethereum-mainnet",phase="project",status="failed"}'
+        values: '0 1'
+      - series: 'up{job="bigname-phase-runner",instance="one-shot-redo:9465"}'
+        values: '1 1'
+      # The target was removed after a failed scrape.
+      - series: 'phase_runner_phase_status{job="bigname-phase-runner",instance="one-shot-redo:9466",chain="ethereum-mainnet",phase="project",status="failed"}'
+        values: '0 1 stale'
+      - series: 'up{job="bigname-phase-runner",instance="one-shot-redo:9466"}'
+        values: '1 1 0'
+      # The target stays, and it no longer reports the phase or the chain's retries.
+      - series: 'phase_runner_phase_status{job="bigname-phase-runner",instance="phase-runner:9465",chain="ethereum-mainnet",phase="project",status="failed"}'
+        values: '0 1'
+      - series: 'phase_runner_chain_consecutive_retries{job="bigname-phase-runner",instance="phase-runner:9465",chain="ethereum-mainnet"}'
+        values: '0 3 3 4 4 5 5 6 6 7 7 8 8 9 9 10 10 11 11 12 12 13 13 14 14 15 15 16 16 17 17 18 18 19 19 20 20 21 21 22 22 23 23 24 24 25 25 26 26 27 27 28 28'
+      - series: 'up{job="bigname-phase-runner",instance="phase-runner:9465"}'
+        values: '1x120'
+      # The target was removed after a failed scrape in a long run of retries.
+      - series: 'phase_runner_chain_consecutive_retries{job="bigname-phase-runner",instance="phase-runner:9466",chain="ethereum-mainnet"}'
+        values: '0 3 3 4 4 5 5 6 6 7 7 8 8 9 9 10 10 11 11 12 12 13 13 14 14 15 15 16 16 17 17 18 18 19 19 20 20 21 21 22 22 23 23 24 24 25 25 26 26 27 27 28 28 stale'
+      - series: 'up{job="bigname-phase-runner",instance="phase-runner:9466"}'
+        values: '1x52 0'
+    alert_rule_test:
+      - eval_time: 2m15s
+        alertname: BignamePhaseFailed
+        exp_alerts: []
+      - eval_time: 2m30s
+        alertname: BignamePhaseFailed
+        exp_alerts: []
+      - eval_time: 3m30s
+        alertname: BignamePhaseFailed
+        exp_alerts: []
+      - eval_time: 15m15s
+        alertname: BignamePhaseRunnerChainRetrying
+        exp_alerts: []
+      - eval_time: 15m30s
+        alertname: BignamePhaseRunnerChainRetrying
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: BignamePhaseRunnerChainRetrying
+        exp_alerts: []
+
+  - name: a phase that is no longer stored does not page as retrying
+    interval: 15s
+    input_series:
+      # Short failures over 19 minutes, then the next scrape has no such phase.
+      - series: 'phase_runner_phase_status{job="bigname-phase-runner",instance="phase-runner:9465",chain="ethereum-mainnet",phase="project",status="failed"}'
+        values: '0x3 1 0x34 1 0x34 1 stale'
+      - series: 'up{job="bigname-phase-runner",instance="phase-runner:9465"}'
+        values: '1x120'
+    alert_rule_test:
+      - eval_time: 26m
+        alertname: BignamePhaseRunnerPhaseRetrying
         exp_alerts: []
       - eval_time: 26m15s
         alertname: BignamePhaseRunnerPhaseRetrying
