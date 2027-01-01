@@ -65,10 +65,12 @@ class ContractVocabulary(unittest.TestCase):
     def test_a_stale_name_fails_however_it_is_written(self):
         stale = {
             "expires_aftr": (SCRIPT, '"expires_after"', "'expires_aftr'"),
+            "expires_befor": (SCRIPT, '"expires_before"', 'b"expires_befor"'),
             "include_in": (SCRIPT, '"text:url", "include"', '"text:url","include_in"'),
             "token_holder": (WORKLOAD, '("coin_type", coin_type)', '("relation", "token_holder")'),
             "former_registrant": (REFERENCE, "relation=owner", "relation=former_registrant"),
             "evnts": (REFERENCE, "counts.roles, counts.events", "counts.roles,counts.evnts"),
+            "stael": (REFERENCE, "'409', 'stale'", "'409', 'stael'"),
             "detials": (REFERENCE, "values: ['feed', 'detail']", "values: ['feed', 'detials']"),
             "token_lineage": (REFERENCE, "token_lineage_id", "token_lineage"),
         }
@@ -108,7 +110,17 @@ class ContractVocabulary(unittest.TestCase):
     def test_a_script_that_does_not_compile_fails(self):
         with (self.root / SCRIPT).open("a") as script:
             script.write("\ndef broken(:\n")
-        self.assertRegex(self.errors(), rf"{SCRIPT}:\d+: ")
+        self.assertRegex(self.errors(), rf"\A\S+ ERROR: {SCRIPT}:\d+: [^\n]+\n\Z")
+
+    def test_an_exception_that_nothing_uses_fails(self):
+        self.replace(REFERENCE, "<code>former_registrant</code> is now", "It is now")
+        self.replace(SCRIPT, "warm_budget_pass", "status")
+        (self.root / WORKLOAD).unlink()
+        errors = self.errors()
+        self.assertIn(f"warm_budget_pass is listed in this script but not in {SCRIPT}", errors)
+        for file in [REFERENCE, WORKLOAD]:
+            with self.subTest(file):
+                self.assertIn(f"{file} does not have the text that this script lists", errors)
 
 
 if __name__ == "__main__":

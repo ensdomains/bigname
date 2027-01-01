@@ -6,8 +6,8 @@ page or a tool that uses a name no part of the contract has fails here. The chec
 which route a name belongs to, so a name that leaves one route and stays on another passes.
 
 - site/: every snake_case word. In the API reference also every other word in a code tag outside
-  paths and function calls, and the names of the parameters. A term, the first cell of a row and
-  the values of a parameter count where they are names and no sentence. Routes that the contract
+  paths and function calls, and the names of the parameters. A term, a cell of a row and the
+  values of a parameter count where they are names and no sentence. Routes that the contract
   leaves out, such as /healthz, are held against the source of the API.
 - tools/benchmark-gate/: every snake_case word in the strings of its API clients. All of its
   Python has to compile.
@@ -109,11 +109,11 @@ CITATION = re.compile(r"\(upstream: [^)]*\)")
 ROUTE = re.compile(r"(?ms)^\{\n.*?path: '([^']+)'.*?^\},?$")
 # A code tag, or the name of a parameter.
 LABEL = re.compile(r"(?s)<code>(.*?)</code>|\{ name: '([^']+)', in: '")
-# A term, the first cell of a row, or the values or the default of a parameter.
-TERM = re.compile(
-    r"<dt>([^<]*)</dt>|(?:\[|\],)\s*\[\s*'((?:[^'\\]|\\.)*)',\s*['`]"
-    r"|\bvalues: \[([^\]]*)\]|\bdefault: '([^']*)'"
-)
+# A term, or the values or the default of a parameter.
+TERM = re.compile(r"<dt>([^<]*)</dt>|\bvalues: \[([^\]]*)\]|\bdefault: '([^']*)'")
+# The cells of a row that are plain text. A row that holds a list is the menu of the page.
+ROW = re.compile(r"(?:\[|\],)\s*\[((?:\s*'(?:[^'\\]|\\.)*',?)+)(?!,?\s*\[)")
+CELL = re.compile(r"'((?:[^'\\]|\\.)*)'")
 # Two words side by side. The status before an error code is no word.
 PROSE = re.compile(r"[^\d\s,]\s+[\w(]")
 # Notes in a sample, tags, placeholders and entities. Then paths, the names of functions and
@@ -171,24 +171,31 @@ def blank(match):
     return " " * len(match.group())
 
 
+def captured(pattern, text):
+    """What a pattern captures in a text, each with its offset."""
+    matches = pattern.finditer(text)
+    return [(match.start(match.lastindex), match[match.lastindex]) for match in matches]
+
+
 def reference_names(text):
     """The names in the labels of the API reference, each with its offset."""
-    labels = list(LABEL.finditer(text))
-    for label in TERM.finditer(text):
-        if not PROSE.search(NO_NAME.sub(blank, label[label.lastindex])):
-            labels.append(label)
-    for label in labels:
-        for name in NAME.finditer(NO_NAME.sub(blank, label[label.lastindex])):
+    terms = captured(TERM, text)
+    for start, row in captured(ROW, text):
+        terms += [(start + offset, cell) for offset, cell in captured(CELL, row)]
+    labels = captured(LABEL, text)
+    labels += [term for term in terms if not PROSE.search(NO_NAME.sub(blank, term[1]))]
+    for start, label in labels:
+        for name in NAME.finditer(NO_NAME.sub(blank, label)):
             if name.group() not in JSON_WORDS:
-                yield label.start(label.lastindex) + name.start(), name.group()
+                yield start + name.start(), name.group()
 
 
 def strings(path, text):
     """The strings of an API client, each with the line it starts on."""
     if path.suffix == ".py":
         for node in ast.walk(ast.parse(text)):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                yield node.lineno, node.value
+            if isinstance(node, ast.Constant):
+                yield node.lineno, str(node.value)
     else:
         for token in RUST_TOKEN.finditer(text):
             yield line_of(text, token.start()), token[1] or ""
@@ -204,13 +211,11 @@ def main(root):
     known = contract_names(contract, set()) | served
     api_code = rust_code(root, API_SOURCE)
     api_words = set(re.findall(r"\w+", api_code))
-    problems, used, broken = [], set(), set()
+    problems, used, broken, texts = [], set(), set(), {}
 
     def read(file):
-        text = (root / file).read_text()
+        text = texts[file] = (root / file).read_text()
         for part in EXPLAINED.get(file, []):
-            if part not in text:
-                problems.append(f"{file} does not have the text that this script lists: {part}")
             text = text.replace(part, " " * len(part))
         return text
 
@@ -250,10 +255,16 @@ def main(root):
     quoted = {literal[2] for literal in re.finditer(r"""(["'])(\w+)\1""", code)}
     used_names = {name for _, name in used}
     unfounded = [(name, "not in the source") for name in served - quoted]
-    unfounded += [(name, "used nowhere") for name in served - used_names]
-    for file, words in OWN.items():
-        own = {(file, name) for name in words.split()}
-        unfounded += [(name, f"not in {file}") for _, name in own - used]
+    # A client that does not compile was not read, so a word that only it uses looks unused.
+    if not broken:
+        unfounded += [(name, "used nowhere") for name in served - used_names]
+        for file, words in OWN.items():
+            own = {(file, name) for name in words.split()}
+            unfounded += [(name, f"not in {file}") for _, name in own - used]
+    for file, parts in EXPLAINED.items():
+        for part in parts:
+            if part not in texts.get(file, ""):
+                problems.append(f"{file} does not have the text that this script lists: {part}")
     for name, reason in sorted(unfounded):
         problems.append(f"{name} is listed in this script but {reason}")
     for problem in dict.fromkeys(problems):
