@@ -1,4 +1,6 @@
-//! The options of the pool the API serves reads from.
+//! The options of the pool the API serves reads from. The phase runner's pool shares the acquire
+//! check ([`end_transactions_left_open`]): an attempt dropped when its advisory-lock connection is
+//! lost leaves the same transaction behind.
 //!
 //! sqlx counts the transactions it began on a connection, and raises that count only when the
 //! server's reply to `BEGIN` arrives. A request whose future is dropped while that reply is in
@@ -55,7 +57,7 @@ const IN_TRANSACTION_BLOCK: &str = "SELECT statement_timestamp() <> transaction_
 
 /// What is logged when a transaction left open is rolled back, by the acquire check or the pin.
 pub(crate) const ROLLED_BACK_LEFT_OPEN: &str =
-    "rolled back a transaction left open on a pooled read connection";
+    "rolled back a transaction left open on a pooled connection";
 
 /// How long past the request deadline a session may sit idle inside a transaction.
 pub const IDLE_IN_TRANSACTION_MARGIN_MS: u64 = 5_000;
@@ -69,8 +71,12 @@ pub const MAX_REQUEST_DEADLINE_MS: u64 = i32::MAX as u64 - IDLE_IN_TRANSACTION_M
 const IDLE_IN_TRANSACTION_SESSION_TIMEOUT: &str = "25P03";
 
 pub(crate) fn serving_pool_options(max_connections: u32) -> PgPoolOptions {
-    PgPoolOptions::new()
-        .max_connections(max_connections)
+    end_transactions_left_open(PgPoolOptions::new().max_connections(max_connections))
+}
+
+/// Makes a pool end a transaction an earlier holder left open before it hands the connection out.
+pub fn end_transactions_left_open(options: PgPoolOptions) -> PgPoolOptions {
+    options
         // The check is one round trip that a dead connection fails as well, so it takes the place
         // of the empty ping sqlx would otherwise send first. A failed check closes the connection
         // and the acquire opens a new one.
@@ -90,7 +96,7 @@ pub(crate) fn idle_in_transaction_setting(request_deadline: Duration) -> (&'stat
     )
 }
 
-/// Ends a transaction an earlier request left open, before the connection is handed out. sqlx
+/// Ends a transaction an earlier holder left open, before the connection is handed out. sqlx
 /// exposes the server's transaction status only through its own count, which is what the leak
 /// leaves wrong, so the server is asked. A `&str` statement goes out as a simple query.
 ///
@@ -125,18 +131,18 @@ fn ended_by_server(error: sqlx::Error) -> Result<bool, sqlx::Error> {
             tracing::warn!(
                 sqlstate = %IDLE_IN_TRANSACTION_SESSION_TIMEOUT,
                 %error,
-                "closed a pooled read connection the server ended because a transaction was \
+                "closed a pooled connection the server ended because a transaction was \
                  left open on it"
             );
             Ok(false)
         }
         // admin_shutdown and crash_shutdown.
         Some("57P01" | "57P02") => {
-            tracing::info!(%error, "closed a pooled read connection the server ended");
+            tracing::info!(%error, "closed a pooled connection the server ended");
             Ok(false)
         }
         None if matches!(error, sqlx::Error::Io(_)) => {
-            tracing::info!(%error, "closed a pooled read connection the server ended");
+            tracing::info!(%error, "closed a pooled connection the server ended");
             Ok(false)
         }
         _ => Err(error),
