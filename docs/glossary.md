@@ -1949,6 +1949,16 @@ transaction, fencing lineage changes between the input snapshot, any bounded
 state-cache reload, and the final write even if the same block hashes become
 readable again.
 
+## Live round
+
+one pass of the phase runner's loop at the chain head: a Live phase that
+completes, then the work that follows it, which is Interpret and Project up to
+the new head and any redo that is due. The runner repeats it for as long as it
+follows the head. A completed round is what returns
+`phase_runner_chain_consecutive_retries` to 0
+([monitoring](runbooks/pipeline-monitoring.md)). Batches that complete before
+the first Live phase of an attempt are not part of a round.
+
 ## State facet
 
 the part of an interpreter state key that groups normalized

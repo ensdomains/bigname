@@ -22,6 +22,7 @@ pub struct RunnerMetricsFeed {
     configured_chains: Arc<Mutex<BTreeSet<String>>>,
     project_writes: super::project_writes::PendingProjectWrites,
     rpc_chains: super::rpc_chain::RpcChainStates,
+    chain_retries: super::chain_retries::ChainRetryCounts,
     ingest_rpc: bigname_ingest::RpcCounters,
     interpret_skips: super::interpret_skips::InconsistentLogSkipTotals,
     interpret_refusals: super::interpret_refusals::ActivationRefusalTotals,
@@ -45,6 +46,7 @@ impl RunnerMetricsFeed {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(chain.to_owned());
+        self.chain_retries.seed(chain);
     }
 
     /// Records what the owned key family loop after a Project batch did, and wakes the metrics
@@ -83,6 +85,19 @@ impl RunnerMetricsFeed {
 
     pub(super) fn rpc_chains(&self) -> &super::rpc_chain::RpcChainStates {
         &self.rpc_chains
+    }
+
+    pub(crate) fn chain_retried(&self, chain: &str) {
+        self.chain_retries.increment(chain);
+    }
+
+    /// The chain completed a Live round or stopped, so a later retry starts a new sequence.
+    pub(crate) fn chain_retries_ended(&self, chain: &str) {
+        self.chain_retries.reset(chain);
+    }
+
+    pub(super) fn chain_retries(&self) -> &super::chain_retries::ChainRetryCounts {
+        &self.chain_retries
     }
 
     /// The totals an ingest engine counts its JSON-RPC traffic into, for
@@ -142,6 +157,7 @@ impl super::PipelineMetrics {
     pub(super) fn apply_feed(&self, feed: &RunnerMetricsFeed) {
         self.project_writes.apply(feed.take_project_writes());
         self.rpc_chains.apply(feed.rpc_chains());
+        self.chain_retries.apply(feed.chain_retries());
         self.ingest_rpc.apply(feed.ingest_rpc_counters().snapshot());
         self.interpret_skips.apply(feed.interpret_skip_totals());
         self.interpret_refusals

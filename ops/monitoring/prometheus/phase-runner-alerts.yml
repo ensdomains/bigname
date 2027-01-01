@@ -2,13 +2,92 @@ groups:
   - name: bigname-phase-runner
     interval: 15s
     rules:
+      # The next three rules need a value that counts now. That is the value of the last scrape. While
+      # scrapes of a target fail, up is 0 and the last value counts for 3 minutes, so a failed scrape
+      # does not restart a timer. 3 minutes outlast every gap too short for BignamePhaseRunnerDown.
+      # present_over_time is for a restarted Prometheus. It leaves what ended meanwhile without an end
+      # mark, and the last value of an ended series or a removed target would count for 5 minutes.
       - alert: BignamePhaseFailed
-        expr: phase_runner_phase_status{job="bigname-phase-runner",status="failed"} == 1
+        expr: |
+          phase_runner_phase_status{job="bigname-phase-runner",status="failed"} == 1
+          and
+          present_over_time(
+            phase_runner_phase_status{job="bigname-phase-runner",status="failed"}[1m]
+          )
+          or
+          last_over_time(
+            phase_runner_phase_status{job="bigname-phase-runner",status="failed"}[3m]
+          ) == 1
+          and on (job, instance)
+          up{job="bigname-phase-runner"} == 0
+          and on (job, instance)
+          present_over_time(up{job="bigname-phase-runner"}[1m])
+        for: 2m
         labels:
           severity: page
         annotations:
-          threshold: "A phase reports status=failed on one evaluation."
+          threshold: "A phase reports status=failed continuously for 2 minutes."
           meaning: "The named chain phase stored an error; it may be retrying or may have stopped."
+
+      # A retried phase reports running in between, which restarts the 2 minutes above.
+      # Two failures of under 2 minutes each keep this true for at most 24 minutes.
+      - alert: BignamePhaseRunnerPhaseRetrying
+        expr: |
+          max_over_time(
+            phase_runner_phase_status{job="bigname-phase-runner",status="failed"}[10m]
+          ) == 1
+          and
+          (
+            phase_runner_phase_status{job="bigname-phase-runner",status="failed"}
+            and
+            present_over_time(
+              phase_runner_phase_status{job="bigname-phase-runner",status="failed"}[1m]
+            )
+            or
+            last_over_time(
+              phase_runner_phase_status{job="bigname-phase-runner",status="failed"}[3m]
+            )
+            and on (job, instance)
+            up{job="bigname-phase-runner"} == 0
+            and on (job, instance)
+            present_over_time(up{job="bigname-phase-runner"}[1m])
+          )
+          unless on (job, instance, chain, phase)
+          ALERTS{alertname="BignamePhaseFailed",alertstate="firing"}
+        for: 25m
+        labels:
+          severity: page
+        annotations:
+          threshold: "A phase reports status=failed at least once in every 10-minute window for 25 minutes, and BignamePhaseFailed does not fire for it."
+          meaning: "The named chain phase keeps failing with a retryable error and is retried without limit. The runner's warnings name the error."
+
+      - alert: BignamePhaseRunnerChainRetrying
+        expr: |
+          (
+            phase_runner_chain_consecutive_retries{job="bigname-phase-runner"} >= 3
+            and
+            present_over_time(
+              phase_runner_chain_consecutive_retries{job="bigname-phase-runner"}[1m]
+            )
+            or
+            last_over_time(
+              phase_runner_chain_consecutive_retries{job="bigname-phase-runner"}[3m]
+            ) >= 3
+            and on (job, instance)
+            up{job="bigname-phase-runner"} == 0
+            and on (job, instance)
+            present_over_time(up{job="bigname-phase-runner"}[1m])
+          )
+          and
+          changes(
+            phase_runner_chain_consecutive_retries{job="bigname-phase-runner"}[10m]
+          ) > 0
+        for: 15m
+        labels:
+          severity: page
+        annotations:
+          threshold: "The runner has run the chain again at least 3 times in a row, and at least once in every 10-minute window, for 15 minutes."
+          meaning: "The named chain keeps failing with a retryable error outside a phase's own retry and is retried without limit. The runner's warnings name the error."
 
       - alert: BignamePhaseRunnerRpcChainMismatch
         expr: |
