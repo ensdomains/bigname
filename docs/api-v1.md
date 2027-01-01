@@ -231,15 +231,24 @@ log states has no operator rows.
 
 All permission rows of an ENSv2 registration end at its entry's own expiry:
 the direct, operator and root-holder rows, and the `restrictions` block with
-them. The expiry of an ancestor ends none of them. The registry contract checks
-only the entry's own expiry, so the owner, the operators and the root holders of
-a child whose ancestor expired first can still act. A `registration_id` read
-lists all of their rows. An `address` read lists the direct rows and the rows of
-the token owner's operators. It lists a role held on the registry's root as a
-row of the root resource, never of the child. The name itself is released, so a
-`name` read selects no registration until the ancestor is renewed.
+them. The registry contract checks only the entry's own expiry, so the owner,
+the operators and the root holders of a child whose ancestor expired first can
+still act. A `registration_id` read lists all of their rows. An `address` read
+lists the direct rows and the rows of the token owner's operators. It lists a
+role held on the registry's root as a row of the root resource, never of the
+child. The name itself is released, so a `name` read selects no registration
+until the ancestor is renewed.
 (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L669-L680 @ ens_v2_sepolia_20261207@2d1a5f27)
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L350-L352 @ ens_v2_sepolia_20261001@07e55a05)
+
+One kind of row also ends when an ancestor expires. A `WrapperRegistry` gives
+root roles to its parent name's owner and to that owner's operators. It asks the
+parent registry for the owner, and an expired entry has none. When the parent
+name's own entry expires, these accounts lose those roles on every child, and
+the rows for those roles end. A root role granted to one of them directly is
+listed again. The expiry of a name further up changes none of this.
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/WrapperRegistry.sol:L240-L254 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L352-L354 @ ens_v2_sepolia_20261207@2d1a5f27)
 
 A read bound to one ENSv2 registration by `name` or `registration_id` also
 lists the holders of the registry's

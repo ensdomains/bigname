@@ -4,6 +4,9 @@ const CAROL: &str = "0x00000000000000000000000000000000000000f1";
 const LEAF: &str = "leaf.holder.garden.eth";
 /// garden.eth expires here. Every registry below it is unchanged by that.
 const GARDEN_EXPIRY: i64 = 10;
+/// holder.garden.eth is the parent entry of the leaf's WrapperRegistry. It expires here in its test.
+const HOLDER_EXPIRY: i64 = 10;
+const LATER: i64 = 100;
 const LEAF_EXPIRY: i64 = 15;
 const LEAF_RENEWED_EXPIRY: i64 = 18;
 
@@ -14,8 +17,8 @@ fn seconds(offset: i64) -> u64 {
 /// garden.eth > holder.garden.eth > leaf.holder.garden.eth, each in its own registry. Bob owns
 /// the leaf with two token roles and approved Carol on its registry; Alice owns the parent entry
 /// a WrapperRegistry gives its root roles to, and approved an operator there.
-fn nested_logs() -> Logs {
-    let mut logs = manual_logs(U256::ZERO, seconds(100));
+fn nested_logs(garden_expiry: i64, holder_expiry: i64) -> Logs {
+    let mut logs = manual_logs(U256::ZERO, seconds(holder_expiry));
     let mount = |registry: &str, label: &str, child: &str| {
         (
             registry.to_owned(),
@@ -35,7 +38,7 @@ fn nested_logs() -> Logs {
             ETH,
             "garden",
             ADMIN,
-            seconds(GARDEN_EXPIRY),
+            seconds(garden_expiry),
             U256::ZERO,
         )
         .push(0, &garden_registry, garden)
@@ -49,10 +52,7 @@ fn nested_logs() -> Logs {
             seconds(LEAF_EXPIRY),
             bit(24) | bit(152) | bit(156),
         )
-        .approve(4, WRAPPER, BOB, CAROL, true)
-        .renew(13, WRAPPER, "leaf", seconds(LEAF_RENEWED_EXPIRY))
-        .renew(20, ETH, "garden", seconds(100))
-        .renew(22, WRAPPER, "leaf", seconds(100));
+        .approve(4, WRAPPER, BOB, CAROL, true);
     logs
 }
 
@@ -85,6 +85,11 @@ fn grants(page: &Value) -> Vec<[Value; 4]> {
         .collect()
 }
 
+fn sorted(mut rows: Vec<[Value; 4]>) -> Vec<[Value; 4]> {
+    rows.sort_by_key(|row| format!("{row:?}"));
+    rows
+}
+
 fn of_registration(page: &Value, registration: Uuid) -> usize {
     page["data"]
         .as_array()
@@ -100,7 +105,13 @@ fn of_registration(page: &Value, registration: Uuid) -> usize {
 /// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L634-L648 @ ens_v2_sepolia_20261207@2d1a5f27)
 #[tokio::test]
 async fn a_live_registration_keeps_its_permissions_when_an_ancestor_expires() -> Result<()> {
-    let database = setup(&nested_logs()).await?;
+    let mut logs = nested_logs(GARDEN_EXPIRY, LATER);
+    // A renewal needs the renew role on the registry's root. Alice has it through the parent entry.
+    // (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L243-L261 @ ens_v2_sepolia_20261207@2d1a5f27)
+    logs.renew_by(13, WRAPPER, "leaf", ALICE, seconds(LEAF_RENEWED_EXPIRY))
+        .renew(20, ETH, "garden", seconds(LATER))
+        .renew_by(22, WRAPPER, "leaf", ALICE, seconds(LATER));
+    let database = setup(&logs).await?;
     interpret(&database, false, false).await?;
 
     publish(&database, GARDEN_EXPIRY - 1).await?;
@@ -170,5 +181,43 @@ async fn a_live_registration_keeps_its_permissions_when_an_ancestor_expires() ->
         let page = payload(&database, uri).await?;
         assert_eq!(grants(&page), grants(&before), "{uri}: {page:#}");
     }
+    database.cleanup().await
+}
+
+/// A WrapperRegistry asks its parent entry for the owner, and an expired entry has none. Alice and
+/// her operator then hold only the root roles granted to them, until the entry is renewed.
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/WrapperRegistry.sol:L240-L254 @ ens_v2_sepolia_20261207@2d1a5f27)
+/// (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L352-L354 @ ens_v2_sepolia_20261207@2d1a5f27)
+#[tokio::test]
+async fn an_expired_parent_entry_ends_only_the_roles_it_hands_down() -> Result<()> {
+    let mut logs = nested_logs(LATER, HOLDER_EXPIRY);
+    logs.renew(12, PARENT, LABEL, seconds(LATER));
+    let database = setup(&logs).await?;
+    interpret(&database, false, false).await?;
+
+    publish(&database, HOLDER_EXPIRY - 1).await?;
+    let leaf = resource(&database, WRAPPER, "leaf").await?;
+    let uri = format!("/v1/permissions?registration_id={leaf}");
+    let before = grants(&payload(&database, &uri).await?);
+    for account in [BOB, CAROL] {
+        assert!(before.iter().any(|row| row[0] == json!(account)), "{account}: {before:#?}");
+    }
+    let inherited = [
+        [json!(ALICE), json!("holder"), json!("root"), expected_powers()],
+        [json!(OPERATOR), json!("operator"), json!("account"), expected_powers()],
+    ];
+    assert!(inherited.iter().all(|row| before.contains(row)), "{before:#?}");
+
+    let mut expected = before.clone();
+    expected.retain(|row| !inherited.contains(row));
+    for (account, power) in [(ALICE, "set_subregistry"), (OPERATOR, "set_resolver")] {
+        expected.push([json!(account), Value::Null, json!("root"), json!([power])]);
+    }
+    publish(&database, HOLDER_EXPIRY).await?;
+    let served = grants(&payload(&database, &uri).await?);
+    assert_eq!(sorted(served), sorted(expected));
+
+    publish(&database, 12).await?;
+    assert_eq!(grants(&payload(&database, &uri).await?), before);
     database.cleanup().await
 }

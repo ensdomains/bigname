@@ -317,13 +317,23 @@ impl Logs {
         )
     }
     fn renew(&mut self, offset: i64, registry: &str, label: &str, expiry: u64) -> &mut Self {
+        self.renew_by(offset, registry, label, ADMIN, expiry)
+    }
+    fn renew_by(
+        &mut self,
+        offset: i64,
+        registry: &str,
+        label: &str,
+        sender: &str,
+        expiry: u64,
+    ) -> &mut Self {
         self.push(
             offset,
             registry,
             ExpiryUpdated {
                 tokenId: id(label),
                 newExpiry: expiry,
-                sender: address(ADMIN),
+                sender: address(sender),
             }
             .encode_log_data(),
         )

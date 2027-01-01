@@ -1104,8 +1104,10 @@ an ancestor's. The permission reader tells them apart by the registry entry. It
 drops the rows of a released registration unless its resource is the current
 one of a `registered` entry whose `expiry` is after the publication's block
 time. A child whose ancestor expired therefore keeps its rows while its own
-entry is live in the registry.
+entry is live in the registry. Only the rows that a `WrapperRegistry` derives
+from its parent entry need that entry to be `registered` and unexpired too.
 (upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/PermissionedRegistry.sol:L669-L680 @ ens_v2_sepolia_20261207@2d1a5f27)
+(upstream: .refs/ens_v2_sepolia_20261207/contracts/src/registry/WrapperRegistry.sol:L240-L254 @ ens_v2_sepolia_20261207@2d1a5f27)
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L622-L636 @ ens_v2_sepolia_20261001@07e55a05)
 (upstream: .refs/ens_v2_sepolia_20261001/contracts/src/registry/PermissionedRegistry.sol:L350-L352 @ ens_v2_sepolia_20261001@07e55a05)
 A read bound to one ENSv2 registry token resource also serves the registry's

@@ -3306,9 +3306,12 @@ introduces it rebuilds Project from full history before serving the option; see
   from the first publication whose block time reaches the entry's own expiry;
   a renewal brings it back. An account that also holds a role of its own has
   both rows. The direct, operator and root-holder rows of a registration all
-  end at its entry's own expiry, not at an ancestor's. When only an ancestor
-  of the name expired, a read by `registration_id` still lists all of them,
-  because the registry contract still honours those roles. A read by `address`
+  end at its entry's own expiry. When only an ancestor of the name expired, a
+  read by `registration_id` still lists them, because the registry contract
+  still honours those roles. The exception is a root role that a
+  `WrapperRegistry` gives to its parent name's owner and that owner's
+  operators: it also ends when the parent name's own entry expires, as
+  [permission semantics](api-v1.md) describes. A read by `address`
   still lists the direct and operator rows, and it lists a role held on the
   registry's root only as a row of the root resource. A read by `name` selects
   no registration then, because the name no longer resolves to one.
