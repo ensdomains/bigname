@@ -99,18 +99,20 @@ impl Phase for InterpretPhase {
         })
     }
 
-    /// Interpret refreshes the planner statistics of `normalized_events` here, between
-    /// batches. A failed refresh is logged by the engine and never fails the phase run.
+    /// Between batches Interpret flushes the pending list a redo's lookups would read, and
+    /// refreshes the planner statistics of `normalized_events`. The engine logs a failure of
+    /// either, which never fails the phase run.
     fn after_progress_recorded(&self, chain_id: &str) -> AfterProgressFuture<'_> {
         let chain_id = chain_id.to_owned();
         Box::pin(async move {
+            self.engine.flush_pending_list(&chain_id).await;
             self.engine.refresh_statistics(&chain_id).await;
             Ok(AfterProgress::Done)
         })
     }
 
     fn has_after_progress_work(&self, chain_id: &str) -> bool {
-        self.engine.statistics_refresh_due(chain_id)
+        self.engine.pending_list_flush_due(chain_id) || self.engine.statistics_refresh_due(chain_id)
     }
 }
 

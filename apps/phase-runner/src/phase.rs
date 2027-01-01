@@ -257,12 +257,12 @@ pub trait Phase: Send + Sync {
     }
 
     /// Work that follows a batch once its progress is recorded, in transactions of its own; Project
-    /// applies the owned key families here, one family run per call, and Interpret refreshes the
-    /// planner statistics of `normalized_events`. The runner calls again while
-    /// it returns `More`, probing the lock, recording the phase heartbeat and passing the capacity
-    /// guard before every call. An error fails the phase run, keeping the batch. A wrapper around
-    /// a phase that overrides this, such as `ProjectPhase`, must forward both this and
-    /// `has_after_progress_work`, or the follow-up work silently never runs.
+    /// applies the owned key families here, one family run per call, and Interpret flushes an
+    /// index's pending list and refreshes the planner statistics of `normalized_events`. The
+    /// runner calls again while it returns `More`, probing the lock, recording the phase heartbeat
+    /// and passing the capacity guard before every call. An error fails the phase run, keeping the
+    /// batch. A wrapper around a phase that overrides this, such as `ProjectPhase`, must forward
+    /// both this and `has_after_progress_work`, or the follow-up work silently never runs.
     fn after_progress_recorded(&self, _chain_id: &str) -> AfterProgressFuture<'_> {
         Box::pin(async { Ok(AfterProgress::Done) })
     }
