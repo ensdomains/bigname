@@ -8267,3 +8267,18 @@ connecting or closed the connection early. The other requested records were lost
 - It adds no schema-migration, index, table, manifest or setting. The manifest-authority
   fingerprint and the compiled watch plan are unchanged, so stamp no Ingest redo.
 - The change ships as an API image swap.
+
+## A gateway that fails inside a batched query is named as the cause
+
+The Universal Resolver can bundle its gateway queries, and the API then sends them itself. Before
+this build, a gateway that answered such a query with an error, such as a 503, gave the record
+`failure_reason=resolver_call_reverted`, as if the name's resolver contract had reverted.
+
+- Such a record is now `failed` with `failure_reason=ccip_read_failed`, as it already was for a
+  query that is not bundled ([failed batch entry](execution.md#ccip-read-gateway-transport)).
+- A revert of the contract itself keeps `resolver_call_reverted`.
+- A client or a dashboard that counts `resolver_call_reverted` sees fewer of them.
+- Neither content hash rotates and no redo is needed. The changed files of the lookup crate are
+  inputs of neither.
+- It adds no schema-migration, index, table, manifest or setting.
+- The change ships as an API image swap.

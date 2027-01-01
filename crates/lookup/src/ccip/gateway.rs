@@ -1,7 +1,7 @@
 use std::{sync::LazyLock, time::Duration};
 
 use alloy_primitives::Bytes;
-use alloy_sol_types::{SolCall, SolError, SolValue, sol};
+use alloy_sol_types::{Revert, SolCall, SolError, SolValue, abi::AbiDecoderConfig, sol};
 use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, stream};
 use reqwest::StatusCode;
@@ -25,6 +25,8 @@ const MAX_GATEWAY_URLS: usize = 4;
 /// responses share the single-answer byte cap below.
 const MAX_BATCH_GATEWAY_REQUESTS: usize = 8;
 const MAX_BATCH_GATEWAY_CONCURRENCY: usize = 4;
+/// How many batch queries, one inside the other, are read for failed entries.
+const MAX_BATCH_DEPTH: usize = 4;
 #[cfg(not(test))]
 const GATEWAY_CONNECT_TIMEOUT: Duration = Duration::from_millis(1000);
 #[cfg(test)]
@@ -60,6 +62,8 @@ mod contracts {
             string[] urls;
             bytes data;
         }
+
+        error HttpError(uint16 status, string message);
 
         function query(Request[] requests) external view returns (
             bool[] failures,
@@ -134,8 +138,7 @@ async fn fetch_batch(requests: Vec<BatchRequest>) -> Result<Vec<u8>> {
                 Ok(()) => continue,
                 Err(error) => {
                     failures.push(true);
-                    alloy_sol_types::Revert::from(format!("CCIP gateway request failed: {error}"))
-                        .abi_encode()
+                    failed_entry(&error)
                 }
             },
         };
@@ -155,6 +158,47 @@ async fn fetch_batch(requests: Vec<BatchRequest>) -> Result<Vec<u8>> {
         .map(|response| Bytes::copy_from_slice(response))
         .collect::<Vec<_>>();
     Ok((failures, responses).abi_encode_params())
+}
+
+/// A failed entry in the form the [protocol](https://docs.ens.domains/ensip/21/) asks for:
+/// `HttpError` for an unsuccessful status
+/// (upstream: .refs/ens_v1/contracts/ccipRead/IBatchGateway.sol:L8-L10 @ ens_v1@91c966f), and
+/// `Error(string)` for any other failure, such as an undecodable body.
+fn failed_entry(error: &anyhow::Error) -> Vec<u8> {
+    let message = format!("CCIP gateway request failed: {error}");
+    match error.downcast_ref::<GatewayStatusError>() {
+        Some(error) => contracts::HttpError {
+            status: error.status.as_u16(),
+            message,
+        }
+        .abi_encode(),
+        None => Revert::from(message).abi_encode(),
+    }
+}
+
+/// The entries of failed requests in a batch gateway's `answer` to `query`, whether this client
+/// or a remote gateway made the answer. A request can be a batch query of its own, and its answer
+/// is read the same way. Any other query has none.
+pub(super) fn failed_entries(query: &[u8], answer: &[u8]) -> Vec<Bytes> {
+    failed_entries_within(MAX_BATCH_DEPTH, query, answer).unwrap_or_default()
+}
+
+fn failed_entries_within(depth: usize, query: &[u8], answer: &[u8]) -> Option<Vec<Bytes>> {
+    let depth = depth.checked_sub(1)?;
+    let strict = AbiDecoderConfig::new().strict(true);
+    let query = contracts::queryCall::abi_decode_with_config(query, strict).ok()?;
+    let (failures, responses) =
+        <(Vec<bool>, Vec<Bytes>)>::abi_decode_params_with_config(answer, strict).ok()?;
+    let entries = query.requests.iter().zip(failures).zip(responses).flat_map(
+        |((request, failed), response)| {
+            if failed {
+                vec![response]
+            } else {
+                failed_entries_within(depth, &request.data, &response).unwrap_or_default()
+            }
+        },
+    );
+    Some(entries.collect())
 }
 
 #[cfg(test)]
@@ -353,6 +397,24 @@ impl std::error::Error for GatewayStatusError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_entries_are_read_to_the_batch_depth() {
+        let sender = alloy_primitives::Address::ZERO;
+        let entry = Bytes::from_static(&[0xca, 0xfe]);
+        let mut query = encode_batch_query_for_test(vec![(sender, Vec::new(), vec![0x00])]);
+        let mut answer = (vec![true], vec![entry.clone()]).abi_encode_params();
+        for depth in 1..=5 {
+            let expected = if depth <= 4 {
+                vec![entry.clone()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(failed_entries(&query, &answer), expected, "{depth} deep");
+            query = encode_batch_query_for_test(vec![(sender, Vec::new(), query)]);
+            answer = (vec![false], vec![Bytes::from(answer)]).abi_encode_params();
+        }
+    }
 
     #[test]
     fn only_http_schemes_reach_the_gateway_client() {

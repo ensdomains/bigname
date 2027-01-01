@@ -2880,9 +2880,12 @@ Rules:
   `failure_reason=ccip_read_failed` before the callback. So does a timeout, a
   connect, DNS or TLS failure or a connection closed early on any URL tried,
   even when the other inner requests answered. Status and body failures alone
-  go back to the contract as a failed batch entry, and the callback's revert
-  answers `failure_reason=resolver_call_reverted` in band instead. An
-  `OffchainLookup` from any sender but the
+  go back to the contract as a failed batch entry. When the callback reverts with
+  that entry, the record fails in band with `failure_reason=ccip_read_failed` too.
+  A callback that reverts with an error of the contract's own has the outcome that
+  error has in a call without a gateway, usually
+  `failure_reason=resolver_call_reverted` in band. An `OffchainLookup` from any
+  sender but the
   called contract and a callback still reverting with `OffchainLookup` after
   four steps fail the record in band with `failure_reason=ccip_read_failed` on
   either path. A gateway URL whose host is a literal address, or resolves to any
