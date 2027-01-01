@@ -2843,19 +2843,22 @@ Rules:
   - a refused connection, a DNS or TLS failure, or a connection closed early
   - a connect or response timeout, and the shared CCIP-Read gateway budget
     running out
-  - a `4xx`, a redirect, another non-`2xx` status, or an undecodable body
+  - a `4xx`, a redirect, another non-`2xx` status, or a body that is too long or
+    cannot be decoded
 
-  A `4xx` fails the record at once. After any other of these the next URL is
-  tried, and an answer from it serves the record. A provider failure at the
+  A `4xx` or a spent budget fails the record at once. After any other of these
+  the next URL is tried, up to the fourth, and an answer from it serves the
+  record. A provider failure at the
   callback that follows the gateway keeps the provider's split: a configured
   response timeout is `failure_reason=resolver_call_failed` in band, and a
   connect-phase timeout or other transport failure is a whole-request
   `500 internal_error`. When the Universal Resolver batches its gateway queries
   locally (`x-batch-gateway:true`), each inner request follows its own URL list
-  the same way. When none of its URLs answers, the failures decide. A timeout, a
-  connect, DNS or TLS failure or a connection closed early on any URL tried
-  fails the record with `failure_reason=ccip_read_failed` before the callback,
-  even when the other inner requests answered. Status and decode failures alone
+  the same way, and all of them share the budget. When none of its URLs answers,
+  the failures decide. A spent budget fails the record with
+  `failure_reason=ccip_read_failed` before the callback. So does a timeout, a
+  connect, DNS or TLS failure or a connection closed early on any URL tried,
+  even when the other inner requests answered. Status and body failures alone
   go back to the contract as a failed batch entry, and the callback's revert
   answers `failure_reason=resolver_call_reverted` in band instead. An
   `OffchainLookup` from any sender but the
