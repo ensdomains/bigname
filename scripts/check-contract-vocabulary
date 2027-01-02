@@ -103,8 +103,8 @@ OWN = {
 }
 JSON_WORDS = {"false", "null", "true"}
 
-SNAKE_CASE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
-NAME = re.compile(r"\b[a-z][a-z0-9_]*\b")
+SNAKE_CASE = re.compile(r"(?a)\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+NAME = re.compile(r"(?a)\b[a-z][a-z0-9_]*\b")
 CITATION = re.compile(r"\(upstream: [^)]*\)")
 ROUTE = re.compile(r"(?ms)^\{\n.*?path: '([^']+)'.*?^\},?$")
 # A code tag, or the name of a parameter.
@@ -116,7 +116,8 @@ ROW = re.compile(r"(?:\[|\],)\s*\[((?:\s*'[^']*',?)+)(?!,?\s*\[)")
 CELL = re.compile(r"'([^']*)'")
 # Two words side by side. The status before an error code is no word.
 PROSE = re.compile(r"(?<![^\s,])(?![1-5]\d\d\s)[^\s,]+\s+[\w(]")
-ESCAPE = re.compile(r"(?s)\\.")
+# An escape in a string of Rust or JavaScript.
+ESCAPE = re.compile(r"(?s)\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{([\da-fA-F]+)\}|(.))")
 # Notes in a sample, tags, placeholders and entities. Then paths, the names of functions and
 # manual pages, the family of a record key, and ENS names.
 NO_NAME = re.compile(
@@ -172,6 +173,17 @@ def blank(match):
     return re.sub(r"[^\n]", " ", match.group())
 
 
+def decoded(text):
+    """A text with the characters its escapes stand for. A quote becomes a space."""
+
+    def character(escape):
+        code = escape[1] or escape[2] or escape[3]
+        value = chr(int(code, 16)) if code else escape[4]
+        return " " if value in "'\"`" or (not code and value in "0bfnrtv") else value
+
+    return ESCAPE.sub(character, text)
+
+
 def captured(pattern, text):
     """What a pattern captures in a text, each with its offset."""
     matches = pattern.finditer(text)
@@ -200,7 +212,8 @@ def strings(path, text):
                 yield node.lineno, node.value.decode("latin-1") if raw else str(node.value)
     else:
         for token in RUST_TOKEN.finditer(text):
-            yield line_of(text, token.start()), token[1] or ""
+            raw = token[2] is not None
+            yield line_of(text, token.start()), token[1] if raw else decoded(token[1] or "")
 
 
 def line_of(text, offset):
@@ -228,7 +241,7 @@ def main(root):
 
     site = [path for kind in ("html", "js") for path in (root / "site").rglob(f"*.{kind}")]
     for page in sorted(str(path.relative_to(root)) for path in site):
-        text = ESCAPE.sub(blank, CITATION.sub(blank, read(page)))
+        text = decoded(CITATION.sub(blank, read(page)))
         unlisted = [
             route.span() for route in ROUTE.finditer(text) if route[1] not in contract["paths"]
         ]
@@ -250,7 +263,7 @@ def main(root):
             file = str(path.relative_to(root))
             own = set(OWN.get(file, "").split())
             for line, string in strings(path, read(file)):
-                for name in SNAKE_CASE.findall(ESCAPE.sub(" ", string)):
+                for name in SNAKE_CASE.findall(string):
                     check(file, line, name, known | own)
 
     code = api_code + rust_code(root, "crates")
