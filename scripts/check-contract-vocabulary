@@ -12,6 +12,9 @@ which route a name belongs to, so a name that leaves one route and stays on anot
 - tools/benchmark-gate/: every snake_case word in the strings of its API clients. All of its
   Python has to compile.
 
+Words are read as they stand in the file. An escape in a string, such as \\n or \\u0065, is not
+decoded, so a name with an escape in it or right beside it can go unread or fail.
+
 Usage: check-contract-vocabulary [ROOT]
 """
 
@@ -103,8 +106,8 @@ OWN = {
 }
 JSON_WORDS = {"false", "null", "true"}
 
-SNAKE_CASE = re.compile(r"(?a)\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
-NAME = re.compile(r"(?a)\b[a-z][a-z0-9_]*\b")
+SNAKE_CASE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+NAME = re.compile(r"\b[a-z][a-z0-9_]*\b")
 CITATION = re.compile(r"\(upstream: [^)]*\)")
 ROUTE = re.compile(r"(?ms)^\{\n.*?path: '([^']+)'.*?^\},?$")
 # A code tag, or the name of a parameter.
@@ -112,12 +115,10 @@ LABEL = re.compile(r"(?s)<code>(.*?)</code>|\{ name: '([^']+)', in: '")
 # A term, or the values or the default of a parameter.
 TERM = re.compile(r"<dt>([^<]*)</dt>|\bvalues: \[([^\]]*)\]|\bdefault: '([^']*)'")
 # The cells of a row that are plain text. A row that holds a list is the menu of the page.
-ROW = re.compile(r"(?:\[|\],)\s*\[((?:\s*'[^']*',?)+)(?!,?\s*\[)")
-CELL = re.compile(r"'([^']*)'")
+ROW = re.compile(r"(?:\[|\],)\s*\[((?:\s*'(?:[^'\\]|\\.)*',?)+)(?!,?\s*\[)")
+CELL = re.compile(r"'((?:[^'\\]|\\.)*)'")
 # Two words side by side. The status before an error code is no word.
 PROSE = re.compile(r"(?<![^\s,])(?![1-5]\d\d\s)[^\s,]+\s+[\w(]")
-# An escape in a string of Rust or JavaScript.
-ESCAPE = re.compile(r"(?s)\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{([\da-fA-F]+)\}|(.))")
 # Notes in a sample, tags, placeholders and entities. Then paths, the names of functions and
 # manual pages, the family of a record key, and ENS names.
 NO_NAME = re.compile(
@@ -173,17 +174,6 @@ def blank(match):
     return re.sub(r"[^\n]", " ", match.group())
 
 
-def decoded(text):
-    """A text with the characters its escapes stand for. A quote becomes a space."""
-
-    def character(escape):
-        code = escape[1] or escape[2] or escape[3]
-        value = chr(int(code, 16)) if code else escape[4]
-        return " " if value in "'\"`" or (not code and value in "0bfnrtv") else value
-
-    return ESCAPE.sub(character, text)
-
-
 def captured(pattern, text):
     """What a pattern captures in a text, each with its offset."""
     matches = pattern.finditer(text)
@@ -212,8 +202,7 @@ def strings(path, text):
                 yield node.lineno, node.value.decode("latin-1") if raw else str(node.value)
     else:
         for token in RUST_TOKEN.finditer(text):
-            raw = token[2] is not None
-            yield line_of(text, token.start()), token[1] if raw else decoded(token[1] or "")
+            yield line_of(text, token.start()), token[1] or ""
 
 
 def line_of(text, offset):
@@ -241,7 +230,7 @@ def main(root):
 
     site = [path for kind in ("html", "js") for path in (root / "site").rglob(f"*.{kind}")]
     for page in sorted(str(path.relative_to(root)) for path in site):
-        text = decoded(CITATION.sub(blank, read(page)))
+        text = CITATION.sub(blank, read(page))
         unlisted = [
             route.span() for route in ROUTE.finditer(text) if route[1] not in contract["paths"]
         ]

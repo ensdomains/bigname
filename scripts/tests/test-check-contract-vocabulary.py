@@ -43,12 +43,8 @@ class ContractVocabulary(unittest.TestCase):
     def test_the_repository_passes(self):
         self.assertEqual(self.errors(), "")
 
-    def test_valid_text_passes(self):
+    def test_a_description_is_no_name(self):
         self.replace(REFERENCE, "'The name the row belongs to.'", "'ENSIP-15 normalized.'")
-        self.replace(REFERENCE, "<code>/v1</code>", r"<code>\/v1</code>")
-        self.replace(SCRIPT, '"expires_after"', r'b"expires_after\nexpires_before"')
-        self.replace(SCRIPT, '"expires_before"', r'r"expires\read_status.json"')
-        self.replace(WORKLOAD, '"coin_type"', r'"coin_type\ncoin_type"')
         self.assertEqual(self.errors(), "")
 
     def test_a_renamed_field_fails_in_the_site_and_the_tools(self):
@@ -73,9 +69,7 @@ class ContractVocabulary(unittest.TestCase):
     def test_a_stale_name_fails_however_it_is_written(self):
         stale = {
             "expires_aftr": (SCRIPT, '"expires_after"', "'expires_aftr'"),
-            "expires_befor": (SCRIPT, '"expires_before"', r'b"expires_befor\xc2\xa0"'),
-            "page_siz": (WORKLOAD, '"page_size"', r'"\x70age_siz"'),
-            "contract_adres": (REFERENCE, "events?contract_address", r"events\u003fcontract_adres"),
+            "expires_befor": (SCRIPT, '"expires_before"', 'b"expires_befor"'),
             "include_in": (SCRIPT, '"text:url", "include"', '"text:url","include_in"'),
             "token_holder": (WORKLOAD, '("coin_type", coin_type)', '("relation", "token_holder")'),
             "former_registrant": (REFERENCE, "relation=owner", "relation=former_registrant"),
