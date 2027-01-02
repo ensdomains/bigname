@@ -129,7 +129,6 @@ step-3-gate vocabulary needed by the route schemas:
 | `capabilities` | product-facing summary of supported namespace capabilities; `verified_records` and `verified_primary_name` carry a `chains` object keyed by numeric chain id with per-chain `{completeness, unsupported_reason?}` | capability flag summaries when exposed to product routes |
 | `resolution` | on a namespace network, the ENS protocol generation bigname models for `.eth` resolution there. `protocol` is `ens_v2` on a chain with an admitted root registry (the [Universal Resolver cutover](glossary.md#universal-resolver-cutover)), and `ens_v1` otherwise. It describes how bigname composes the names it serves, not which implementation the client-facing Universal Resolver proxy forwards to. `since_block` is the admitted root registry's declared start block. It dates the admission, not a proxy upgrade. It is `null` with `ens_v1`, and also when the admitted root registry declares no start block | new in v2 |
 | `type` | product event category label; as a history filter, one label or a comma-separated set | `event_kind`, compact event `type` aliases |
-| `by_type` | map of product event `type` values to counts | event summary `by_kind` maps keyed by raw event kind |
 | `block_number` | EVM block number | block-number fields inside chain-position objects |
 | `block_hash` | EVM block hash | block-hash fields inside chain-position objects |
 | `timestamp` | decimal string of Unix seconds for an event or block timestamp | event timestamps and chain-position timestamps |

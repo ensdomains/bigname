@@ -76,7 +76,7 @@ fn keyless_records_are_populated_only_by_an_ok_default_answer() {
             "data": {
                 "records": {
                     "addr:60": {"status": "not_found"},
-                    "avatar": {"status": "unsupported", "unsupported_reason": "resolver_family_pending"},
+                    "avatar": {"status": "unsupported", "unsupported_reason": "inventory_not_available"},
                     "contenthash": {"status": "failed", "failure_reason": "verified_record_read_failed"}
                 }
             }
