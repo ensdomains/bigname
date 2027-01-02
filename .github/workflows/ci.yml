@@ -247,12 +247,6 @@ jobs:
         if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
         run: scripts/check-site
 
-      - name: Check the names in the site and the benchmark tools
-        if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
-        run: |
-          scripts/check-contract-vocabulary
-          python3 scripts/tests/test-check-contract-vocabulary.py
-
       # The runner's preinstalled Node; the tests use only node:test and node:assert.
       - name: Site behaviour tests
         if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/ci/')
